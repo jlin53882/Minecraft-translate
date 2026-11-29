@@ -137,20 +137,25 @@ class VariantsPanel(ft.Column):
         self.pager = kit.Pager(
             0, page_size=PAGE_SIZE, unit="份", on_change=self._on_page
         )
-        self.detail_host = ft.Container(expand=True, padding=ft.Padding.only(left=4))
+        self.detail_host = ft.Container(expand=True)
         return ft.Row(
             [
                 ft.Container(
                     width=LIST_WIDTH,
-                    content=ft.Column(
-                        [self.list_col, self.pager], spacing=8, expand=True
+                    content=kit.section_card(
+                        "其他原文",
+                        ft.Column([self.list_col, self.pager], spacing=8, expand=True),
+                        icon=ft.Icons.LIST_ALT,
+                        tone="dia",
+                        padding=ft.Padding.all(10),
+                        expand=True,
                     ),
                 ),
                 self.detail_host,
             ],
-            spacing=16,
+            spacing=12,
             expand=True,
-            vertical_alignment=ft.CrossAxisAlignment.START,
+            vertical_alignment=ft.CrossAxisAlignment.STRETCH,
         )
 
     # ------------------------------------------------------------------ 載入
@@ -308,7 +313,7 @@ class VariantsPanel(ft.Column):
             status = kit.chip("尚無譯文", "neutral")
         return ft.Container(
             padding=ft.Padding.symmetric(horizontal=12, vertical=9),
-            bgcolor=C.PANEL2 if selected else None,
+            bgcolor=C.EM_BG if selected else None,
             border_radius=design.RADIUS_CONTROL,
             border=ft.Border.all(1, C.EM if selected else C.LINE),
             ink=True,

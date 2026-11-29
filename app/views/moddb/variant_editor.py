@@ -65,16 +65,18 @@ def target_of(row) -> VariantTarget:
     )
 
 
-def _text_box(title: str, body: ft.Control, height: int) -> ft.Container:
+def _text_box(title: str, body: ft.Control, height: int, tone: str) -> ft.Container:
+    """唯讀對照框；色調與格式差異檢視一致（原文 ``dia``、譯文 ``em``）。"""
+    palette = design.tone(tone)
     return ft.Container(
         expand=True,
         padding=12,
         bgcolor=C.PANEL2,
         border_radius=design.RADIUS_CONTROL,
-        border=ft.Border.all(1, C.LINE),
+        border=ft.Border.all(1, palette.line),
         content=ft.Column(
             [
-                kit.section_label(title),
+                ft.Text(title, size=12, color=palette.fg),
                 ft.Column([body], scroll=ft.ScrollMode.AUTO, expand=True),
             ],
             spacing=6,
@@ -100,22 +102,46 @@ class VariantEditor:
         self._build_inputs()
         self._build_buttons()
         self.control = ft.Column(
-            [
-                self.header,
-                self.compare,
-                self.main_translation,
-                self.review_panel.control,
-                self.preview.control,
-                self._build_button_row(),
-                ft.Divider(height=1, color=C.LINE),
-                self.side_tabs,
-                self.side_col,
-            ],
-            spacing=10,
+            self._build_cards(),
+            spacing=12,
             scroll=ft.ScrollMode.AUTO,
             expand=True,
             horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
         )
+
+    def _build_cards(self) -> list[ft.Control]:
+        """編輯與建議／記錄兩張卡片（配色與條目校對一致）。"""
+
+        def body(controls: list[ft.Control]) -> ft.Column:
+            return ft.Column(
+                controls,
+                spacing=10,
+                horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+            )
+
+        return [
+            kit.section_card(
+                "編輯",
+                body(
+                    [
+                        self.header,
+                        self.compare,
+                        self.main_translation,
+                        self.review_panel.control,
+                        self.preview.control,
+                        self._build_button_row(),
+                    ]
+                ),
+                icon=ft.Icons.EDIT_OUTLINED,
+                tone="em",
+            ),
+            kit.section_card(
+                "建議與記錄",
+                body([self.side_tabs, self.side_col]),
+                icon=ft.Icons.HISTORY,
+                tone="gold",
+            ),
+        ]
 
     def _build_inputs(self) -> None:
         self.header = ft.Row(vertical_alignment=ft.CrossAxisAlignment.START)
@@ -283,11 +309,13 @@ class VariantEditor:
                 "條目主原文",
                 text_control(row.main_en, show_diff=False),
                 SOURCE_BOX_HEIGHT,
+                "dia",
             ),
             _text_box(
                 "這份其他原文（紅底為與主原文不同處）",
                 text_control(row.en_us, row.main_en),
                 SOURCE_BOX_HEIGHT,
+                "dia",
             ),
         ]
         main: ft.Control = (
@@ -296,7 +324,7 @@ class VariantEditor:
             else ft.Text("（條目尚無譯文）", size=12.5, color=C.DIM, italic=True)
         )
         self.main_translation.controls = [
-            _text_box("條目目前譯文", main, MAIN_TRANSLATION_BOX_HEIGHT)
+            _text_box("條目目前譯文", main, MAIN_TRANSLATION_BOX_HEIGHT, "em")
         ]
 
     def _fill_source_chip(self, row) -> None:
