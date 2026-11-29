@@ -62,6 +62,7 @@ class VariantsPanel(ft.Column):
         self.rows: list = []
         self.selected_id: int | None = None
         self._detail_generation = 0
+        self._detail_loading = False
         self._db_path: str | None = None
         self.editor = VariantEditor(page, self._editor_actions())
         self.refresh_indicator = ft.Text("", size=12, color=C.DIM, visible=False)
@@ -368,12 +369,14 @@ class VariantsPanel(ft.Column):
         db = self._get_db()
         self._detail_generation += 1
         generation = self._detail_generation
+        self._detail_loading = db is not None
         if db is None:
             return
 
         def apply(detail, error) -> None:
             if generation != self._detail_generation:
                 return
+            self._detail_loading = False
             if error is not None:
                 if not isinstance(error, Exception):
                     raise error
@@ -383,13 +386,15 @@ class VariantsPanel(ft.Column):
             self.editor.set_detail(detail)
             update_regions(self.editor.control)
 
-        run_read(
+        if not run_read(
             self._page,
             lambda: db.variant_detail(variant_id),
             apply,
             name="Mod DB 其他原文記錄載入",
             owner="moddb-variants",
-        )
+        ):
+            self._detail_loading = False
+            self._stale = True
 
     def _step(self, delta: int) -> None:
         ids = [r.variant_id for r in self.rows]
@@ -435,9 +440,10 @@ class VariantsPanel(ft.Column):
 
     def will_unmount(self) -> None:
         """離開頁籤：丟棄還在途中的載入結果（下次顯示時重新載入）。"""
-        if self._loading:
+        if self._loading or self._detail_loading:
             self._stale = True
             self._loading = False
+            self._detail_loading = False
         self._generation += 1
         self._detail_generation += 1
         self.editor.cancel_pending()

@@ -363,14 +363,16 @@ class VariantEditor:
         self._debounce.call(self._refresh_after_edit)
 
     def replace_text(self, text: str) -> None:
-        """程式端換掉輸入框內容（複製原文、帶入譯文、套用建議）。"""
+        """程式端換掉輸入框內容（複製原文、帶入譯文、套用建議）；寫入進行中不改。"""
+        if self.busy:
+            return
         self.tw_field.value = text
         self._remember_draft()
         self._debounce.cancel()
         self._refresh_after_edit()
 
     def _reset_input(self) -> None:
-        if self.row is None:
+        if self.row is None or self.busy:
             return
         self.discard_draft(self.row)
         self.replace_text(self.row.zh_tw)
@@ -385,8 +387,12 @@ class VariantEditor:
         self._debounce.cancel()
 
     def set_busy(self, busy: bool) -> None:
-        """寫入進行中停用所有寫入按鈕。"""
+        """寫入進行中鎖住輸入框並停用會寫入或改輸入內容的按鈕。
+
+        寫入完成時會丟棄草稿並重新載入，期間輸入的內容會遺失，所以不接受輸入。
+        """
         self.busy = busy
+        self.tw_field.read_only = busy
         if self.row is not None:
             self._refresh_buttons()
             self._render_side()
@@ -441,7 +447,8 @@ class VariantEditor:
         )
         self.unreview_btn.visible = reviewed
         self.unreview_btn.disabled = self.busy or not unchanged
-        self.reset_btn.disabled = unchanged
-        self.copy_main_btn.disabled = not row.main_zh
+        self.reset_btn.disabled = self.busy or unchanged
+        self.copy_src_btn.disabled = self.busy
+        self.copy_main_btn.disabled = self.busy or not row.main_zh
         self.adopt_btn.disabled = self.busy
         self.delete_btn.disabled = self.busy

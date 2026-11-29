@@ -534,6 +534,62 @@ def test_switching_database_drops_drafts(db, tmp_path):
         other.close()
 
 
+def test_input_is_locked_while_a_save_is_in_flight(db, snacks, monkeypatch):
+    pending: list = []
+
+    def hold(_page, work, apply, **_kwargs):
+        pending.append(lambda: apply(work(), None))
+        return True
+
+    monkeypatch.setattr(variant_actions.entry_writes, "run_write", hold)
+    panel = _editor_panel(db)
+    editor = panel.editor
+    editor.replace_text("送出的內容")
+    editor.save_btn.on_click(None)
+    assert editor.tw_field.read_only
+    assert editor.copy_src_btn.disabled and editor.reset_btn.disabled
+    editor.replace_text("寫入中又改")  # 複製、帶入、套用建議都走這裡
+    editor.reset_btn.on_click(None)
+    editor.next_btn.on_click(None)
+    editor.prev_btn.on_click(None)
+    assert editor.tw_field.read_only and editor.tw_field.value == "送出的內容"
+    pending.pop()()
+    assert not editor.tw_field.read_only and not editor.copy_src_btn.disabled
+    assert editor.tw_field.value == "送出的內容"
+    assert _current(panel).zh_tw == "送出的內容"
+
+
+def test_detail_read_dropped_by_leaving_is_retried_on_return(db, monkeypatch):
+    held: list = []
+    real = variants_panel.run_read
+
+    def hold_detail(page, work, apply, **kwargs):
+        if kwargs["name"] == "Mod DB 其他原文記錄載入":
+            held.append(lambda: apply(work(), None))
+            return True
+        return real(page, work, apply, **kwargs)
+
+    monkeypatch.setattr(variants_panel, "run_read", hold_detail)
+    panel = _panel(db)
+    panel.activate()
+    panel.will_unmount()
+    held.pop(0)()  # 離開後才回來的結果被丟棄
+    assert "載入中…" in _texts(panel.editor.side_col)
+    panel.activate()
+    held.pop()()
+    assert "載入中…" not in _texts(panel.editor.side_col)
+
+
+def test_leaving_after_details_arrived_does_not_reload(db, monkeypatch):
+    panel = _panel(db)
+    panel.activate()
+    panel.will_unmount()
+    calls: list = []
+    monkeypatch.setattr(panel, "reload", lambda **_k: calls.append(1))
+    panel.activate()
+    assert calls == []
+
+
 # ------------------------------------------------------------------ 總覽卡片
 def test_overview_counts_variants_and_untranslated_after_each_write(db):
     before = db.overview()
