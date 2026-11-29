@@ -934,7 +934,7 @@ def test_reviewed_lang_glossary_matches_case_and_outer_space_variants(db):
 
 # 規則快照：判斷結果改變時這個測試會失敗。失敗代表已存的 entry.qflags 與新規則不一致，
 # 請遞增 quality_flags.SCHEMA_VERSION，並同步更新下面的版本與預期結果。
-_RULE_SNAPSHOT_VERSION = "13"
+_RULE_SNAPSHOT_VERSION = "14"
 _RULE_SNAPSHOT_CASES = (
     ("$(italic)HOT! DO NOT EAT$()", "$(italic)燙！請勿食用$()", "patchouli", False),
     ("A$(br2)B\n\n", "甲\n$(br2)乙", "patchouli", False),
@@ -979,6 +979,11 @@ _RULE_SNAPSHOT_CASES = (
     ("Value {0} items", "個物品", "lang", True),
     ("Hi ${var}", "嗨", "kubejs_script", False),
     ("Intro {@pagebreak} Tail", "前言 {@pagebreak} 結尾", "ftb_quest_lang", False),
+    # reset 隨語序增減、顯示結果不變不算不一致；讓樣式蓋到原本沒樣式的文字仍算（旗標版本 14）
+    ("Use &aMixer", "使用&a混合機&r即可", "ftb_quest_lang", False),
+    ("Use §aMixer", "使用§a混合機§r即可", "lang", False),
+    ("Use &aMixer&r now", "&a現在使用混合機", "ftb_quest_lang", True),
+    ("Use §aMixer§r now", "現在使用§a混合機", "lang", True),
 )
 
 
@@ -996,6 +1001,9 @@ _FLAG_SNAPSHOT_CASES = (
     # 大括號包字母單字不算佔位符（旗標版本 13）
     ("Value {count} items", "個物品", "lang", False),
     ("Value {0} items", "個物品", "lang", True),
+    # reset 隨語序增減（旗標版本 14）
+    ("Use &aMixer", "使用&a混合機&r即可", "ftb_quest_lang", False),
+    ("Use &aMixer&r now", "&a現在使用混合機", "ftb_quest_lang", True),
 )
 
 

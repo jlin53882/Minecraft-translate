@@ -251,9 +251,13 @@ flowchart TD
 
 #### 格式診斷顯示與進階篩選
 
-條目校對、AI 修復審查與批次取代預覽共用同一份格式診斷：`analyze_format_diagnostics` 依條目種類的策略回傳 `FormatDiagnosticsResult`，畫面不自行判斷格式。批次取代預覽的前後比對（`format_quality_comparison`）在一般 token 類型、取代前後的譯文都沒有格式符號、自訂標記或色碼時，結果只取決於原文：只分析一次，原文也沒有標記時直接判定沒有問題。
+條目校對、AI 修復審查與批次取代預覽共用同一份格式診斷：`analyze_format_diagnostics` 依條目種類的策略回傳 `FormatDiagnosticsResult`，畫面不自行判斷格式。批次取代預覽的前後比對（`format_quality_comparison`）在一般 token 類型、取代前後的譯文都沒有格式符號、自訂標記或色碼，且原文沒有 reset 碼時，結果只取決於原文：只分析一次，原文也沒有標記時直接判定沒有問題。
 
 - 差異預覽的摘要、檢查表與原文／譯文高亮都讀同一份結果（`format_issue_rendering` 的 `diagnostic_label`、`diagnostic_spans`）。可計數的標記（佔位符、色碼、Patchouli 巨集、指南標記）各有一列，顯示原文數量、譯文數量與缺少／多出的處理建議。
+- 缺少的項目在原文面板（金色底）、多出的在譯文面板（紅色底）標示（`highlight_targets`）。`&` 色碼與自訂標記只能確定部分位置時，標示全部候選並註明（`location_note`）。
+- reset 碼數量可隨語序增減；不阻擋但需要看過的疑點（`advisories`）以「需人工確認：…」列在問題之外，不觸發儲存／審核的二次確認。規則見 [Minecraft 格式碼文件](../developer-guide/minecraft-format.md)。
+- 譯文面板標題依內容顯示「目前譯文」「未儲存草稿」或「機翻 AI 草稿（尚未寫入）」（`editor_target_label`）。背景快照換掉目前條目的原文或譯文時重建編輯區：使用者打的草稿保留並提示資料已更新（`stale_draft_notice`），系統預填的機翻草稿讓位給新譯文。
+- Minecraft 預覽依條目種類與原文決定是否解讀 `&`（`ampersand_formatting`），顯示顏色、粗體、斜體、底線與刪除線。
 - Patchouli `<link;分類;顯示文字[;start]>` 標籤只比對分類與 `start`，第三欄的顯示文字可翻譯。
 - 指南的空行（只算內容之間，文字開頭與結尾的空行不計）、區塊前綴順序、硬換行與獨立成行的元件（整行只有 `<Tag/>` 或 `$(br2)` 這類不含文字的標記）沒有可計數標記，由 `FormatDiagnosticsResult.extra_guide_issues` 提供白話說明（例如元件被移動時說明是哪個元件、該放回哪裡），檢查表以「指南結構」列顯示並標明位置無法可靠判定。已有結構化診斷涵蓋的訊息不會重複出現。
 - 進階篩選的起訖日可用日曆選取（`AdvancedFilters._pick_date`，繁體中文語系）；日曆回傳的 UTC 時間以 `picked_date` 換回本地日期，起訖兩個日期都選好才立即套用（只選一個時提示還需要另一個，不顯示錯誤）。「時間依據」為不限時間時，選日期會自動改用條目匯入時間，並在提示訊息說明。日期範圍查無資料時，清單空狀態與彈出提示會說明該時間依據實際有資料的期間（`AdvancedFilters.no_data_hint_text`，資料來自 `TranslationDB.time_data_range`）；查詢在背景執行（`run_read`），查詢期間空狀態先顯示「正在查詢資料實際落在哪段期間…」，結果回來時若篩選條件已改變或清單已有資料就丟棄；沒有背景排程的頁面同步查詢（`announce_no_data`）。不會自動放寬或改動使用者輸入的日期。

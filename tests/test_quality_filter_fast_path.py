@@ -11,6 +11,7 @@ import random
 
 import pytest
 
+from translation_tool.core.format_diagnostics import relaxed_reset_identifiers
 from translation_tool.translation_db import KIND_LANG, ScanItem, TranslationDB
 from translation_tool.translation_db.models import EntryFilter, QualityFilter
 from translation_tool.translation_db.quality import (
@@ -68,6 +69,17 @@ CRITERIA = [
 ]
 
 
+def _reference_token_counts(source: str, translated: str):
+    """逐 token 比對用的數量；不影響顯示結果的 reset 增減不算差異。"""
+    wanted, actual = format_tokens(source), format_tokens(translated)
+    differing = {t for t in {*wanted, *actual} if wanted[t] != actual[t]}
+    for token in relaxed_reset_identifiers(
+        source, translated, differing, kind=KIND_LANG
+    ):
+        del wanted[token], actual[token]
+    return wanted, actual
+
+
 def _reference_matches_quality(source: str, translated: str, criteria) -> bool:
     """加速前的原始實作（每列先跑 quality_state）。"""
     if not criteria.active:
@@ -83,12 +95,11 @@ def _reference_matches_quality(source: str, translated: str, criteria) -> bool:
     if status == "whitespace":
         return bool(translated) and bool(whitespace)
     if status == "consistent":
-        return bool(source and translated) and format_tokens(source) == format_tokens(
-            translated
-        )
+        wanted, actual = _reference_token_counts(source, translated)
+        return bool(source and translated) and wanted == actual
     if status != "mismatch" or not source or not translated:
         return False
-    wanted, actual = format_tokens(source), format_tokens(translated)
+    wanted, actual = _reference_token_counts(source, translated)
     missing, extra = wanted - actual, actual - wanted
 
     def selected(counter) -> bool:

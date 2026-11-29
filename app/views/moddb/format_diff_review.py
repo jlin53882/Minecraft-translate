@@ -24,6 +24,7 @@ from app.views.moddb.format_issue_rendering import (
     diagnostic_label,
     diagnostic_spans,
     diagnostic_tone,
+    highlight_targets,
 )
 from app.views.moddb.source_text_label import ENGLISH_SOURCE_LABEL
 
@@ -58,7 +59,7 @@ def _diagnostic_row(issue: FormatDiagnostic) -> ft.Row:
     ]
     if issue.location_confidence == "unknown":
         detail.append(
-            ft.Text("位置無法可靠判定", size=11, color=C.MUTED, no_wrap=False)
+            ft.Text(issue.location_note, size=11, color=C.MUTED, no_wrap=False)
         )
     return ft.Row(
         [
@@ -93,6 +94,14 @@ def _guide_message_row(message: str) -> ft.Row:
         spacing=8,
         vertical_alignment=ft.CrossAxisAlignment.START,
     )
+
+
+def _advisory_rows(result: FormatDiagnosticsResult) -> list[ft.Control]:
+    """不阻擋、但建議人工確認的樣式疑點；與格式問題分開呈現。"""
+    return [
+        ft.Text(f"需人工確認：{note}", size=12, color=C.GOLD, no_wrap=False)
+        for note in result.advisories
+    ]
 
 
 class FormatDiffReview:
@@ -165,9 +174,12 @@ class FormatDiffReview:
         metadata: Sequence[ft.Control] = (),
         kind: str | None = None,
         source_label: str | None = None,
+        target_label: str | None = None,
     ) -> FormatDiagnosticsResult:
         if source_label is not None:
             self.source_label = source_label
+        if target_label is not None:
+            self.target_label = target_label
         source_text = source_text or ""
         target_text = target_text or ""
         kind = kind or "lang"
@@ -322,10 +334,10 @@ class FormatDiffReview:
             kit.chip(message, "gold", icon=ft.Icons.WARNING_AMBER)
             for message in result.extra_guide_issues
         ]
-        if result.soft_newline_counts is not None:
+        if result.soft_newline_note:
             issue_controls.append(
                 kit.chip(
-                    result.summary_lines[-1],
+                    result.soft_newline_note,
                     "neutral",
                     icon=ft.Icons.INFO_OUTLINE,
                 )
@@ -335,23 +347,20 @@ class FormatDiffReview:
                 kit.chip("格式檢查通過", "em", icon=ft.Icons.CHECK_CIRCLE_OUTLINE)
             )
         issue_summary: ft.Control = ft.Row(issue_controls, spacing=6, wrap=True)
-        source_tokens = {
-            issue.token for issue in result.issues if issue.source_occurrences
-        }
-        target_tokens = {
-            issue.token for issue in result.issues if issue.target_occurrences
-        }
+        source_occurrences, source_tokens = highlight_targets(result.issues, "missing")
+        target_occurrences, target_tokens = highlight_targets(result.issues, "extra")
         source_panel = self._text_panel(
             self.source_label,
             result.source_text,
-            result.source_occurrences,
+            source_occurrences,
             source_tokens,
             "dia",
+            issue_color=C.GOLD,
         )
         target_panel = self._text_panel(
             self.target_label,
             result.target_text,
-            result.target_occurrences,
+            target_occurrences,
             target_tokens,
             "em",
         )
@@ -360,6 +369,7 @@ class FormatDiffReview:
             comparison_panels.insert(0, source_panel)
         return [
             issue_summary,
+            *_advisory_rows(result),
             ft.Row(
                 comparison_panels,
                 spacing=10,
@@ -375,6 +385,8 @@ class FormatDiffReview:
         occurrences: Sequence[FormatSpan],
         affected_tokens: set[str],
         tone: str,
+        *,
+        issue_color: str = C.RED,
     ) -> ft.Container:
         palette = design.tone(tone)
         rendered = ft.Text(text or "（無）", size=13, color=C.TEXT, selectable=True)
@@ -385,6 +397,7 @@ class FormatDiffReview:
                 occurrences,
                 affected_tokens,
                 highlight=True,
+                issue_color=issue_color,
             )
         # 固定高度的面板內捲動：長文字超出時可以用卷軸看完整內容
         return ft.Container(
@@ -425,16 +438,15 @@ class FormatDiffReview:
         ]
         rows.extend(_diagnostic_row(issue) for issue in result.issues)
         rows.extend(_guide_message_row(msg) for msg in result.extra_guide_issues)
-        if result.soft_newline_counts is not None:
-            rows.append(
-                ft.Text(
-                    result.summary_lines[-1],
-                    size=12,
-                    color=C.MUTED,
-                )
-            )
+        if result.soft_newline_note:
+            rows.append(ft.Text(result.soft_newline_note, size=12, color=C.MUTED))
         if not result.issues and not result.guide_issues:
-            rows.append(ft.Text("所有格式標記數量一致。", size=12, color=C.EM))
+            passed = (
+                "格式檢查通過；reset 數量可隨語序增減。"
+                if result.relaxed_resets
+                else "所有格式標記數量一致。"
+            )
+            rows.append(ft.Text(passed, size=12, color=C.EM))
         return ft.Container(
             content=ft.Column(rows, spacing=7),
             padding=ft.Padding.symmetric(horizontal=12, vertical=10),

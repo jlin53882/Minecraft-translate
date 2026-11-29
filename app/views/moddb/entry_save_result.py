@@ -131,11 +131,13 @@ def _apply_current_panel_result(
         # 新譯文沒生效、或仍與原文的特殊字元不一致時，問題還在，不能移出待處理清單
         panel._resolve_flagged(entry.id, flagged_batch)
     same_entry = panel.selected is not None and panel.selected.id == entry.id
+    if not same_entry and panel._editor_drafts.get(entry.id) == text:
+        panel._editor_drafts.mark_saved(entry.id, text)  # 儲存期間已切到別筆
     if same_entry:
         # 儲存期間可能又輸入了新內容；只有仍停在已儲存文字時才清掉草稿。
         panel._editor_drafts.remember(panel.selected, panel.tw_field.value)
     if same_entry and (panel.tw_field.value or "") == text:
-        panel._editor_drafts.discard(entry.id)
+        panel._editor_drafts.mark_saved(entry.id, text)
         return entry_writes.after_data_change(panel, message)
     if same_entry:
         panel.saved_text.value = f"{message}；目前輸入的變更尚未儲存。"

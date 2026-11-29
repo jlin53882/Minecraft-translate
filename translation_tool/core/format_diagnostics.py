@@ -14,16 +14,26 @@ from bisect import bisect_left
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from functools import cached_property
 from typing import Literal
 
 from translation_tool.core.format_tokens import (
     format_token_spans,
     token_category,
 )
+from translation_tool.core.minecraft_format import (
+    ampersand_formatting,
+    assess_reset_change,
+)
 
 DiagnosticDirection = Literal["missing", "extra"]
 LocationConfidence = Literal["unknown", "exact"]
 NewlinePolicy = Literal["hard", "soft"]
+
+# 重設樣式的格式碼：數量可能因語序不同而合理增減，另外依顯示效果判定。
+_RESET_IDENTIFIERS = frozenset({"§r", "§R", "&r"})
+# 這些類別無法確定是哪一個出現位置有問題時，把全部候選位置交給畫面。
+_CANDIDATE_CATEGORIES = frozenset({"color", "markup"})
 
 
 @dataclass(frozen=True)
@@ -73,16 +83,30 @@ class FormatDiagnostic:
         return f"{action} {abs(self.delta)} 個「{self.display_token}」"
 
     @property
+    def highlight_occurrences(self) -> tuple[FormatSpan, ...]:
+        """畫面應標示的位置：缺少的標在原文，多出的標在譯文。"""
+        if self.direction == "missing":
+            return self.source_occurrences
+        return self.target_occurrences
+
+    @property
+    def location_note(self) -> str:
+        """位置可靠程度的說明。"""
+        if self.location_confidence == "exact":
+            return "位置已定位"
+        if self.category in _CANDIDATE_CATEGORIES and self.highlight_occurrences:
+            side = "原文" if self.direction == "missing" else "譯文"
+            return f"已標示{side}全部候選位置，無法確定是哪一個"
+        return "位置無法可靠判定"
+
+    @property
     def summary(self) -> str:
         if self.category == "newline" and self.identifier == "\n":
             return f"換行數量不一致：原文 {self.source_count}、譯文 {self.target_count}"
         action = "缺少" if self.direction == "missing" else "多出"
-        location = (
-            "位置無法可靠判定"
-            if self.location_confidence == "unknown"
-            else "位置已定位"
+        return (
+            f"{action} {self.display_token} × {abs(self.delta)}（{self.location_note}）"
         )
-        return f"{action} {self.display_token} × {abs(self.delta)}（{location}）"
 
 
 @dataclass(frozen=True)
@@ -99,6 +123,27 @@ class FormatDiagnosticsResult:
     diagnostics: tuple[FormatDiagnostic, ...]
     guide_issues: tuple[str, ...] = ()
     soft_newline_counts: tuple[int, int] | None = None
+    relaxed_resets: tuple[str, ...] = ()
+
+    @cached_property
+    def advisories(self) -> tuple[str, ...]:
+        """不阻擋、但建議人工確認的 reset 樣式疑點（第一次讀取時才計算）。"""
+        source, target = self.source_text, self.target_text
+        if not source or not target or not _has_reset_code(source, target):
+            return ()
+        if any(item.identifier in _RESET_IDENTIFIERS for item in self.diagnostics):
+            return ()  # 已經是阻擋問題，不再重複提示
+        assessment = assess_reset_change(
+            source,
+            target,
+            kind=self.kind,
+            ampersand=ampersand_formatting(self.kind, source),
+        )
+        # reset 數量沒變時移位一律不阻擋，連可確定改變顯示的情況也只做提示
+        moved_only = not self.diagnostics and not self.relaxed_resets
+        if moved_only and _reset_counts(source) == _reset_counts(target):
+            return (*assessment.violations, *assessment.advisories)
+        return assessment.advisories
 
     @property
     def issues(self) -> tuple[FormatDiagnostic, ...]:
@@ -116,15 +161,23 @@ class FormatDiagnosticsResult:
         return tuple(issue for issue in self.guide_issues if issue not in represented)
 
     @property
+    def soft_newline_note(self) -> str:
+        """可重排換行的數量說明；沒有差異時為空字串。"""
+        if self.soft_newline_counts is None:
+            return ""
+        source_count, target_count = self.soft_newline_counts
+        return f"一般段落換行可依語意重排：原文 {source_count}、譯文 {target_count}"
+
+    @property
     def summary_lines(self) -> tuple[str, ...]:
         lines = [item.summary for item in self.diagnostics]
         lines.extend(self.extra_guide_issues)
-        if self.soft_newline_counts is not None:
-            source_count, target_count = self.soft_newline_counts
-            lines.append(
-                f"一般段落換行可依語意重排：原文 {source_count}、譯文 {target_count}"
-            )
-        return tuple(lines) or ("格式檢查通過。",)
+        if self.soft_newline_note:
+            lines.append(self.soft_newline_note)
+        if not lines:
+            lines.append("格式檢查通過。")
+        lines.extend(f"需人工確認：{note}" for note in self.advisories)
+        return tuple(lines)
 
     @property
     def legacy_messages(self) -> tuple[str, ...]:
@@ -295,28 +348,57 @@ def has_format_structure_marks(text: str) -> bool:
     )
 
 
-def _color_code_diagnostics(
-    source: str, translated: str
+def _marker_diagnostics(
+    pattern: re.Pattern[str], category: str, source: str, translated: str
 ) -> tuple[FormatDiagnostic, ...]:
-    source_counts = Counter(m.group(0) for m in _COLOR_CODE_RE.finditer(source))
-    target_counts = Counter(m.group(0) for m in _COLOR_CODE_RE.finditer(translated))
+    """依數量比對一類標記，並附上兩側的位置供畫面標示。
+
+    只在數量不同時才建立位置；缺少（或多出）的數量剛好等於該側全部出現次數時
+    位置是確定的，否則那些位置只是候選。順序與開闔配對不檢查，只比對數量。
+    """
+    source_matches = list(pattern.finditer(source))
+    target_matches = list(pattern.finditer(translated))
+    source_counts = Counter(m.group(0) for m in source_matches)
+    target_counts = Counter(m.group(0) for m in target_matches)
+    if source_counts == target_counts:
+        return ()
+    source_newlines = _newline_positions(source)
+    target_newlines = _newline_positions(translated)
     diagnostics: list[FormatDiagnostic] = []
-    for code in sorted(set(source_counts) | set(target_counts)):
-        delta = target_counts[code] - source_counts[code]
+    for marker in sorted(set(source_counts) | set(target_counts)):
+        delta = target_counts[marker] - source_counts[marker]
         if not delta:
             continue
+        side_count = source_counts[marker] if delta < 0 else target_counts[marker]
         diagnostics.append(
             FormatDiagnostic(
-                identifier=code,
-                category="color",
+                identifier=marker,
+                category=category,
                 direction="extra" if delta > 0 else "missing",
-                source_count=source_counts[code],
-                target_count=target_counts[code],
+                source_count=source_counts[marker],
+                target_count=target_counts[marker],
                 delta=delta,
-                display_label=code,
+                location_confidence="exact" if side_count == abs(delta) else "unknown",
+                source_occurrences=tuple(
+                    _span(marker, m.start(), m.end(), source_newlines)
+                    for m in source_matches
+                    if m.group(0) == marker
+                ),
+                target_occurrences=tuple(
+                    _span(marker, m.start(), m.end(), target_newlines)
+                    for m in target_matches
+                    if m.group(0) == marker
+                ),
+                display_label=marker,
             )
         )
     return tuple(diagnostics)
+
+
+def _color_code_diagnostics(
+    source: str, translated: str
+) -> tuple[FormatDiagnostic, ...]:
+    return _marker_diagnostics(_COLOR_CODE_RE, "color", source, translated)
 
 
 def diagnostic_action(issue: FormatDiagnostic) -> str:
@@ -327,26 +409,35 @@ def diagnostic_action(issue: FormatDiagnostic) -> str:
 def _markup_tag_diagnostics(
     source: str, translated: str
 ) -> tuple[FormatDiagnostic, ...]:
-    """依數量比對自訂標記；標記的順序與開闔配對目前不檢查，只比對數量。"""
-    source_counts = Counter(m.group(0) for m in _MARKUP_TAG_RE.finditer(source))
-    target_counts = Counter(m.group(0) for m in _MARKUP_TAG_RE.finditer(translated))
-    diagnostics: list[FormatDiagnostic] = []
-    for tag in sorted(set(source_counts) | set(target_counts)):
-        delta = target_counts[tag] - source_counts[tag]
-        if not delta:
-            continue
-        diagnostics.append(
-            FormatDiagnostic(
-                identifier=tag,
-                category="markup",
-                direction="extra" if delta > 0 else "missing",
-                source_count=source_counts[tag],
-                target_count=target_counts[tag],
-                delta=delta,
-                display_label=tag,
-            )
-        )
-    return tuple(diagnostics)
+    return _marker_diagnostics(_MARKUP_TAG_RE, "markup", source, translated)
+
+
+def _has_reset_code(source: str, translated: str) -> bool:
+    return any(code in source or code in translated for code in _RESET_IDENTIFIERS)
+
+
+def _reset_counts(text: str) -> tuple[int, ...]:
+    return tuple(text.count(code) for code in sorted(_RESET_IDENTIFIERS))
+
+
+def relaxed_reset_identifiers(
+    source: str, translated: str, differing: set[str], *, kind: str | None
+) -> frozenset[str]:
+    """``differing`` 中數量不同、但不影響顯示結果因而不必阻擋的 reset 碼。
+
+    ``&r`` 只有在欄位確實把 ``&`` 當格式碼時才可能放寬；原文為空時沒有可比較的
+    樣式，一律維持數量比對。
+    """
+    candidates = differing & _RESET_IDENTIFIERS
+    if not candidates or not source:
+        return frozenset()
+    ampersand = ampersand_formatting(kind, source)
+    if not ampersand:
+        candidates = candidates - {"&r"}
+    if not candidates:
+        return frozenset()
+    assessment = assess_reset_change(source, translated, kind=kind, ampersand=ampersand)
+    return frozenset() if assessment.violations else frozenset(candidates)
 
 
 def _analyze_guide_format(
@@ -587,6 +678,17 @@ def analyze_format_diagnostics(
     if isinstance(analyzer, str):  # Defensive guard for hand-built policies.
         analyzer, _ = _resolve_analyzer(analyzer)
     analysis = analyzer(source, translated, policy.newline_policy)
+    diagnostics = analysis.diagnostics
+    relaxed = relaxed_reset_identifiers(
+        source,
+        translated,
+        {item.identifier for item in diagnostics},
+        kind=policy.kind,
+    )
+    if relaxed:
+        diagnostics = tuple(
+            item for item in diagnostics if item.identifier not in relaxed
+        )
     source_counts = Counter(item.token for item in analysis.source_occurrences)
     target_counts = Counter(item.token for item in analysis.target_occurrences)
     soft_newline_counts = None
@@ -603,9 +705,10 @@ def analyze_format_diagnostics(
         target_counts=tuple(sorted(target_counts.items())),
         source_occurrences=analysis.source_occurrences,
         target_occurrences=analysis.target_occurrences,
-        diagnostics=analysis.diagnostics,
+        diagnostics=diagnostics,
         guide_issues=analysis.guide_issues,
         soft_newline_counts=soft_newline_counts,
+        relaxed_resets=tuple(sorted(relaxed)),
     )
 
 
@@ -624,4 +727,5 @@ __all__ = [
     "format_kind_policy",
     "has_format_structure_marks",
     "register_format_kind",
+    "relaxed_reset_identifiers",
 ]

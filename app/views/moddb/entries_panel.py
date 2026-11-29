@@ -58,6 +58,7 @@ from app.views.moddb.entry_row_tile import EntryTilePool
 from app.views.moddb.entry_save_result import apply_save_result
 from app.views.moddb.format_diff_review import FormatDiffReview
 from app.views.moddb.format_diff_viewer import FormatDiffViewer
+from app.views.moddb.format_issue_rendering import editor_hint_notes
 from app.views.moddb.formatting import (
     format_count,
     whitespace_note,
@@ -470,7 +471,7 @@ class EntriesPanel(ft.Column):
             apply_filter_options(self, snapshot)
 
         self._editor_drafts.remember(self.selected, self.tw_field.value)
-        previous_selected_id = self.selected.id if self.selected else None
+        previous = self.selected
 
         self.rows = snapshot.get("rows", [])
         self.smart_review_marks = snapshot.get("smart_review_marks", {})
@@ -482,24 +483,23 @@ class EntriesPanel(ft.Column):
         self.detail = snapshot.get("detail")
         self.selected = self.detail.entry if self.detail else None
         self._render_list(keep_scroll=bool(snapshot.get("keep_scroll")))
-        if (
-            not filter_only
-            or (self.selected.id if self.selected else None) != previous_selected_id
-        ):
+        notice = editor_drafts.stale_draft_notice(self, previous)
+        if not filter_only or self.selected != previous:
             self._show_editor(
                 self.detail,
                 calculate_impact=False,
                 catalog=snapshot.get("source_catalog"),
             )
         else:
-            # 背景篩選不重建編輯器，以免覆蓋尚未儲存的草稿；但右側狀態膠囊仍須同步。
+            # 同一筆且資料沒變：不重建編輯器；右側狀態膠囊仍須同步。
             self._refresh_smart_review_chip()
         self.refresh_indicator.value = str(snapshot.get("error") or "")
         self.refresh_indicator.visible = bool(snapshot.get("error"))
         self.set_data_loading(False)
         self._refresh_keep_scroll = False
-        if self._post_refresh_message and self.selected is not None:
-            self.saved_text.value = self._post_refresh_message
+        message = self._post_refresh_message or notice
+        if message and self.selected is not None:
+            self.saved_text.value = message
         self._post_refresh_message = None
 
     def _load_list(
@@ -911,27 +911,21 @@ class EntriesPanel(ft.Column):
         """換行、`§` 格式碼、`%s` 佔位符與前後空白的提醒，以及 `§` 顏色預覽。"""
         entry = self.selected
         text = self.tw_field.value or ""
-        notes: list[str] = []
         diff_result = None
         if entry is not None and entry.en_us and text.strip():
             diff_result = analyze_format_diagnostics(entry.en_us, text, kind=entry.kind)
-            if diff_result.legacy_messages:
-                notes.append(
-                    "與原文的特殊字元不一致：" + "、".join(diff_result.legacy_messages)
-                )
-            if diff_result.soft_newline_counts is not None:
-                notes.append(diff_result.summary_lines[-1])
-            if diff_result.extra_guide_issues:
-                notes.append(
-                    "指南標記與原文不一致：" + "、".join(diff_result.extra_guide_issues)
-                )
-        is_guide = entry is not None and is_guide_kind(entry.kind)
+        notes = editor_hint_notes(diff_result)
         space = whitespace_note(text)
         if space:
             notes.append(space)
         self.token_hint.value = "；".join(notes)
         self.token_hint.visible = bool(notes)
-        self.mc_preview.render(text, markdown=is_guide)
+        self.mc_preview.render(
+            text,
+            markdown=entry is not None and is_guide_kind(entry.kind),
+            kind=entry.kind if entry else None,
+            source=entry.en_us if entry else "",
+        )
         self.chars.render(
             entry.en_us if entry else "",
             text,
@@ -944,6 +938,7 @@ class EntriesPanel(ft.Column):
             diff_result,
             metadata=[self.source_chip, self.review_chip, self.smart_chip],
             kind=entry.kind if entry else "lang",
+            target_label=editor_drafts.editor_target_label(entry, text, self.drafts),
         )
 
     def _update_format_hints_and_refresh(self) -> None:

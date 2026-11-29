@@ -448,6 +448,11 @@ class RepairReviewer:
         if messages:
             self.format_status.value = "格式檢查：" + "；".join(messages)
             self.format_status.color = C.GOLD
+        elif diff_result.advisories:
+            self.format_status.value = "格式檢查通過；需人工確認：" + "；".join(
+                diff_result.advisories
+            )
+            self.format_status.color = C.GOLD
         else:
             self.format_status.value = "格式檢查通過。"
             self.format_status.color = C.EM
@@ -460,6 +465,7 @@ class RepairReviewer:
             source_label=source_text_label(
                 kind, (self.item or {}).get("source_locale")
             ),
+            target_label="AI 修復草稿・zh_tw",
         )
 
     def _is_finished(self) -> bool:

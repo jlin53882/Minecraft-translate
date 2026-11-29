@@ -111,6 +111,7 @@ Minecraft-translate/
 | `plugins/md/md_extract_qa.py` | Markdown 翻譯品質萃取 | `extract_blocks()`, `build_pending_json()`, `BlockItem` |
 | `plugins/md/md_inject_qa.py` | Markdown 翻譯注入 | `apply_item_to_md_lines()`, `apply_items_to_md_lines()`, `Item` |
 | `plugins/shared/rich_text_shield.py` | 特殊文字遮蔽（顏色代碼、物品名佔位符） | `shield_text()`, `unshield_text()` |
+| `core/minecraft_format.py` | `§`／`&` 格式碼解析、樣式狀態與 reset 判定（[`minecraft-format.md`](minecraft-format.md)） | `scan_format_codes()`, `styled_runs()`, `ampersand_formatting()`, `assess_reset_change()` |
 | `plugins/shared/lang_path_rules.py` | 語言檔路徑轉換規則 | `should_rename_to_zh_tw()`, `compute_output_path()` |
 | `plugins/shared/lang_text_rules.py` | 語言文字內容規則（已翻譯判斷） | `is_already_zh()` |
 | `plugins/shared/json_io.py` | 通用 JSON 讀寫工具 | `read_json_dict()`, `write_json_dict()`, `collect_json_files()` |
