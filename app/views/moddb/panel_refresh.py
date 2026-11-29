@@ -369,6 +369,10 @@ def _load_translate_snapshot(db, request: dict, snapshot: dict) -> dict:
         merged_groups=merged_groups,
         planned_items=None,
         planned_batches=None,
+        # 沒勾「包含其他原文」時，另外告訴使用者有多少份沒算進來
+        excluded_variants=0
+        if request.get("variants") or not db or not version
+        else db.count_untranslated_variants(version, mod_ids, kind=kind),
     )
     return snapshot
 

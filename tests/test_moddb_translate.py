@@ -744,12 +744,15 @@ def test_overview_stat_cards_jump_to_filtered_entries(db_path):
     db = TranslationDB(db_path)
     jumps: list[tuple] = []
     panel = overview_panel.OverviewPanel(
-        mock_page(), lambda: db, open_entries=lambda *a: jumps.append(a)
+        mock_page(),
+        lambda: db,
+        open_entries=lambda *a: jumps.append(a),
+        open_variants=lambda: jumps.append(("variants",)),
     )
     panel.refresh()
     panel.diff_btn.on_click(None)
-    panel.changed_btn.on_click(None)
-    assert jumps == [("diff", None, None), ("changed", None, None)]
+    panel.variants_btn.on_click(None)
+    assert jumps == [("diff", None, None), ("variants",)]
     db.close()
 
 

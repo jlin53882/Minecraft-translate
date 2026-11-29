@@ -179,7 +179,8 @@ def test_variant_query_has_no_temp_sort_and_old_schema_reads_main_rows(tmp_path)
 
     raw = sqlite3.connect(path)
     raw.executescript(
-        "DROP TABLE variant_translation; DROP TABLE entry_variant; "
+        "DROP TABLE variant_history; DROP TABLE variant_translation; "
+        "DROP TABLE entry_variant; "
         "UPDATE meta SET value='17' WHERE key='schema_version';"
     )
     raw.commit()
@@ -304,7 +305,8 @@ def test_v17_database_with_data_upgrades_and_keeps_translations(tmp_path):
     first.close()
     raw = sqlite3.connect(path)
     raw.executescript(
-        "DROP TABLE variant_translation; DROP TABLE entry_variant; "
+        "DROP TABLE variant_history; DROP TABLE variant_translation; "
+        "DROP TABLE entry_variant; "
         "UPDATE meta SET value='17' WHERE key='schema_version';"
     )
     raw.commit()
@@ -313,11 +315,12 @@ def test_v17_database_with_data_upgrades_and_keeps_translations(tmp_path):
     try:
         assert (
             upgraded._one("SELECT value FROM meta WHERE key='schema_version'")[0]
-            == "19"
+            == "20"
         )
         assert upgraded._q("SELECT zh_tw FROM effective") == [("顯示背景",)]
         assert list(tmp_path.glob("v17.db.pre-schema-v18-*.bak"))
         assert list(tmp_path.glob("v17.db.pre-schema-v19-*.bak"))
+        assert list(tmp_path.glob("v17.db.pre-schema-v20-*.bak"))
         stats = upgraded.write_back(VERSION, [_wb("Background Style", "背景樣式")])
         assert stats.variant_written == 1
     finally:

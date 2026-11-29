@@ -151,7 +151,7 @@ def test_ingest_scan_and_source_text_adoption(db):
     assert_summary_matches(db)
     # 原文變動只記錄、不改條目
     db.ingest("1.21.1", [_item("same", "Iron Ingot", "鐵錠")])
-    assert db.overview()["src_changed"] == 1
+    assert db.overview()["variants"] == 1
     assert_summary_matches(db)
     # 已有條目補上新來源的譯文
     db.ingest("1.21.1", [_item("blank", "Stone", "石頭", source=SRC_MANUAL)])

@@ -209,6 +209,7 @@ def translation_scope_text(
     warn_large: bool = False,
     preview_counts: tuple[int, int] | None = None,
     merged_groups: int | None = None,
+    excluded_variants: int = 0,
 ) -> str:
     """機翻範圍說明：未翻譯、可沿用、上限、本次送 AI 的筆數與批數（粗估或預覽規劃）。
 
@@ -216,6 +217,7 @@ def translation_scope_text(
     （送 AI 筆數, 涵蓋條目數）；沒有預覽時 ``will`` 是依合併估算的送 AI 筆數上限，實際筆數以預覽為準。
     ``merged_groups`` 是範圍快照以 SQL 估算的相同原文合併後組數（不分來源語系、未扣除可沿用）；
     已有預覽時改用預覽的精確筆數，不再顯示這個估算。
+    ``excluded_variants`` 是沒勾「包含其他原文」而未計入的、沒有譯文的其他原文份數。
     """
     text = f"此範圍有 {format_count(missing)} 筆未翻譯"
     if preview_counts is None and merged_groups is not None and merged_groups < missing:
@@ -241,6 +243,11 @@ def translation_scope_text(
         )
     if warn_large:
         text += "；筆數很多，會消耗大量 API 額度，建議先按「先預覽」確認"
+    if excluded_variants:
+        text += (
+            f"。另有 {format_count(excluded_variants)} 份其他原文沒有譯文、未計入，"
+            "打開下方「包含其他原文」才會一起翻譯"
+        )
     return text
 
 

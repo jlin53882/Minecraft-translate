@@ -40,6 +40,8 @@ from translation_tool.translation_db import (
     parallel_scan,
     quality_flags,
     stat_summary,
+    variant_edits,
+    variant_listing,
     variants,
 )
 from translation_tool.translation_db.bulk_review import BulkReviewMixin
@@ -147,6 +149,7 @@ from translation_tool.translation_db.sql_helpers import (
     source_locale_sql,
     translation_review_sql,
 )
+from translation_tool.translation_db.variant_edit_ops import VariantEditsMixin
 from translation_tool.utils.cache_registry import register_cache
 from translation_tool.utils.cancellation import (
     TaskCancelled,
@@ -419,6 +422,7 @@ class TranslationDB(
     CrossVersionReviewMixin,
     SameTextReviewMixin,
     CleanupMixin,
+    VariantEditsMixin,
 ):
     """資料庫存取物件（執行緒安全：單一連線 + 可重入鎖）。"""
 
@@ -1388,19 +1392,21 @@ class TranslationDB(
 
     def overview(self) -> dict:
         """總覽頁的全域數字（有快取，見 ``_cached``）。"""
-        return self._cached("overview", self._overview_uncached)
+        # 鍵值隨回傳欄位改版：資料庫內存著的舊格式快取不能拿來用
+        return self._cached("overview:variants", self._overview_uncached)
 
     def _overview_uncached(self) -> dict:
         if self._stat_summary_ready():
             with self._lock:
                 counts = stat_summary.counters(self._conn)
-            changed = self._one("SELECT COUNT(*) FROM src_change")[0]
+                total, untranslated = variants.totals(self._conn)
             return {
                 "no_source": counts["no_source"],
                 "mods": counts["mods"],
                 "content": counts["content"],
                 "diff": counts["diff"],
-                "src_changed": changed,
+                "variants": total,
+                "variants_untranslated": untranslated,
             }
         return self._overview_full()
 
@@ -1421,14 +1427,16 @@ class TranslationDB(
             )
             """
         )[0]
-        changed = self._one("SELECT COUNT(*) FROM src_change")[0]
+        with self._lock:
+            total, untranslated = variants.totals(self._conn)
         no_source = self._one("SELECT COUNT(*) FROM entry WHERE en_us = ''")[0]
         return {
             "no_source": no_source,
             "mods": mods,
             "content": content,
             "diff": diff,
-            "src_changed": changed,
+            "variants": total,
+            "variants_untranslated": untranslated,
         }
 
     def missing_by_mod(self, version: str, limit: int = 10) -> list[dict]:
@@ -5608,6 +5616,41 @@ class TranslationDB(
 
         return [tuple(row) for row in self._cached(key, load, persist=False)]
 
+    def list_variants(
+        self,
+        version: str,
+        *,
+        status: str = variant_listing.STATUS_ALL,
+        search: str = "",
+        mod_id: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> tuple[list[variant_listing.VariantListRow], int]:
+        """一頁其他原文（新建立的在前）與符合條件的總筆數（「其他原文」頁籤用，只讀）。"""
+        with self._lock:
+            group, rank = self._priority_parts(self._stored_priority(self._conn))
+            return variant_listing.list_page(
+                self._conn,
+                version,
+                group,
+                rank,
+                status=status,
+                search=search,
+                mod_id=mod_id,
+                limit=limit,
+                offset=offset,
+            )
+
+    def variant_versions(self) -> list[str]:
+        """有其他原文的遊戲版本。"""
+        with self._lock:
+            return variant_listing.versions_with_variants(self._conn)
+
+    def variant_mods(self, version: str) -> list[str]:
+        """某版本有其他原文的模組。"""
+        with self._lock:
+            return variant_listing.mods_with_variants(self._conn, version)
+
     def count_untranslated_variants(
         self,
         version: str,
@@ -6168,9 +6211,7 @@ class TranslationDB(
             issues = translation_issues(variant_en, row[1], kind=row[0])
             if issues:
                 return False, "舊譯文與這份原文的格式不一致：" + "；".join(issues[:3])
-            if not variants.adopt_translation(
-                conn, entry_id, variant_en, SRC_MANUAL, row[1]
-            ):
+            if not variant_edits.adopt(conn, entry_id, variant_en, row[1]):
                 return False, "這份原文已經有人工譯文"
             return True, ""
 
