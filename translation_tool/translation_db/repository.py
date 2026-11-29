@@ -40,6 +40,7 @@ from translation_tool.translation_db import (
     parallel_scan,
     quality_flags,
     stat_summary,
+    variant_edits,
     variant_listing,
     variants,
 )
@@ -148,6 +149,7 @@ from translation_tool.translation_db.sql_helpers import (
     source_locale_sql,
     translation_review_sql,
 )
+from translation_tool.translation_db.variant_edit_ops import VariantEditsMixin
 from translation_tool.utils.cache_registry import register_cache
 from translation_tool.utils.cancellation import (
     TaskCancelled,
@@ -420,6 +422,7 @@ class TranslationDB(
     CrossVersionReviewMixin,
     SameTextReviewMixin,
     CleanupMixin,
+    VariantEditsMixin,
 ):
     """資料庫存取物件（執行緒安全：單一連線 + 可重入鎖）。"""
 
@@ -6204,9 +6207,7 @@ class TranslationDB(
             issues = translation_issues(variant_en, row[1], kind=row[0])
             if issues:
                 return False, "舊譯文與這份原文的格式不一致：" + "；".join(issues[:3])
-            if not variants.adopt_translation(
-                conn, entry_id, variant_en, SRC_MANUAL, row[1]
-            ):
+            if not variant_edits.adopt(conn, entry_id, variant_en, row[1]):
                 return False, "這份原文已經有人工譯文"
             return True, ""
 

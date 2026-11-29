@@ -286,15 +286,14 @@ def test_translate_panel_switch_feeds_options_scope_key_and_counts(db_path):
         assert panel.variants_row.value is False
         assert panel.build_options().include_variants is False
         off_key = panel._scope_key()
-        assert (
-            "1" in panel.count_text.value
-            and "2" not in panel.count_text.value.split("筆")[0]
-        )
+        assert panel.count_text.value.startswith("此範圍有 1 筆未翻譯")
+        assert "另有 1 份其他原文沒有譯文、未計入" in panel.count_text.value
         panel.variants_row.value = True
         panel._refresh_counts()
         assert panel.build_options().include_variants is True
         assert panel._scope_key() != off_key  # 預覽批數只適用開關相同時
         assert panel._last_counts[0] == 2  # 條目 1 ＋ 其他原文 1
+        assert "未計入" not in panel.count_text.value
     finally:
         db.close()
 
@@ -316,6 +315,7 @@ def test_panel_refresh_snapshot_counts_variants_only_when_asked(db_path):
         on = panel_refresh._load_translate_snapshot(db, {**base, "variants": True}, {})
         assert off["missing"] == 1 and on["missing"] == 2
         assert on["merged_groups"] == off["merged_groups"] + 1
+        assert off["excluded_variants"] == 1 and on["excluded_variants"] == 0
     finally:
         db.close()
 

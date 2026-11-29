@@ -32,6 +32,9 @@ class _CountOnlyDatabase:
         assert mod_ids == () and kind is None
         return 90
 
+    def count_untranslated_variants(self, *_args, **_kwargs):
+        return 0
+
     def untranslated_entries(self, *_args, **_kwargs):
         raise AssertionError("範圍刷新不應建立完整待翻譯 items")
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from types import SimpleNamespace
 
 import flet as ft
@@ -10,7 +11,7 @@ import pytest
 from app.services_impl import moddb_service
 from app.tasks.operation_registry import OperationRegistry
 from app.views import moddb_view
-from app.views.moddb import variants_panel
+from app.views.moddb import variant_actions, variants_panel
 from app.views.moddb.variants_panel import ALL_MODS, VariantsPanel
 from tests.conftest import mock_filepicker, mock_page
 from translation_tool.translation_db import (
@@ -20,6 +21,7 @@ from translation_tool.translation_db import (
     TranslationDB,
 )
 from translation_tool.translation_db.schema import SRC_MANUAL
+from translation_tool.translation_db.variant_edits import ExpectedState
 from translation_tool.translation_db.variant_listing import (
     STATUS_TRANSLATED,
     STATUS_UNTRANSLATED,
@@ -237,6 +239,73 @@ def test_load_failure_is_shown_and_does_not_raise(db, monkeypatch):
     assert panel._stale  # 下次顯示會再試
 
 
+def test_a_failed_reload_after_a_success_retries_on_the_next_activation(
+    db, monkeypatch
+):
+    panel = _panel(db)
+    panel.activate()
+    real = db.variant_versions
+
+    def boom(*_a, **_k):
+        raise RuntimeError("壞掉了")
+
+    monkeypatch.setattr(db, "variant_versions", boom)
+    panel.reload()
+    assert panel._stale
+    monkeypatch.setattr(db, "variant_versions", real)
+    panel.activate()
+    assert not panel._stale
+    assert "載入失敗" not in "".join(_texts(panel.detail_host.content))
+
+
+def test_a_reload_that_cannot_start_is_retried_on_the_next_activation(db, monkeypatch):
+    panel = _panel(db)
+    panel.activate()
+    monkeypatch.setattr(variants_panel, "run_read", lambda *_a, **_k: False)
+    panel.reload()
+    assert panel._stale and not panel._loading
+
+
+def test_retry_after_a_failed_filter_change_starts_at_the_first_page(db, monkeypatch):
+    monkeypatch.setattr(variants_panel, "PAGE_SIZE", 1)
+    panel = _panel(db)
+    panel.pager.page_size = 1
+    panel.activate()
+    panel.reload(page=2)
+    assert panel.pager.current_page == 2
+    real = db.variant_versions
+
+    def boom(*_a, **_k):
+        raise RuntimeError("壞掉了")
+
+    monkeypatch.setattr(db, "variant_versions", boom)
+    panel.status_dd.value = STATUS_UNTRANSLATED
+    panel._on_filter()
+    monkeypatch.setattr(db, "variant_versions", real)
+    panel.activate()
+    assert panel.pager.current_page == 1
+    assert [r.en_us for r in panel.rows] == ["New Bar Text"]
+
+
+def test_a_module_missing_from_the_new_version_resets_the_module_filter(db):
+    other = "1.20.1"
+    db.ingest(other, [_item("foo", "item.foo.a", "Show Background", "顯示背景")])
+    db.ingest(other, [_item("foo", "item.foo.a", "Older Background")])
+    panel = _panel(db)
+    panel.activate()
+    panel.version_dd.value = VERSION
+    panel.mod_dd.value = "bar"
+    panel._on_filter()
+    assert panel.mod_id == "bar"
+    panel.version_dd.value = other  # 這個版本沒有 bar 的其他原文
+    panel._on_filter()
+    assert panel.mod_id == "" and panel.mod_dd.value == ALL_MODS
+    assert [r.en_us for r in panel.rows] == ["Older Background"]
+    panel.version_dd.value = VERSION
+    panel._on_filter()  # 切回來不會默默恢復舊的模組篩選
+    assert panel.mod_id == "" and panel.pager.total_items == 3
+
+
 def test_older_load_results_are_dropped(db, monkeypatch):
     """兩次載入的結果以相反順序回來時，只套用最新的一次。"""
     pending: list = []
@@ -282,6 +351,186 @@ def test_page_clamps_to_the_last_page_when_data_shrinks(db, monkeypatch):
     assert panel.pager.current_page == 2 and len(panel.rows) == 1
     panel.reload(page=9)  # 超出：回到最後一頁
     assert panel.pager.current_page == 2 and len(panel.rows) == 1
+
+
+# ------------------------------------------------------------------ 編輯
+def _editor_panel(db, en="Draw Layer", **kwargs):
+    panel = _panel(db, **kwargs)
+    panel.activate()
+    panel._select(next(r.variant_id for r in panel.rows if r.en_us == en))
+    return panel
+
+
+def _current(panel, en="Draw Layer"):
+    return next(r for r in panel.rows if r.en_us == en)
+
+
+@pytest.fixture
+def snacks(monkeypatch):
+    shown: list[str] = []
+    for module in (variant_actions, variants_panel.entry_variant_actions):
+        monkeypatch.setattr(
+            module, "show_snack", lambda _p, text, *_a: shown.append(text)
+        )
+    return shown
+
+
+def test_typing_enables_save_and_saving_reloads_with_the_new_translation(db, snacks):
+    panel = _editor_panel(db)
+    editor = panel.editor
+    assert editor.save_btn.disabled and editor.review_btn.disabled
+    editor.tw_field.value = "繪製圖層"
+    editor.tw_field.on_change(None)
+    assert not editor.save_btn.disabled
+    assert editor.review_btn.disabled  # 要先儲存才能審核
+    editor.save_btn.on_click(None)
+    assert snacks[-1] == variant_actions.SAVED_MESSAGE
+    assert _current(panel).zh_tw == "繪製圖層"
+    assert editor.tw_field.value == "繪製圖層"
+    assert editor.save_btn.disabled and not editor.review_btn.disabled
+    assert not editor.has_draft(_current(panel)) and not editor.busy
+
+
+def test_review_unreview_and_revert_from_the_editor(db, snacks):
+    panel = _editor_panel(db)
+    editor = panel.editor
+    editor.replace_text("繪製圖層")
+    editor.save_btn.on_click(None)
+    editor.review_btn.on_click(None)
+    assert _current(panel).review_status == "reviewed"
+    assert editor.unreview_btn.visible and not editor.review_btn.visible
+    editor.unreview_btn.on_click(None)
+    assert _current(panel).review_status == "unreviewed"
+    editor.side_tabs.select("history")
+    editor._render_side()
+    [revert] = _buttons(editor.side_col, "還原這次更新")
+    revert.on_click(None)  # 還原「解除審核」
+    assert _current(panel).review_status == "reviewed"
+    assert snacks[-1] == variant_actions.REVERTED_MESSAGE
+    # 繼續往回退：先還原審核，再還原儲存
+    for expected in ("unreviewed", None):
+        [revert] = _buttons(editor.side_col, "還原這次更新")
+        revert.on_click(None)
+        assert _current(panel).review_status == expected
+    assert _current(panel).zh_tw == ""
+    assert _buttons(editor.side_col, "還原這次更新") == []
+
+
+def test_drafts_survive_switching_rows_and_reloads(db):
+    panel = _editor_panel(db)
+    editor = panel.editor
+    first = panel.selected_id
+    editor.tw_field.value = "還沒存"
+    editor.tw_field.on_change(None)
+    editor.next_btn.on_click(None)
+    assert panel.selected_id != first and editor.tw_field.value != "還沒存"
+    panel.mark_stale()
+    panel.activate()
+    editor.prev_btn.on_click(None)
+    assert panel.selected_id == first and editor.tw_field.value == "還沒存"
+    assert "未儲存" in "".join(_texts(panel.list_col))
+    editor.reset_btn.on_click(None)
+    assert editor.tw_field.value == "" and not editor.has_draft(editor.row)
+
+
+def test_stale_save_is_refused_keeps_the_draft_and_warns(db, snacks):
+    panel = _editor_panel(db)
+    editor = panel.editor
+    editor.replace_text("我的譯文")
+    row = editor.row
+    db.save_variant_translation(row.variant_id, "別人的譯文", ExpectedState())
+    editor.save_btn.on_click(None)
+    assert "已被其他操作更新" in snacks[-1]
+    assert _current(panel).zh_tw == "別人的譯文"
+    assert editor.tw_field.value == "我的譯文"
+    assert "在你編輯期間已被更新" in editor.token_hint.value
+
+
+def test_database_error_is_reported_and_buttons_recover(db, snacks, monkeypatch):
+    panel = _editor_panel(db)
+    editor = panel.editor
+    editor.replace_text("甲")
+
+    def boom(*_a, **_k):
+        raise sqlite3.OperationalError("locked")
+
+    monkeypatch.setattr(db, "save_variant_translation", boom)
+    editor.save_btn.on_click(None)
+    assert "資料庫錯誤" in snacks[-1]
+    assert not editor.busy and not editor.save_btn.disabled
+    assert editor.tw_field.value == "甲"
+
+
+def test_saving_under_the_untranslated_filter_moves_to_the_same_position(db, snacks):
+    panel = _panel(db)
+    panel.activate()
+    panel.status_dd.value = STATUS_UNTRANSLATED
+    panel._on_filter()
+    second = panel.rows[1].variant_id
+    panel.editor.replace_text("甲")
+    panel.editor.save_btn.on_click(None)
+    assert [r.variant_id for r in panel.rows] == [second]
+    assert panel.selected_id == second and panel.editor.row.variant_id == second
+    assert panel.editor.tw_field.value == ""
+
+
+def test_format_mismatch_is_hinted_while_typing(db):
+    db.ingest(VERSION, [_item("foo", "item.foo.a", "Layer %s")])
+    panel = _editor_panel(db, "Layer %s")
+    panel.editor.replace_text("圖層")
+    assert "流水線不會採用" in panel.editor.token_hint.value
+    panel.editor.copy_src_btn.on_click(None)
+    assert panel.editor.tw_field.value == "Layer %s"
+    assert not panel.editor.token_hint.visible
+
+
+def test_copy_main_translation_and_apply_suggestion_do_not_save(db):
+    db.ingest(VERSION, [_item("baz", "item.baz.c", "Draw Layer", "畫出圖層")])
+    panel = _editor_panel(db)
+    editor = panel.editor
+    editor.copy_main_btn.on_click(None)
+    assert editor.tw_field.value == "顯示背景"
+    [apply] = [b for b in _buttons(editor.side_col, "套用") if not b.disabled][-1:]
+    apply.on_click(None)
+    assert editor.tw_field.value == "畫出圖層"
+    assert (
+        db._one("SELECT COUNT(*) FROM variant_translation WHERE zh_tw='畫出圖層'")[0]
+        == 0
+    )
+
+
+def test_delete_asks_first_and_removes_only_after_confirmation(db, snacks):
+    dialogs: list = []
+    page = SimpleNamespace(show_dialog=dialogs.append, pop_dialog=lambda: dialogs.pop())
+    panel = VariantsPanel(page, lambda: db)
+    panel.activate()
+    victim = panel.editor.row
+    panel.editor.delete_btn.on_click(None)
+    cancel = dialogs[-1].actions[0]
+    cancel.on_click(None)
+    assert dialogs == [] and panel.pager.total_items == 3
+    panel.editor.delete_btn.on_click(None)
+    dialogs[-1].actions[1].on_click(None)
+    assert panel.pager.total_items == 2
+    assert victim.variant_id not in {r.variant_id for r in panel.rows}
+    assert snacks[-1] == variant_actions.DELETED_MESSAGE
+
+
+def test_switching_database_drops_drafts(db, tmp_path):
+    current = [db]
+    panel = VariantsPanel(SimpleNamespace(), lambda: current[0])
+    panel.activate()
+    panel.editor.replace_text("舊庫草稿")
+    other = TranslationDB(tmp_path / "other.db")
+    try:
+        other.ingest(VERSION, [_item("bar", "item.bar.b", "Old Bar")])
+        other.ingest(VERSION, [_item("bar", "item.bar.b", "New Bar Text")])
+        current[0] = other
+        panel.reload()
+        assert panel.editor.tw_field.value == ""
+        assert not panel.editor.has_draft(panel.editor.row)
+    finally:
+        other.close()
 
 
 # ------------------------------------------------------------------ 頁籤接線

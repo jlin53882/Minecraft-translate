@@ -26,7 +26,7 @@ from pathlib import Path
 _LOG = logging.getLogger(__name__)
 
 KEEP_REVIEW_FLAG = "keep_review_on_text_change"  # 交易內暫時存在的 meta 旗標
-SCHEMA_VERSION = 19
+SCHEMA_VERSION = 20
 
 KIND_LANG = "lang"
 KIND_PATCHOULI = "patchouli"
@@ -215,6 +215,27 @@ CREATE TABLE IF NOT EXISTS variant_translation (
     revision   INTEGER NOT NULL DEFAULT 0,
     UNIQUE (variant_id, source)
 );
+
+CREATE INDEX IF NOT EXISTS idx_entry_variant_text ON entry_variant (en_us);
+
+-- 其他原文的人工操作記錄（儲存、沿用、審核、還原）；old_*／new_* 是該來源列操作前後的內容
+CREATE TABLE IF NOT EXISTS variant_history (
+    id                INTEGER PRIMARY KEY,
+    variant_id        INTEGER NOT NULL REFERENCES entry_variant (id) ON DELETE CASCADE,
+    batch             TEXT NOT NULL,
+    at                TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    actor             TEXT NOT NULL DEFAULT '',
+    action            TEXT NOT NULL,
+    source            INTEGER NOT NULL,
+    old_zh_tw         TEXT NOT NULL DEFAULT '',
+    old_checker       TEXT NOT NULL DEFAULT '',
+    old_review_status TEXT,
+    new_zh_tw         TEXT NOT NULL DEFAULT '',
+    new_checker       TEXT NOT NULL DEFAULT '',
+    new_review_status TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_variant_history_variant
+    ON variant_history (variant_id, id);
 
 -- 統計快取：依 meta.data_gen（每次寫入交易遞增）判斷是否過期，跨連線、跨重啟都有效
 CREATE TABLE IF NOT EXISTS stat_cache (
@@ -533,6 +554,8 @@ def _backup_for_migration(conn: sqlite3.Connection, next_version: int) -> Path |
         return _backup_before_entry_variant_migration(conn)
     if next_version == 19:
         return _backup_before_variant_backfill_migration(conn)
+    if next_version == 20:
+        return _schema_backup(conn, 20)
     return None
 
 
@@ -592,6 +615,8 @@ def _migrate_to(conn: sqlite3.Connection, next_version: int) -> None:
         _migrate_entry_variant_v18(conn)
     elif next_version == 19:
         _migrate_variant_backfill_v19(conn)
+    elif next_version == 20:
+        _migrate_variant_history_v20(conn)
 
 
 def _install_derived_tables(conn: sqlite3.Connection) -> None:
@@ -1391,6 +1416,17 @@ def _migrate_variant_backfill_v19(conn: sqlite3.Connection) -> None:
         created,
         skipped,
     )
+
+
+def _migrate_variant_history_v20(conn: sqlite3.Connection) -> None:
+    """確認 v20 的其他原文操作記錄表已安裝；DDL 在 migration 前已冪等執行。"""
+    if (
+        conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='variant_history'"
+        ).fetchone()
+        is None
+    ):
+        raise sqlite3.DatabaseError("schema v20 缺少 variant_history 表")
 
 
 def _install_schema_v3_objects(conn: sqlite3.Connection) -> None:

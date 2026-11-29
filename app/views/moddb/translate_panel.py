@@ -104,6 +104,7 @@ class TranslatePanel(ft.Column):
         # 資料（兩個筆數）都沒變時，範圍說明顯示預覽的批數與相同原文合併後的送 AI 筆數
         self._preview_plan: tuple[int, tuple, int, int, tuple[int, int]] | None = None
         self._last_counts: tuple | None = None
+        self._excluded_variants = 0  # 範圍內沒有譯文、但沒勾選而未計入的其他原文
         self._repair_preview = None
         self._repair_preview_db_identity: tuple[str, tuple[int, ...]] | None = None
         self._repair_preview_generation = 0
@@ -432,6 +433,7 @@ class TranslatePanel(ft.Column):
         elif not versions:
             self.count_text.value = "資料庫還沒有資料，請先到「掃描匯入」建立"
         else:
+            self._excluded_variants = snapshot.get("excluded_variants", 0)
             self._set_count_text(
                 snapshot.get("missing", 0),
                 snapshot.get("reusable", 0),
@@ -500,9 +502,10 @@ class TranslatePanel(ft.Column):
             db.count_reusable(version, mods, kind=kind) if self.reuse_row.value else 0
         )
         merged = db.count_untranslated_merged(version, mods, kind=kind)
+        extra = db.count_untranslated_variants(version, mods, kind=kind)
         if self.variants_row.value:  # 其他原文沒有可沿用的譯文，也不併入條目的組數估算
-            extra = db.count_untranslated_variants(version, mods, kind=kind)
             missing, merged = missing + extra, merged + extra
+        self._excluded_variants = 0 if self.variants_row.value else extra
         self._set_count_text(missing, reusable, merged_groups=merged)
 
     def _refresh_counts_after_run(self) -> None:
@@ -548,6 +551,7 @@ class TranslatePanel(ft.Column):
             warn_large=not limit and will > LARGE_RUN_WARNING,
             preview_counts=plan[4] if plan else None,
             merged_groups=merged_groups,
+            excluded_variants=self._excluded_variants,
         )
 
     def _on_limit_typed(self) -> None:

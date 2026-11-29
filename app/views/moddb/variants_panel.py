@@ -1,8 +1,8 @@
 """app/views/moddb/variants_panel.py：「其他原文」頁籤（鍵值相同、原文不同的內容）。
 
-瀏覽、搜尋每份其他原文與它的譯文；長文字在右側並排檢視。第一版只讀，另有「沿用目前譯文」
-一個寫入動作。資料讀取一律在 worker（``run_read``），畫面執行緒不碰資料庫；
-資料庫被別處寫入時由上層呼叫 ``mark_stale``，下次顯示（或目前正在顯示）時重新載入。
+瀏覽、搜尋每份其他原文與它的譯文；右側（``VariantEditor``）對照主原文並編輯、審核、
+還原、刪除（寫入在 ``variant_actions``）。資料讀取一律在 worker（``run_read``），畫面執行緒
+不碰資料庫；資料庫被寫入時由上層呼叫 ``mark_stale``，下次顯示（或目前正在顯示）時重新載入。
 """
 
 from __future__ import annotations
@@ -20,10 +20,10 @@ from app.services_impl.moddb_variants_service import (
 from app.ui import design, kit
 from app.ui.design import C
 from app.ui.update_scope import update_regions
-from app.views.moddb import entry_variant_actions
+from app.views.moddb import entry_variant_actions, variant_actions
 from app.views.moddb.background_read import run_read
 from app.views.moddb.formatting import shorten
-from app.views.moddb.variant_detail import build_variant_detail
+from app.views.moddb.variant_editor import EditorActions, VariantEditor
 from translation_tool.utils.log_unit import log_debug
 
 PAGE_SIZE = 30
@@ -61,6 +61,9 @@ class VariantsPanel(ft.Column):
         self.search = ""
         self.rows: list = []
         self.selected_id: int | None = None
+        self._detail_generation = 0
+        self._db_path: str | None = None
+        self.editor = VariantEditor(page, self._editor_actions())
         self.refresh_indicator = ft.Text("", size=12, color=C.DIM, visible=False)
 
         filter_bar = self._build_filter_bar()
@@ -72,6 +75,23 @@ class VariantsPanel(ft.Column):
             self._build_body(),
         ]
         self._show_placeholder("尚未載入")
+
+    def _editor_actions(self) -> EditorActions:
+        return EditorActions(
+            save=lambda: variant_actions.save(self),
+            review=lambda reviewed: variant_actions.review(self, reviewed),
+            adopt=lambda: self._adopt(self.editor.row),
+            delete=lambda: variant_actions.confirm_delete(self),
+            revert=lambda hid: variant_actions.revert(self, hid),
+            step=self._step,
+        )
+
+    @property
+    def page_handle(self):
+        return self._page
+
+    def get_db(self):
+        return self._get_db()
 
     def _build_filter_bar(self) -> ft.Row:
         self.version_dd = kit.dropdown(
@@ -147,6 +167,11 @@ class VariantsPanel(ft.Column):
     def reload(self, *, page: int | None = None) -> None:
         """在背景載入目前條件的一頁；條件沒變且仍有資料時保留頁碼與選取。"""
         db = self._get_db()
+        path = str(getattr(db, "path", "")) if db is not None else None
+        if path != self._db_path:  # 換了資料庫：舊的草稿與選取不再適用
+            self._db_path = path
+            self.editor.clear_drafts()
+            self.selected_id = None
         self._generation += 1
         generation = self._generation
         request = {
@@ -169,6 +194,7 @@ class VariantsPanel(ft.Column):
                 if not isinstance(error, Exception):
                     raise error
                 log_debug(f"Mod DB 其他原文載入失敗：{error!r}")
+                self._stale = True  # 下次顯示時重試
                 self._show_placeholder(f"載入失敗：{error}")
                 self.flush()
                 return
@@ -186,6 +212,7 @@ class VariantsPanel(ft.Column):
             name="Mod DB 其他原文載入",
             owner="moddb-variants",
         ):
+            self._stale = True
             self._set_loading(False)
 
     def _set_loading(self, loading: bool) -> None:
@@ -201,11 +228,13 @@ class VariantsPanel(ft.Column):
         self.version = snapshot["version"]
         kit.set_dropdown_options(self.version_dd, [(v, v) for v in versions])
         self.version_dd.value = self.version or None
+        self.mod_id = snapshot["mod_id"]  # 目前版本沒有的模組會退回全部
         kit.set_dropdown_options(
             self.mod_dd,
             [(ALL_MODS, "全部模組"), *((m, m) for m in snapshot["mods"])],
         )
         self.mod_dd.value = self.mod_id or ALL_MODS
+        previous = [r.variant_id for r in self.rows]
         self.rows = snapshot["rows"]
         total = snapshot["total"]
         self.pager.set_state(total, snapshot["page"])
@@ -218,7 +247,17 @@ class VariantsPanel(ft.Column):
         else:
             self.summary.value = f"{self.version}：共 {total:,} 份符合條件的其他原文"
             if self.selected_id not in {r.variant_id for r in self.rows}:
-                self.selected_id = self.rows[0].variant_id if self.rows else None
+                # 原本那筆離開清單（例如翻好後不符合「沒有譯文」）：停在同一個位置
+                index = (
+                    previous.index(self.selected_id)
+                    if self.selected_id in previous
+                    else 0
+                )
+                self.selected_id = (
+                    self.rows[min(index, len(self.rows) - 1)].variant_id
+                    if self.rows
+                    else None
+                )
             self._render_rows()
             self._render_detail()
         self.flush()
@@ -231,7 +270,9 @@ class VariantsPanel(ft.Column):
         self.mod_id = "" if mod == ALL_MODS else mod
         self.search = (self.search_field.value or "").strip()
         self.selected_id = None
-        self.reload(page=1)
+        # 這次載入沒成功時，之後的重試也要從新條件的第一頁開始
+        self.pager.set_state(self.pager.total_items, 1)
+        self.reload()
 
     def _on_page(self, page: int) -> None:
         self.reload(page=page)
@@ -246,6 +287,7 @@ class VariantsPanel(ft.Column):
 
     def _row_tile(self, row) -> ft.Control:
         selected = row.variant_id == self.selected_id
+        draft = [kit.chip("未儲存", "gold")] if self.editor.has_draft(row) else []
         if row.zh_tw:
             label = source_label(row.source, self._catalog, row.review_status)
             status = kit.chip(label, source_tone(row.source))
@@ -263,6 +305,7 @@ class VariantsPanel(ft.Column):
                     ft.Row(
                         [
                             kit.mono_text(row.key, size=12, no_wrap=True, expand=True),
+                            *draft,
                             status,
                         ],
                         spacing=8,
@@ -297,13 +340,52 @@ class VariantsPanel(ft.Column):
         if row is None:
             self._show_placeholder("從左側選一份其他原文，這裡會並排顯示完整內容。")
             return
-        adoptable = not row.zh_tw and bool(row.main_zh)
-        self.detail_host.content = build_variant_detail(
+        index = self.rows.index(row)
+        self.editor.show(
             row,
             self._catalog,
             version=self.version,
-            on_adopt=(lambda: self._adopt(row)) if adoptable else None,
+            has_prev=index > 0,
+            has_next=index < len(self.rows) - 1,
         )
+        self.detail_host.content = self.editor.control
+        self._load_detail(row.variant_id)
+
+    def _load_detail(self, variant_id: int) -> None:
+        """在 worker 讀取記錄與建議；換了選取或較新的請求送出後丟棄舊結果。"""
+        db = self._get_db()
+        self._detail_generation += 1
+        generation = self._detail_generation
+        if db is None:
+            return
+
+        def apply(detail, error) -> None:
+            if generation != self._detail_generation:
+                return
+            if error is not None:
+                if not isinstance(error, Exception):
+                    raise error
+                log_debug(f"Mod DB 其他原文記錄與建議載入失敗：{error!r}")
+                self._stale = True
+                return
+            self.editor.set_detail(detail)
+            update_regions(self.editor.control)
+
+        run_read(
+            self._page,
+            lambda: db.variant_detail(variant_id),
+            apply,
+            name="Mod DB 其他原文記錄載入",
+            owner="moddb-variants",
+        )
+
+    def _step(self, delta: int) -> None:
+        ids = [r.variant_id for r in self.rows]
+        if self.selected_id not in ids:
+            return
+        index = ids.index(self.selected_id) + delta
+        if 0 <= index < len(ids):
+            self._select(ids[index])
 
     def _show_placeholder(self, text: str) -> None:
         self.detail_host.content = kit.empty_state(text, icon=ft.Icons.COMPARE_ARROWS)
@@ -312,7 +394,7 @@ class VariantsPanel(ft.Column):
     def _adopt(self, row) -> None:
         """把條目目前的譯文沿用為這份其他原文的譯文（背景寫入，完成後通知上層刷新）。"""
         db = self._get_db()
-        if db is None or not row.main_zh:
+        if db is None or row is None or not row.main_zh:
             return
         entry_variant_actions.adopt_for_variant(
             self._page,
@@ -325,6 +407,10 @@ class VariantsPanel(ft.Column):
         )
 
     def _adopted(self) -> None:
+        self.after_write()
+
+    def after_write(self) -> None:
+        """寫入完成（或畫面過期）：讓所有快照失效並重新載入清單與編輯區。"""
         self.mark_stale()
         if self._on_database_changed is not None:
             self._on_database_changed()
@@ -341,6 +427,8 @@ class VariantsPanel(ft.Column):
             self._stale = True
             self._loading = False
         self._generation += 1
+        self._detail_generation += 1
+        self.editor.cancel_pending()
         self.refresh_indicator.visible = False
 
 
@@ -380,6 +468,7 @@ def _load_snapshot(db, request: dict) -> dict:
         "versions": versions,
         "version": version,
         "mods": mods,
+        "mod_id": mod_id,
         "rows": rows,
         "total": total,
         "page": page,

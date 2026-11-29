@@ -109,6 +109,7 @@ class FormatDiffReview:
         compact: bool = False,
         panel_width: float | None = None,
         show_source: bool = True,
+        initial_tab: str = "diff",
     ) -> None:
         self.context_label = context_label
         self.source_label = source_label
@@ -120,14 +121,14 @@ class FormatDiffReview:
         self._result: FormatDiagnosticsResult | None = None
         self._kind: str = "lang"
         self._highlight = True
-        self._tab = "diff"
+        self._tab = initial_tab
         self._meta_controls: list[ft.Control] = []
         self._source_text = ""
         self._target_text = ""
         self._edit_notice: ft.Control | None = edit_notice
         self._tabs = kit.Segmented(
             [("diff", "差異預覽"), ("edit", "編輯譯文")],
-            "diff",
+            initial_tab,
             self._select_tab,
         )
         self._highlight_switch = ft.Switch(
@@ -226,7 +227,7 @@ class FormatDiffReview:
                         color=C.TEXT,
                     ),
                     ft.Text(
-                        "共用於 AI 修復預覽與條目校對",
+                        "共用於 AI 修復預覽、條目校對與其他原文",
                         size=11.5,
                         color=C.MUTED,
                     ),

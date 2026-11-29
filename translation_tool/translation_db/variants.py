@@ -6,7 +6,9 @@
 出現不同原文時，另一份原文與它的譯文存在 ``entry_variant`` / ``variant_translation``
 （與 ``entry`` / ``translation`` 同形）。決策與取捨見 ``docs/adr/0007-moddb-source-variants.md``。
 
-本模組獨佔這兩張表的讀寫：其他模組只呼叫這裡的函式，不直接寫 SQL。變體只影響流水線的
+變體相關資料表（含操作記錄 ``variant_history``）的寫入只在本模組（掃描、AI 寫回、清理與
+合併）與 ``variant_edits``（使用者的儲存、審核、還原、刪除）：其他模組只呼叫這兩個模組的
+函式，不直接寫 SQL。變體只影響流水線的
 譯文查詢（``TranslationResolver`` 讀 ``load_rows``）；條目清單、統計、審核、跨版本沿用
 都只看 ``entry``／``effective``，不受影響。
 """
@@ -157,27 +159,10 @@ def add_variant_translation(
         "zh_tw = excluded.zh_tw, "
         "zh_cn = CASE WHEN variant_translation.zh_cn = '' "
         "THEN excluded.zh_cn ELSE variant_translation.zh_cn END, "
+        "checker = '', review_status = NULL, "
         "updated_at = CURRENT_TIMESTAMP, revision = variant_translation.revision + 1 "
         "WHERE variant_translation.zh_tw = '' AND excluded.zh_tw <> ''",
         (vid, source, zh_tw, zh_cn),
-    )
-    return bool(cursor.rowcount)
-
-
-def adopt_translation(
-    conn: sqlite3.Connection, entry_id: int, en_us: str, source: int, zh_tw: str
-) -> bool:
-    """把譯文寫成條目某份既有其他原文的人工譯文（未審核；只新增、不覆蓋）。
-
-    該其他原文不存在時不建立，回傳 False；同一變體同一來源已有譯文也回傳 False。
-    """
-    vid = variant_id(conn, entry_id, en_us)
-    if vid is None:
-        return False
-    cursor = conn.execute(
-        "INSERT OR IGNORE INTO variant_translation "
-        "(variant_id, source, zh_tw, review_status) VALUES (?, ?, ?, 'unreviewed')",
-        (vid, source, zh_tw),
     )
     return bool(cursor.rowcount)
 
@@ -277,7 +262,7 @@ def purge_trivial_untranslated(conn: sqlite3.Connection) -> int:
 
 
 _CHUNK = 500
-VARIANT_TABLES = frozenset({"entry_variant", "variant_translation"})
+VARIANT_TABLES = frozenset({"entry_variant", "variant_translation", "variant_history"})
 
 
 def _marks(count: int) -> str:
@@ -287,8 +272,8 @@ def _marks(count: int) -> str:
 def snapshot(conn: sqlite3.Connection, entry_ids: list[int]) -> dict[str, dict]:
     """條目的其他原文與譯文（刪除前的快照，供還原）；沒有變體表時回傳空 dict。
 
-    ``{"entry_variant": {columns, rows}, "variant_translation": {columns, rows}}``，
-    與 ``cleanup`` 其他資料表的快照同形。
+    ``entry_variant``、``variant_translation``、``variant_history`` 各一份
+    ``{columns, rows}``，與 ``cleanup`` 其他資料表的快照同形。
     """
     if not tables_available(conn):
         return {}
@@ -296,6 +281,7 @@ def snapshot(conn: sqlite3.Connection, entry_ids: list[int]) -> dict[str, dict]:
     translation_rows: list[list] = []
     variant_columns: list[str] = []
     translation_columns: list[str] = []
+    all_vids: list[int] = []
     for start in range(0, len(entry_ids), _CHUNK):
         chunk = entry_ids[start : start + _CHUNK]
         cursor = conn.execute(
@@ -306,6 +292,7 @@ def snapshot(conn: sqlite3.Connection, entry_ids: list[int]) -> dict[str, dict]:
         found = [list(r) for r in cursor.fetchall()]
         variant_rows.extend(found)
         vids = [r[variant_columns.index("id")] for r in found]
+        all_vids.extend(vids)
         for vstart in range(0, len(vids), _CHUNK):
             vchunk = vids[vstart : vstart + _CHUNK]
             cursor = conn.execute(
@@ -321,7 +308,33 @@ def snapshot(conn: sqlite3.Connection, entry_ids: list[int]) -> dict[str, dict]:
             "columns": translation_columns,
             "rows": translation_rows,
         },
+        "variant_history": _snapshot_history(conn, all_vids),
     }
+
+
+def _history_available(conn: sqlite3.Connection) -> bool:
+    return (
+        conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='variant_history'"
+        ).fetchone()
+        is not None
+    )
+
+
+def _snapshot_history(conn: sqlite3.Connection, vids: list[int]) -> dict:
+    columns: list[str] = []
+    rows: list[list] = []
+    if _history_available(conn):
+        for start in range(0, len(vids), _CHUNK):
+            chunk = vids[start : start + _CHUNK]
+            cursor = conn.execute(
+                "SELECT * FROM variant_history "
+                f"WHERE variant_id IN ({_marks(len(chunk))})",
+                tuple(chunk),
+            )
+            columns = [d[0] for d in cursor.description]
+            rows.extend(list(r) for r in cursor.fetchall())
+    return {"columns": columns, "rows": rows}
 
 
 def restore(
@@ -338,6 +351,37 @@ def restore(
     _restore_variant_translations(
         conn, saved.get("variant_translation") or {}, variant_map
     )
+    _restore_history(conn, saved.get("variant_history") or {}, variant_map)
+
+
+def _restore_history(
+    conn: sqlite3.Connection, part: dict, variant_map: dict[int, int]
+) -> None:
+    """把操作記錄依原順序掛回對應後的變體（已存在的同一筆不重複寫）。"""
+    columns = part.get("columns") or []
+    if not columns or not _history_available(conn):
+        return
+    names = [c for c in columns if c not in ("id", "variant_id")]
+    owner, old_id = columns.index("variant_id"), columns.index("id")
+    for row in sorted(part["rows"], key=lambda r: r[old_id]):
+        new_vid = variant_map.get(int(row[owner]))
+        if new_vid is None:
+            continue
+        record = dict(zip(columns, row, strict=True))
+        conn.execute(
+            f"INSERT INTO variant_history (variant_id, {', '.join(names)}) "
+            f"SELECT {_marks(len(names) + 1)} WHERE NOT EXISTS ("
+            "SELECT 1 FROM variant_history "
+            "WHERE variant_id=? AND batch=? AND source=? AND action=?)",
+            (
+                new_vid,
+                *(record[c] for c in names),
+                new_vid,
+                record["batch"],
+                record["source"],
+                record["action"],
+            ),
+        )
 
 
 def _restore_variants(
@@ -436,12 +480,18 @@ def merge_into(conn: sqlite3.Connection, survivor_id: int, duplicate_id: int) ->
             continue
         target = ensure_variant(conn, survivor_id, en_us)
         conn.execute(
-            "INSERT OR IGNORE INTO variant_translation "
+            "INSERT INTO variant_translation "
             "(variant_id, source, zh_tw, zh_cn, checker, review_status, "
             "created_at, updated_at, revision) "
             "SELECT ?, source, zh_tw, zh_cn, checker, review_status, "
             "created_at, updated_at, revision FROM variant_translation "
-            "WHERE variant_id=?",
+            "WHERE variant_id=? "
+            # 保留條目的空字串列等於沒有譯文：用被合併條目的內容補上
+            "ON CONFLICT (variant_id, source) DO UPDATE SET "
+            "zh_tw=excluded.zh_tw, zh_cn=excluded.zh_cn, checker=excluded.checker, "
+            "review_status=excluded.review_status, updated_at=excluded.updated_at, "
+            "revision=variant_translation.revision + 1 "
+            "WHERE variant_translation.zh_tw='' AND excluded.zh_tw<>''",
             (target, vid),
         )
 

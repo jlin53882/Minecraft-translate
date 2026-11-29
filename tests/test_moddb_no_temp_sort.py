@@ -198,6 +198,7 @@ def test_candidate_and_listing_queries_avoid_temp_sort(db):
         lambda: db.list_variants("1.20.1", status="translated", search="a", offset=50),
         lambda: db.variant_versions(),
         lambda: db.variant_mods("1.20.1"),
+        lambda: db.variant_detail(1),
         lambda: db.same_as_source_ai_entries("1.20.1"),
         lambda: db.mismatched_translation_entries("1.20.1"),
         lambda: db.reviewed_lang_glossary("alpha", source_texts=("alpha",)),
