@@ -422,8 +422,8 @@ flowchart TD
 - 載入：頁籤自己負責，不走 `panel_refresh` 的共用快照流程（`moddb_view.SELF_LOADING_TABS`）。`VariantsPanel.reload` 以 `run_read` 在 worker 呼叫 `TranslationDB.list_variants`／`variant_versions`／`variant_mods`（`variant_listing.list_page`），結果排回畫面執行緒；每次請求遞增世代，較舊的結果丟棄；頁碼超出（資料變少）回到最後一頁。
 - 過期：資料庫被寫入（`ModDbView._invalidate_database_snapshots`）時 `VariantsPanel.mark_stale`，目前就在這個頁籤時由 `_refresh_active_panel` 重新載入，在別的頁籤時回來才載入（`VariantsPanel.activate`）；離開頁籤時還在途中的載入由 `will_unmount` 丟棄並標成過期。切到頁籤時 `ModDbView.show_tab` 先送出分頁堆疊的顯示狀態，載入中也看得到頁籤。
 - 選取與記錄：選取一筆後 `VariantsPanel._load_detail` 以 `run_read` 呼叫 `TranslationDB.variant_detail` 讀記錄、可還原編號與建議，較舊的請求丟棄；離開頁籤時還沒回來（或沒能啟動）的讀取會把頁籤標成過期，下次顯示時重讀。儲存後該筆若離開目前篩選，清單停在同一個位置的下一筆。
-- 草稿：`VariantEditor` 以（變體編號, 原文）保存未儲存內容，切換選取與重新載入後保留；資料庫路徑改變時清除。編輯期間生效譯文被別處更新時，輸入框下方提醒。
-- 儲存（`variant_actions.save` → `TranslationDB.save_variant_translation`）：空白拒絕；畫面上的生效譯文過期時拒絕；生效中的人工譯文沒有變更時不寫入；寫成人工、未審核，必要時把其他來源的已審核標記退回（同一批次）；儲存後仍由優先序較高的來源生效時顯示提示。特殊字元不一致只提醒、不阻擋。
+- 草稿：`VariantEditor` 以原文身分（`VariantTarget`：變體編號、版本、類型、模組、鍵值、原文）保存未儲存內容，切換選取與重新載入後保留；資料庫路徑改變時清除。編輯期間生效譯文被別處更新時，輸入框下方提醒。
+- 儲存（`variant_actions.save` → `TranslationDB.save_variant_translation`）：空白拒絕；編號上已不是畫面那份原文（`VariantTarget`，儲存、審核、還原、刪除都比對）或畫面上的生效譯文過期時拒絕；生效中的人工譯文沒有變更時不寫入；寫成人工、未審核，必要時把其他來源的已審核標記退回（同一批次）；儲存後仍由優先序較高的來源生效時顯示提示。特殊字元不一致只提醒、不阻擋。
 - 審核／解除審核（`review_variant_translation`）：只作用在已儲存的生效譯文；輸入框與譯文不同時審核按鈕停用。
 - 還原（`revert_variant_history`）：只有 `variant_edits.revertible_ids` 列出的記錄有按鈕（每個來源最新一筆尚未還原、且內容仍是它寫入的結果）；原本沒有譯文的列還原成空字串。
 - 刪除（`variant_actions.confirm_delete` → `delete_variant`）：確認視窗後刪除，譯文與記錄隨外鍵刪除；之後掃描到同一段原文重新登記。

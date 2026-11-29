@@ -15,7 +15,11 @@ from app.services_impl.moddb_format_diff_service import analyze_format_diagnosti
 from app.services_impl.moddb_guide_service import is_guide_kind
 from app.services_impl.moddb_service import whitespace_note
 from app.services_impl.moddb_source_service import source_label, source_tone
-from app.services_impl.moddb_variants_service import SRC_MANUAL, ExpectedState
+from app.services_impl.moddb_variants_service import (
+    SRC_MANUAL,
+    ExpectedState,
+    VariantTarget,
+)
 from app.ui import design, kit
 from app.ui.debounce import Debouncer
 from app.ui.design import C
@@ -54,6 +58,13 @@ def state_of(row) -> ExpectedState:
     return ExpectedState(row.source, row.zh_tw, row.review_status)
 
 
+def target_of(row) -> VariantTarget:
+    """清單列指的是哪一份其他原文（寫入時用來確認編號沒有換成別的原文）。"""
+    return VariantTarget(
+        row.variant_id, row.mc_version, row.kind, row.mod_id, row.key, row.en_us
+    )
+
+
 def _text_box(title: str, body: ft.Control, height: int) -> ft.Container:
     return ft.Container(
         expand=True,
@@ -83,8 +94,8 @@ class VariantEditor:
         self.busy = False
         self._catalog = None
         self._detail = None
-        # (變體編號, 原文) -> (未儲存內容, 開始編輯時的生效譯文)
-        self._drafts: dict[tuple[int, str], tuple[str, ExpectedState]] = {}
+        # 原文身分 -> (未儲存內容, 開始編輯時的生效譯文)
+        self._drafts: dict[VariantTarget, tuple[str, ExpectedState]] = {}
         self._debounce = Debouncer(lambda: self._page, EDIT_DEBOUNCE_SECONDS)
         self._build_inputs()
         self._build_buttons()
@@ -326,8 +337,8 @@ class VariantEditor:
 
     # ------------------------------------------------------------------ 輸入
     @staticmethod
-    def _key(row) -> tuple[int, str]:
-        return row.variant_id, row.en_us
+    def _key(row) -> VariantTarget:
+        return target_of(row)
 
     def text(self) -> str:
         """輸入框內容（原樣；前後空白與換行是譯文的一部分）。"""

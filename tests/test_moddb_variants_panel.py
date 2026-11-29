@@ -12,6 +12,7 @@ from app.services_impl import moddb_service
 from app.tasks.operation_registry import OperationRegistry
 from app.views import moddb_view
 from app.views.moddb import variant_actions, variants_panel
+from app.views.moddb.variant_editor import target_of
 from app.views.moddb.variants_panel import ALL_MODS, VariantsPanel
 from tests.conftest import mock_filepicker, mock_page
 from translation_tool.translation_db import (
@@ -439,7 +440,7 @@ def test_stale_save_is_refused_keeps_the_draft_and_warns(db, snacks):
     editor = panel.editor
     editor.replace_text("我的譯文")
     row = editor.row
-    db.save_variant_translation(row.variant_id, "別人的譯文", ExpectedState())
+    db.save_variant_translation(target_of(row), "別人的譯文", ExpectedState())
     editor.save_btn.on_click(None)
     assert "已被其他操作更新" in snacks[-1]
     assert _current(panel).zh_tw == "別人的譯文"
@@ -595,9 +596,9 @@ def test_overview_counts_variants_and_untranslated_after_each_write(db):
     before = db.overview()
     assert (before["variants"], before["variants_untranslated"]) == (3, 2)
     row = next(r for r in db.list_variants(VERSION)[0] if r.en_us == "Draw Layer")
-    db.save_variant_translation(row.variant_id, "繪製圖層", ExpectedState())
+    db.save_variant_translation(target_of(row), "繪製圖層", ExpectedState())
     assert db.overview()["variants_untranslated"] == 1
-    db.delete_variant(row.variant_id, row.en_us)
+    db.delete_variant(target_of(row))
     after = db.overview()
     assert (after["variants"], after["variants_untranslated"]) == (2, 1)
 

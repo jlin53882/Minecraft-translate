@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 from translation_tool.translation_db.schema import SRC_MANUAL
-from translation_tool.translation_db.variant_edits import ExpectedState
+from translation_tool.translation_db.variant_edits import (
+    ExpectedState,
+    VariantTarget,
+)
 from translation_tool.translation_db.variant_listing import (
     STATUS_ALL,
     STATUS_TRANSLATED,
@@ -18,4 +21,5 @@ __all__ = [
     "STATUS_UNTRANSLATED",
     "ExpectedState",
     "VariantListRow",
+    "VariantTarget",
 ]

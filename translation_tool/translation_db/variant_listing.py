@@ -26,6 +26,7 @@ class VariantListRow:
 
     variant_id: int
     entry_id: int
+    mc_version: str
     kind: str
     mod_id: str
     key: str
@@ -136,7 +137,7 @@ def _load_rows(
             f"""
             SELECT v.id, v.entry_id, e.kind, e.mod_id, e.key, e.en_us, f.zh_tw,
                    v.en_us, v.last_seen, t.zh_tw, t.source, t.review_status,
-                   {group_expr}, {rank_expr}
+                   {group_expr}, {rank_expr}, e.mc_version
             FROM entry_variant v
             CROSS JOIN entry e ON e.id = v.entry_id
             LEFT JOIN effective f ON f.entry_id = e.id
@@ -156,6 +157,7 @@ def _load_rows(
                 VariantListRow(
                     variant_id=vid,
                     entry_id=int(row[1]),
+                    mc_version=row[14],
                     kind=row[2],
                     mod_id=row[3],
                     key=row[4],

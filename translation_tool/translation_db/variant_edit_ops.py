@@ -10,6 +10,7 @@ from translation_tool.translation_db.variant_edits import (
     SaveOutcome,
     VariantHistoryRow,
     VariantSuggestion,
+    VariantTarget,
     delete,
     history,
     revert,
@@ -45,7 +46,7 @@ class VariantEditsMixin:
 
     def save_variant_translation(
         self,
-        variant_id: int,
+        target: VariantTarget,
         text: str,
         expected: ExpectedState,
         *,
@@ -61,13 +62,11 @@ class VariantEditsMixin:
                     f"SELECT {rank_sql(priority, '?')}", (source,)
                 ).fetchone()[0]
 
-            return save(
-                conn, variant_id, text, expected, group, rank, rank_of, actor=actor
-            )
+            return save(conn, target, text, expected, group, rank, rank_of, actor=actor)
 
     def review_variant_translation(
         self,
-        variant_id: int,
+        target: VariantTarget,
         expected: ExpectedState,
         *,
         reviewed: bool = True,
@@ -76,14 +75,16 @@ class VariantEditsMixin:
         """審核或解除審核一份其他原文的生效譯文。"""
         with self._tx(bump_generation_on_noop=False) as conn:
             group, rank = self._priority_parts(self._stored_priority(conn))
-            set_review(conn, variant_id, reviewed, expected, group, rank, actor=actor)
+            set_review(conn, target, reviewed, expected, group, rank, actor=actor)
 
-    def revert_variant_history(self, history_id: int, *, actor: str = "") -> int:
+    def revert_variant_history(
+        self, target: VariantTarget, history_id: int, *, actor: str = ""
+    ) -> int:
         """還原其他原文的一次操作，回傳還原的列數。"""
         with self._tx(bump_generation_on_noop=False) as conn:
-            return revert(conn, history_id, actor=actor)
+            return revert(conn, target, history_id, actor=actor)
 
-    def delete_variant(self, variant_id: int, expected_en: str) -> None:
+    def delete_variant(self, target: VariantTarget) -> None:
         """刪除一份其他原文（含譯文與記錄；之後掃描到同一段原文會重新登記）。"""
         with self._tx(bump_generation_on_noop=False) as conn:
-            delete(conn, variant_id, expected_en)
+            delete(conn, target)

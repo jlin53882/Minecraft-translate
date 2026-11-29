@@ -1,8 +1,9 @@
 """其他原文（變體）的人工操作：儲存、審核、解除審核、還原、刪除，以及記錄與建議。
 
 ``variants`` 負責掃描與 AI 寫回（只新增、不覆蓋）；本模組負責使用者明確按下的改寫，
-每次改寫都記一筆 ``variant_history``。所有寫入都以畫面上看到的生效譯文
-（``ExpectedState``）做比對，資料已變動時拒絕寫入。
+每次改寫都記一筆 ``variant_history``。所有寫入都比對畫面上的原文身分（``VariantTarget``；
+刪除後的變體編號會被新的變體重用，只認編號會寫到別的原文上），儲存與審核另外比對看到的
+生效譯文（``ExpectedState``），資料已變動時拒絕寫入。
 
 每個來源只能還原「最新一筆尚未還原的操作」，而且該來源的譯文與審核狀態必須仍是那筆
 記錄寫入的結果，所以只能由新到舊逐步往回退。原本沒有譯文的
@@ -17,7 +18,7 @@ from dataclasses import dataclass
 
 from translation_tool.translation_db.content_identity import same_text_kinds
 from translation_tool.translation_db.schema import SRC_MANUAL
-from translation_tool.translation_db.variants import variant_id
+from translation_tool.translation_db.variants import UNTRANSLATED_SQL, variant_id
 
 ACTION_MANUAL = "manual"
 ACTION_ADOPT = "adopt"
@@ -35,6 +36,18 @@ UNREVIEWED = "unreviewed"
 SUGGESTION_LIMIT = 50
 STALE_MESSAGE = "這份原文的譯文已被其他操作更新，請重新整理後再試"
 GONE_MESSAGE = "這份原文已不存在，請重新整理後再試"
+
+
+@dataclass(frozen=True)
+class VariantTarget:
+    """要改寫的是哪一份其他原文：編號加上它所屬條目的鍵值身分與原文。"""
+
+    variant_id: int
+    mc_version: str
+    kind: str
+    mod_id: str
+    key: str
+    en_us: str
 
 
 @dataclass(frozen=True)
@@ -115,19 +128,34 @@ def effective_state(
     return ExpectedState(int(source), zh_tw, status)
 
 
+def _require_target(conn: sqlite3.Connection, target: VariantTarget) -> None:
+    """編號上仍是畫面看到的那份原文，否則拒絕。"""
+    found = conn.execute(
+        "SELECT 1 FROM entry_variant v CROSS JOIN entry e ON e.id = v.entry_id "
+        "WHERE v.id=? AND v.en_us=? AND e.mc_version=? AND e.kind=? "
+        "AND e.mod_id=? AND e.key=?",
+        (
+            target.variant_id,
+            target.en_us,
+            target.mc_version,
+            target.kind,
+            target.mod_id,
+            target.key,
+        ),
+    ).fetchone()
+    if found is None:
+        raise ValueError(GONE_MESSAGE)
+
+
 def _require_current(
     conn: sqlite3.Connection,
-    vid: int,
+    target: VariantTarget,
     expected: ExpectedState,
     group_expr: str,
     rank_expr: str,
 ) -> None:
-    if (
-        conn.execute("SELECT 1 FROM entry_variant WHERE id=?", (vid,)).fetchone()
-        is None
-    ):
-        raise ValueError(GONE_MESSAGE)
-    if effective_state(conn, vid, group_expr, rank_expr) != expected:
+    _require_target(conn, target)
+    if effective_state(conn, target.variant_id, group_expr, rank_expr) != expected:
         raise ValueError(STALE_MESSAGE)
 
 
@@ -172,7 +200,7 @@ def _write_row(
 
 def save(
     conn: sqlite3.Connection,
-    vid: int,
+    target: VariantTarget,
     text: str,
     expected: ExpectedState,
     group_expr: str,
@@ -189,7 +217,8 @@ def save(
     """
     if not text.strip():
         raise ValueError("譯文不可為空，未儲存")
-    _require_current(conn, vid, expected, group_expr, rank_expr)
+    _require_current(conn, target, expected, group_expr, rank_expr)
+    vid = target.variant_id
     if expected.source == SRC_MANUAL and expected.zh_tw == text:
         return SaveOutcome(False, True)
     rows = _rows(conn, vid)
@@ -260,7 +289,7 @@ def _reviewed_like(row: _Row) -> bool:
 
 def set_review(
     conn: sqlite3.Connection,
-    vid: int,
+    target: VariantTarget,
     reviewed: bool,
     expected: ExpectedState,
     group_expr: str,
@@ -269,7 +298,8 @@ def set_review(
     actor: str = "",
 ) -> None:
     """審核（或解除審核）目前生效譯文；文字與來源不變。"""
-    _require_current(conn, vid, expected, group_expr, rank_expr)
+    _require_current(conn, target, expected, group_expr, rank_expr)
+    vid = target.variant_id
     if expected.source is None:
         raise ValueError("沒有可審核的譯文，請先輸入並儲存")
     row = _rows(conn, vid)[expected.source]
@@ -291,18 +321,26 @@ def set_review(
     )
 
 
-def revert(conn: sqlite3.Connection, history_id: int, *, actor: str = "") -> int:
+def revert(
+    conn: sqlite3.Connection,
+    target: VariantTarget,
+    history_id: int,
+    *,
+    actor: str = "",
+) -> int:
     """還原一次操作（同一批次的列一起還原），回傳還原的列數。
 
     只接受目前可還原的記錄（見 ``revertible_ids``）；連帶退回審核標記的列之後被改過則略過。
     """
-    target = conn.execute(
-        "SELECT variant_id, batch, action FROM variant_history WHERE id=?",
-        (history_id,),
+    _require_target(conn, target)
+    vid = target.variant_id
+    record = conn.execute(
+        "SELECT batch, action FROM variant_history WHERE id=? AND variant_id=?",
+        (history_id, vid),
     ).fetchone()
-    if target is None or target[2] not in REVERTIBLE_ACTIONS:
+    if record is None or record[1] not in REVERTIBLE_ACTIONS:
         raise ValueError("這筆記錄無法還原")
-    vid, batch = int(target[0]), target[1]
+    batch = record[0]
     if history_id not in revertible_ids(conn, vid, history(conn, vid)):
         raise ValueError("這份譯文之後又有變更，無法還原這筆記錄")
     entries = conn.execute(
@@ -331,13 +369,10 @@ def revert(conn: sqlite3.Connection, history_id: int, *, actor: str = "") -> int
     return done
 
 
-def delete(conn: sqlite3.Connection, vid: int, expected_en: str) -> None:
+def delete(conn: sqlite3.Connection, target: VariantTarget) -> None:
     """刪除一份其他原文，連同它的譯文與記錄（外鍵連鎖刪除）。"""
-    cursor = conn.execute(
-        "DELETE FROM entry_variant WHERE id=? AND en_us=?", (vid, expected_en)
-    )
-    if not cursor.rowcount:
-        raise ValueError(GONE_MESSAGE)
+    _require_target(conn, target)
+    conn.execute("DELETE FROM entry_variant WHERE id=?", (target.variant_id,))
 
 
 def history(conn: sqlite3.Connection, vid: int) -> list[VariantHistoryRow]:
@@ -396,7 +431,9 @@ def suggestions(
     others = conn.execute(
         "SELECT v.id, e.mc_version, e.mod_id, e.key, e.kind FROM entry_variant v "
         "CROSS JOIN entry e ON e.id = v.entry_id "
-        f"WHERE v.en_us=? AND v.id<>? AND e.kind IN ({marks}) LIMIT ?",
+        # 先排除沒有譯文的再取上限，否則它們會把有譯文的擠掉
+        f"WHERE v.en_us=? AND v.id<>? AND e.kind IN ({marks}) "
+        f"AND NOT {UNTRANSLATED_SQL} LIMIT ?",
         (en_us, vid, *kinds, SUGGESTION_LIMIT),
     ).fetchall()
     for other_id, version, mod_id, key, other_kind in others:
@@ -454,6 +491,7 @@ __all__ = [
     "SaveOutcome",
     "VariantHistoryRow",
     "VariantSuggestion",
+    "VariantTarget",
     "adopt",
     "delete",
     "effective_state",

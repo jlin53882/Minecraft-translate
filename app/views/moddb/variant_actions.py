@@ -13,7 +13,7 @@ from app.ui.design import C
 from app.ui.snack import show_snack
 from app.views.moddb import entry_writes
 from app.views.moddb.formatting import clip_text
-from app.views.moddb.variant_editor import state_of
+from app.views.moddb.variant_editor import state_of, target_of
 from translation_tool.utils.log_unit import log_exception, log_info, log_warning
 
 ACTOR = "使用者"
@@ -45,7 +45,7 @@ def save(panel) -> None:
         row,
         "儲存",
         lambda: db.save_variant_translation(
-            row.variant_id, text, expected, actor=ACTOR
+            target_of(row), text, expected, actor=ACTOR
         ),
         done,
     )
@@ -62,7 +62,7 @@ def review(panel, reviewed: bool) -> None:
         row,
         "審核" if reviewed else "解除審核",
         lambda: db.review_variant_translation(
-            row.variant_id, expected, reviewed=reviewed, actor=ACTOR
+            target_of(row), expected, reviewed=reviewed, actor=ACTOR
         ),
         lambda _r: _finish(panel, REVIEWED_MESSAGE if reviewed else UNREVIEWED_MESSAGE),
     )
@@ -82,7 +82,7 @@ def revert(panel, history_id: int) -> None:
         panel,
         row,
         "還原",
-        lambda: db.revert_variant_history(history_id, actor=ACTOR),
+        lambda: db.revert_variant_history(target_of(row), history_id, actor=ACTOR),
         done,
     )
 
@@ -145,7 +145,7 @@ def _delete(panel, row) -> None:
         panel,
         row,
         "刪除",
-        lambda: db.delete_variant(row.variant_id, row.en_us),
+        lambda: db.delete_variant(target_of(row)),
         done,
     )
 
