@@ -23,6 +23,7 @@ from translation_tool.translation_db import (
 from translation_tool.translation_db.schema import SRC_MANUAL
 from translation_tool.translation_db.variant_edits import ExpectedState
 from translation_tool.translation_db.variant_listing import (
+    STATUS_ALL,
     STATUS_TRANSLATED,
     STATUS_UNTRANSLATED,
 )
@@ -531,6 +532,40 @@ def test_switching_database_drops_drafts(db, tmp_path):
         assert not panel.editor.has_draft(panel.editor.row)
     finally:
         other.close()
+
+
+# ------------------------------------------------------------------ 總覽卡片
+def test_overview_counts_variants_and_untranslated_after_each_write(db):
+    before = db.overview()
+    assert (before["variants"], before["variants_untranslated"]) == (3, 2)
+    row = next(r for r in db.list_variants(VERSION)[0] if r.en_us == "Draw Layer")
+    db.save_variant_translation(row.variant_id, "繪製圖層", ExpectedState())
+    assert db.overview()["variants_untranslated"] == 1
+    db.delete_variant(row.variant_id, row.en_us)
+    after = db.overview()
+    assert (after["variants"], after["variants_untranslated"]) == (2, 1)
+
+
+def test_overview_card_shows_total_and_untranslated(db):
+    panel = moddb_view.OverviewPanel(mock_page(), lambda: db)
+    panel.refresh()
+    assert "3" in _texts(panel.stat_variants)
+    assert "各版本合計・2 份尚無譯文" in _texts(panel.stat_variants)
+
+
+def test_reset_filters_shows_everything_again_and_keeps_drafts(db):
+    panel = _panel(db)
+    panel.activate()
+    panel.status_dd.value = STATUS_UNTRANSLATED
+    panel.search_field.value = "Draw"
+    panel._on_filter()
+    panel.editor.replace_text("草稿")
+    drafted = panel.editor.row
+    panel.reset_filters()
+    panel.activate()
+    assert (panel.status, panel.mod_id, panel.search) == (STATUS_ALL, "", "")
+    assert panel.search_field.value == "" and panel.pager.total_items == 3
+    assert panel.editor.has_draft(drafted)
 
 
 # ------------------------------------------------------------------ 頁籤接線

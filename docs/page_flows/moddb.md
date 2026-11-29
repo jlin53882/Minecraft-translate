@@ -417,6 +417,7 @@ flowchart TD
 
 頁籤排在「條目校對」之後，瀏覽鍵值相同、原文與條目主原文不同的內容（`VariantsPanel`，`app/views/moddb/variants_panel.py`）：左側清單、右側編輯區（`VariantEditor`）：上方把主原文與這份其他原文並排（`text_compare.text_control`，不同的字元紅底），下方編輯譯文、預覽，以及「翻譯建議」「修改記錄」。
 
+- 總覽的「其他原文」卡片：數字是全部版本的其他原文份數，下方列出其中尚無譯文的份數（`variants.totals`）；「檢視」呼叫 `ModDbView.open_variants`，清掉模組、譯文狀態與搜尋（`VariantsPanel.reset_filters`，版本與草稿保留）後切到本頁籤。
 - 篩選：遊戲版本（只列有其他原文的版本）、模組、譯文狀態（全部／沒有譯文／已有譯文，「沒有譯文」與批次機翻同一個 `variants.UNTRANSLATED_SQL`）、關鍵字（鍵值、模組、其他原文、主原文，按 Enter）；每頁 `PAGE_SIZE` 份，新建立的在前。
 - 載入：頁籤自己負責，不走 `panel_refresh` 的共用快照流程（`moddb_view.SELF_LOADING_TABS`）。`VariantsPanel.reload` 以 `run_read` 在 worker 呼叫 `TranslationDB.list_variants`／`variant_versions`／`variant_mods`（`variant_listing.list_page`），結果排回畫面執行緒；每次請求遞增世代，較舊的結果丟棄；頁碼超出（資料變少）回到最後一頁。
 - 過期：資料庫被寫入（`ModDbView._invalidate_database_snapshots`）時 `VariantsPanel.mark_stale`，目前就在這個頁籤時由 `_refresh_active_panel` 重新載入，在別的頁籤時回來才載入（`VariantsPanel.activate`）；離開頁籤時還在途中的載入由 `will_unmount` 丟棄並標成過期。切到頁籤時 `ModDbView.show_tab` 先送出分頁堆疊的顯示狀態，載入中也看得到頁籤。

@@ -282,15 +282,21 @@ def test_external_version_move_with_equal_totals_changes_generation(db_path):
     reopened.close()
 
 
-def test_external_src_change_insert_changes_generation_and_overview(db_path):
+def test_external_variant_insert_changes_generation_and_overview(db_path):
     db = TranslationDB(db_path)
-    first = db.overview()["src_changed"]
+    first = db.overview()["variants"]
     before_gen = db._cache_generation()
     db.close()
-    _external(db_path, (_SRC_CHANGE_SQL, ()))
+    _external(
+        db_path,
+        (
+            "INSERT INTO entry_variant (entry_id, en_us) SELECT MIN(id), 'x' FROM entry",
+            (),
+        ),
+    )
     reopened = TranslationDB(db_path, readonly=True)
     assert reopened._cache_generation() != before_gen
-    assert reopened.overview()["src_changed"] == first + 1
+    assert reopened.overview()["variants"] == first + 1
     reopened.close()
 
 

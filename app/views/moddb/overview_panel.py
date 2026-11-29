@@ -65,6 +65,9 @@ def _source_breakdown(db, source_stats):
     return grouped, legend
 
 
+VARIANTS_CARD_HINT = "鍵值相同、原文不同的內容"
+
+
 class OverviewPanel(ft.Column):
     """總覽頁籤。"""
 
@@ -76,6 +79,7 @@ class OverviewPanel(ft.Column):
         request_refresh: Callable[[], None] | None = None,
         open_scan: Callable[[], None] | None = None,
         open_entries: Callable[[str, str | None, str | None], None] | None = None,
+        open_variants: Callable[[], None] | None = None,
         on_database_changed: Callable[[], None] | None = None,
     ):
         """建立總覽；資料變更回呼會讓其他已掛載頁籤的快照失效。"""
@@ -85,6 +89,7 @@ class OverviewPanel(ft.Column):
         self._request_refresh = request_refresh
         self._open_scan = open_scan
         self._open_entries = open_entries
+        self._open_variants = open_variants
         self._on_database_changed = on_database_changed
         self._has_snapshot = False
 
@@ -135,7 +140,7 @@ class OverviewPanel(ft.Column):
                         self.stat_mods,
                         self.stat_content,
                         self.stat_diff,
-                        self.stat_changed,
+                        self.stat_variants,
                     ],
                     spacing=12,
                 ),
@@ -191,13 +196,13 @@ class OverviewPanel(ft.Column):
             tooltip="說明",
             on_click=lambda _e: self._show_diff_help(),
         )
-        self.changed_btn = kit.button(
+        self.variants_btn = kit.button(
             "檢視",
             "secondary",
             size="sm",
             icon=ft.Icons.EDIT_NOTE,
-            tooltip="跳到條目校對，只看「原文已變動」的條目",
-            on_click=lambda _e: self._goto_entries("changed"),
+            tooltip="跳到「其他原文」頁籤",
+            on_click=lambda _e: self._goto_variants(),
         )
         self.stat_mods = kit.stat_card(
             "模組",
@@ -231,15 +236,15 @@ class OverviewPanel(ft.Column):
             head_height=OVERVIEW_CARD_HEAD,
             reserve_delta_space=True,
         )
-        self.stat_changed = kit.stat_card(
-            "原文已變動",
+        self.stat_variants = kit.stat_card(
+            "其他原文",
             "—",
             icon=ft.Icons.EDIT_NOTE,
             tone="neutral",
-            delta="鍵值相同但原文改了（掃描時略過）",
+            delta=VARIANTS_CARD_HINT,
             delta_tone="neutral",
             expand=1,
-            action=self.changed_btn,
+            action=self.variants_btn,
             head_height=OVERVIEW_CARD_HEAD,
             reserve_delta_space=True,
         )
@@ -326,7 +331,14 @@ class OverviewPanel(ft.Column):
                 delta_tone="neutral",
             )
             self.stat_diff.set_value(format_count(overview["diff"]))
-            self.stat_changed.set_value(format_count(overview["src_changed"]))
+            untranslated = overview["variants_untranslated"]
+            self.stat_variants.set_value(
+                format_count(overview["variants"]),
+                delta=f"各版本合計・{format_count(untranslated)} 份尚無譯文"
+                if overview["variants"]
+                else VARIANTS_CARD_HINT,
+                delta_tone="neutral",
+            )
             self.versions_col.controls = [
                 self._version_bar(
                     s,
@@ -519,8 +531,8 @@ class OverviewPanel(ft.Column):
                     "但在另一個遊戲版本中的譯文不一樣。\n\n"
                     "資料庫只有一個遊戲版本時沒有其他版本可以比較，結果一定是空白；"
                     "匯入第二個版本後才會出現。\n\n"
-                    "注意：這不是「原文已變動」。原文已變動是鍵值相同但英文原文改了"
-                    "（掃描時略過），請用右邊「原文已變動」卡片的「檢視」查看。",
+                    "注意：這不是「其他原文」。其他原文是鍵值相同但原文不同的內容，"
+                    "請用右邊「其他原文」卡片的「檢視」查看。",
                     selectable=True,
                     width=420,
                 ),
@@ -531,6 +543,10 @@ class OverviewPanel(ft.Column):
                 ],
             )
         )
+
+    def _goto_variants(self) -> None:
+        if self._open_variants:
+            self._open_variants()
 
     def _goto_entries(
         self, state: str, version: str | None = None, mod_id: str | None = None

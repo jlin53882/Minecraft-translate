@@ -90,7 +90,7 @@ def _recomputed(db: TranslationDB) -> dict:
             db._one("SELECT COUNT(*) FROM entry WHERE mc_version = ?", (v,))[0]
             for v in (V1, V2)
         ],
-        "src_changed": db._one("SELECT COUNT(*) FROM src_change")[0],
+        "variants": db._one("SELECT COUNT(*) FROM entry_variant")[0],
         "no_source": db._one("SELECT COUNT(*) FROM entry WHERE en_us = ''")[0],
     }
 
@@ -122,7 +122,7 @@ def test_delete_updates_counts_and_derived_data_immediately(db, tmp_path):
     screen = _screen(db)
     assert screen["entries"] == after["entries"]  # 清單筆數立即正確（沒有沿用舊快取）
     assert screen != before_screen
-    assert screen["overview"]["src_changed"] == after["src_changed"]
+    assert screen["overview"]["variants"] == after["variants"]
 
 
 def test_revert_restores_derived_data_and_everything_the_user_wrote(db, tmp_path):

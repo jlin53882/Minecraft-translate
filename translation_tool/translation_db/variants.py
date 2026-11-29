@@ -534,6 +534,20 @@ def untranslated_rows(
     return sorted(rows, key=lambda r: (r[2], r[3], r[4], r[0]))
 
 
+def totals(conn: sqlite3.Connection) -> tuple[int, int]:
+    """全部版本的 ``(其他原文份數, 其中沒有譯文的份數)``。
+
+    刪除條目時其他原文一併刪除（外鍵），所以不必連接 ``entry``。
+    """
+    if not tables_available(conn):
+        return 0, 0
+    total = conn.execute("SELECT COUNT(*) FROM entry_variant").fetchone()[0]
+    untranslated = conn.execute(
+        f"SELECT COUNT(*) FROM entry_variant v WHERE {UNTRANSLATED_SQL}"
+    ).fetchone()[0]
+    return int(total), int(untranslated)
+
+
 def count_untranslated(
     conn: sqlite3.Connection,
     version: str,

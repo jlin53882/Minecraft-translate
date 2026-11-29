@@ -2827,7 +2827,7 @@ def test_overview_kpi_cards_share_one_layout_contract(db_path):
         overview.stat_mods,
         overview.stat_content,
         overview.stat_diff,
-        overview.stat_changed,
+        overview.stat_variants,
     ]
     row = next(
         c

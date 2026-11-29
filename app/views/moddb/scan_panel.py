@@ -269,7 +269,7 @@ class ScanPanel(ft.Column):
                     self.mode_note,
                     self._build_scan_option_rows(),
                     kit.hint_text(
-                        "已存在的條目一律跳過（只新增、不覆蓋）；原文已變動者會另外回報。"
+                        "已存在的條目一律跳過（只新增、不覆蓋）；原文已變動者另存為其他原文，並另外回報。"
                         "先預覽用相同規則統計各項數字，但不寫入。"
                     ),
                 ],

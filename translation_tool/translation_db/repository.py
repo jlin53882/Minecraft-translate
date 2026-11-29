@@ -1392,19 +1392,21 @@ class TranslationDB(
 
     def overview(self) -> dict:
         """總覽頁的全域數字（有快取，見 ``_cached``）。"""
-        return self._cached("overview", self._overview_uncached)
+        # 鍵值隨回傳欄位改版：資料庫內存著的舊格式快取不能拿來用
+        return self._cached("overview:variants", self._overview_uncached)
 
     def _overview_uncached(self) -> dict:
         if self._stat_summary_ready():
             with self._lock:
                 counts = stat_summary.counters(self._conn)
-            changed = self._one("SELECT COUNT(*) FROM src_change")[0]
+                total, untranslated = variants.totals(self._conn)
             return {
                 "no_source": counts["no_source"],
                 "mods": counts["mods"],
                 "content": counts["content"],
                 "diff": counts["diff"],
-                "src_changed": changed,
+                "variants": total,
+                "variants_untranslated": untranslated,
             }
         return self._overview_full()
 
@@ -1425,14 +1427,16 @@ class TranslationDB(
             )
             """
         )[0]
-        changed = self._one("SELECT COUNT(*) FROM src_change")[0]
+        with self._lock:
+            total, untranslated = variants.totals(self._conn)
         no_source = self._one("SELECT COUNT(*) FROM entry WHERE en_us = ''")[0]
         return {
             "no_source": no_source,
             "mods": mods,
             "content": content,
             "diff": diff,
-            "src_changed": changed,
+            "variants": total,
+            "variants_untranslated": untranslated,
         }
 
     def missing_by_mod(self, version: str, limit: int = 10) -> list[dict]:

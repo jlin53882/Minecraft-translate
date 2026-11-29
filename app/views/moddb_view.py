@@ -130,6 +130,7 @@ class ModDbView(ft.Column):
             request_refresh=self._request_overview_refresh,
             open_scan=lambda: self.show_tab("scan"),
             open_entries=self.open_entries,
+            open_variants=self.open_variants,
             on_database_changed=self._on_database_changed,
         )
         self.entries = EntriesPanel(
@@ -810,6 +811,11 @@ class ModDbView(ft.Column):
         self.entries.mod_id = mod_id
         self._invalidate_panel("entries")
         self.show_tab("entries")
+
+    def open_variants(self) -> None:
+        """從總覽跳到「其他原文」頁籤；清掉篩選，看到目前版本的全部其他原文。"""
+        self.variants.reset_filters()
+        self.show_tab("variants")
 
     def open_flagged(
         self, entry_ids: list[int], drafts: dict[int, str], version: str

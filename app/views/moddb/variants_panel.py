@@ -263,6 +263,18 @@ class VariantsPanel(ft.Column):
         self.flush()
 
     # ------------------------------------------------------------------ 篩選
+    def reset_filters(self) -> None:
+        """清掉模組、譯文狀態與搜尋（版本與未儲存草稿保留），下次顯示時從第一頁載入。"""
+        self.status = STATUS_ALL
+        self.status_dd.value = STATUS_ALL
+        self.mod_id = ""
+        self.mod_dd.value = ALL_MODS
+        self.search = ""
+        self.search_field.value = ""
+        self.selected_id = None
+        self.pager.set_state(self.pager.total_items, 1)
+        self.mark_stale()
+
     def _on_filter(self, _e=None) -> None:
         self.version = self.version_dd.value or ""
         self.status = self.status_dd.value or STATUS_ALL
