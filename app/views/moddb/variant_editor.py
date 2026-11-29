@@ -25,6 +25,10 @@ from app.ui.debounce import Debouncer
 from app.ui.design import C
 from app.ui.page_post import has_background_scheduler
 from app.ui.update_scope import update_regions
+from app.views.moddb.editor_drafts import (
+    EFFECTIVE_TARGET_LABEL,
+    UNSAVED_TARGET_LABEL,
+)
 from app.views.moddb.format_diff_review import FormatDiffReview
 from app.views.moddb.formatting import kind_label
 from app.views.moddb.mc_text_preview import MinecraftTextPreview
@@ -454,12 +458,18 @@ class VariantEditor:
                 notes.append(
                     "與這份原文的特殊字元不一致（流水線不會採用）：" + "、".join(issues)
                 )
+            notes.extend(f"需人工確認：{note}" for note in result.advisories)
         space = whitespace_note(text)
         if space:
             notes.append(space)
         self.token_hint.value = "；".join(notes)
         self.token_hint.visible = bool(notes)
-        self.preview.render(text, markdown=is_guide_kind(row.kind))
+        self.preview.render(
+            text,
+            markdown=is_guide_kind(row.kind),
+            kind=row.kind,
+            source=row.en_us,
+        )
         self.review_panel.render(
             row.en_us,
             text,
@@ -467,6 +477,9 @@ class VariantEditor:
             metadata=[self.source_chip],
             kind=row.kind,
             source_label="這份其他原文",
+            target_label=EFFECTIVE_TARGET_LABEL
+            if text == row.zh_tw
+            else UNSAVED_TARGET_LABEL,
         )
         self._refresh_buttons()
 

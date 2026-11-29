@@ -21,7 +21,7 @@ from translation_tool.translation_db import (
     ScanItem,
     TranslationDB,
 )
-from translation_tool.translation_db.schema import SRC_MANUAL
+from translation_tool.translation_db.schema import KIND_FTB_QUEST_LANG, SRC_MANUAL
 from translation_tool.translation_db.variant_edits import ExpectedState
 from translation_tool.translation_db.variant_listing import (
     STATUS_ALL,
@@ -683,3 +683,25 @@ def test_unmounting_the_view_discards_in_flight_variant_loads(view):
     mod_view.will_unmount()
     assert mod_view.variants._generation > generation
     _settle(page)
+
+
+def test_editor_previews_ampersand_codes_and_shows_advisories_for_drafts(db):
+    def quest(source, translated=""):
+        return ScanItem(KIND_FTB_QUEST_LANG, "quests", "quest.a", source, translated)
+
+    db.ingest(VERSION, [quest("Old text", "舊文字")])
+    db.ingest(VERSION, [quest("x &aGreen&r y")])
+    panel = _panel(db)
+    panel.activate()
+    panel.mod_dd.value = "quests"
+    panel._on_filter()
+    editor = panel.editor
+    assert editor.review_panel.target_label == "目前譯文・zh_tw"
+
+    editor.replace_text("甲 &a綠色 乙")
+
+    shown = "".join(span.text or "" for span in editor.preview.text.spans)
+    assert shown == "甲 綠色 乙"
+    assert "需人工確認" in editor.token_hint.value
+    assert "流水線不會採用" not in editor.token_hint.value
+    assert editor.review_panel.target_label == "未儲存草稿・zh_tw"
