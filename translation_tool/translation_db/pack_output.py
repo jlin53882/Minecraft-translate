@@ -33,6 +33,11 @@ from translation_tool.plugins.ftbquests.ftbquests_snbt_inject import (
     patch_quest_snbt_file,
 )
 from translation_tool.plugins.kubejs.kubejs_tooltip_inject import inject
+from translation_tool.translation_db.content_identity import content_mod_value
+from translation_tool.translation_db.mod_provided import (
+    is_foreign_source,
+    mod_translated_keys,
+)
 from translation_tool.translation_db.models import EffectivePackTranslation
 from translation_tool.translation_db.pack_sources import (
     PackScanResult,
@@ -78,6 +83,8 @@ class PackOutputReport:
     source_files_checked: int = 0
     entries_reparsed: int = 0
     entries_rescan_verified: int = 0
+    mod_provided_skipped: int = 0  # 外語來源且模組已有繁中，不寫入 overlay 的鍵
+    mod_provided_retained: int = 0  # 其中來源模組包既有 zh_tw 仍帶著、會沿用進輸出的鍵
     unsupported: list[str] = field(default_factory=list)
     conflicts: list[str] = field(default_factory=list)
     stale_sources: list[str] = field(default_factory=list)
@@ -101,6 +108,8 @@ class PackOutputReport:
             "source_files_checked": self.source_files_checked,
             "entries_reparsed": self.entries_reparsed,
             "entries_rescan_verified": self.entries_rescan_verified,
+            "mod_provided_skipped": self.mod_provided_skipped,
+            "mod_provided_retained": self.mod_provided_retained,
             "unsupported": list(self.unsupported),
             "conflicts": list(self.conflicts),
             "stale_sources": list(self.stale_sources),
@@ -159,6 +168,7 @@ def export_pack_overlay(
     report.entries_considered = len(items)
     _note(progress, f"📋 overlay 規劃：候選 {len(items):,} 筆")
     plans = _make_plan(root, items, report)
+    plans = _drop_mod_provided(db, root, version, plans, report, progress)
     _note(progress, f"🔍 驗證來源檔：計畫 {len(plans):,} 筆")
     _validate_sources(root, plans, report)
     if not report.ok:
@@ -250,6 +260,71 @@ def _make_plan(
         seen[key] = value
         plans.append(_PlannedTranslation(item, target, value))
     return plans
+
+
+def _drop_mod_provided(
+    db: TranslationDB,
+    pack_root: Path,
+    version: str,
+    plans: list[_PlannedTranslation],
+    report: PackOutputReport,
+    progress: Callable[[str], None] | None,
+) -> list[_PlannedTranslation]:
+    """拿掉外語來源、而模組本身已有繁中的 KubeJS 語系 JSON 計畫（見 ``mod_provided``）。
+
+    只決定本工具要不要寫入某個鍵；來源模組包既有的 ``zh_tw.json`` 內容不刪除，
+    所以沿用進輸出的鍵另外計數並提示。
+    """
+    candidates = [
+        plan
+        for plan in plans
+        if _is_kubejs_json_origin(plan.item.origin)
+        and is_foreign_source(plan.item.origin.source_locale)
+    ]
+    if not candidates:
+        return plans
+    provided = mod_translated_keys(
+        db, version, (_namespace(plan.item) for plan in candidates)
+    )
+    skipped = [
+        plan
+        for plan in candidates
+        if (_namespace(plan.item), plan.item.key) in provided
+    ]
+    if not skipped:
+        return plans
+    dropped = {(plan.target, plan.item.key) for plan in skipped}
+    # 同一個目標鍵可能還有其他來源（例如模組包自己的 zh_cn）產生的計畫，一併拿掉。
+    kept = [
+        plan
+        for plan in plans
+        if not _is_kubejs_json_origin(plan.item.origin)
+        or (plan.target, plan.item.key) not in dropped
+    ]
+    report.mod_provided_skipped = len(dropped)
+    _note(progress, f"⏭️ 模組已有繁中，不覆蓋：{len(dropped):,} 個鍵（外語來源）")
+    # 只有仍會輸出的目標檔才以來源 zh_tw 為基底，整檔都沒有計畫的不會出現在輸出。
+    written = {plan.target for plan in kept}
+    existing: dict[str, dict[str, Any]] = {}
+    for target, key in dropped:
+        if target not in written:
+            continue
+        if target not in existing:
+            path = _safe_join(pack_root / "kubejs", target)
+            existing[target] = _read_json_object(path) if path.is_file() else {}
+        report.mod_provided_retained += key in existing[target]
+    if report.mod_provided_retained:
+        _note(
+            progress,
+            f"⚠️ 來源模組包既有的 zh_tw.json 仍有其中 "
+            f"{report.mod_provided_retained:,} 個鍵，會原樣留在有輸出的檔案裡；"
+            "若那些是先前部署的輸出，請先從模組包刪除再重新產出",
+        )
+    return kept
+
+
+def _namespace(item: EffectivePackTranslation) -> str:
+    return content_mod_value(item.kind, item.mod_id)
 
 
 def _plan_value(item: EffectivePackTranslation) -> str:
