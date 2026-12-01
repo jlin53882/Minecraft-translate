@@ -20,10 +20,7 @@
 ## Milestones
 
 已發布：
-- v0.6.0、v0.7.0、v0.8.0（各版內容見 `CHANGELOG.md` 與 GitHub Releases）
-
-規劃中：
-- **v1.0.0** → first stable release（對外介面/設定格式相對穩定、文件齊全、CI 成熟）
+- v0.6.0、v0.7.0、v0.8.0、v1.0.0（各版內容見 `CHANGELOG.md` 與 GitHub Releases）
 
 ---
 
