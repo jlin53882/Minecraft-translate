@@ -12,6 +12,7 @@ from translation_tool.core.format_diagnostics import (
     format_identifier_label,
     format_kind_policy,
     has_format_structure_marks,
+    relaxed_reset_identifiers,
 )
 from translation_tool.core.format_tokens import (
     format_token_spans,
@@ -59,10 +60,15 @@ def token_issues_for_kind(
     source: str, translated: str, *, kind: str | None = None
 ) -> list[str]:
     """Validate protected tokens while applying the kind newline policy."""
-    return _token_issues_from_counts(
-        _token_counts_for_kind(source, kind),
-        _token_counts_for_kind(translated, kind),
-    )
+    wanted = _token_counts_for_kind(source, kind)
+    actual = _token_counts_for_kind(translated, kind)
+    differing = {t for t in {*wanted, *actual} if wanted[t] != actual[t]}
+    for token in relaxed_reset_identifiers(
+        source or "", translated or "", differing, kind=kind
+    ):
+        wanted.pop(token, None)
+        actual.pop(token, None)
+    return _token_issues_from_counts(wanted, actual)
 
 
 def guide_structure_issues(
@@ -118,7 +124,10 @@ def repair_input_issues_for_kind(
 def repair_input_issues_from_counts(
     wanted: Counter[str], previous: Counter[str]
 ) -> tuple[bool, tuple[str, ...], bool]:
-    """``repair_input_issues`` for callers that already counted tokens."""
+    """``repair_input_issues`` for callers that already counted tokens.
+
+    只有數量可看，無法判斷 reset 是否可放寬，一律照數量比對。
+    """
     newline_mismatch = wanted["\n"] != previous["\n"]
     wanted.pop("\n", None)
     previous.pop("\n", None)
@@ -250,6 +259,9 @@ def _token_issue_deltas_from_results(
     return tuple(deltas)
 
 
+_RESET_HINT_RE = re.compile(r"[§&][rR]")
+
+
 def _token_text_without_marks(text: str, kind: str) -> bool:
     """一般 token 分析器的類型，且文字沒有格式符號、自訂標記或色碼。"""
     return format_kind_policy(
@@ -268,6 +280,7 @@ def format_quality_comparison(
 
     一般 token 分析器的類型裡，譯文沒有任何格式符號、自訂標記或色碼時，分析結果只取決於
     原文：取代前後都沒有時兩次結果相同只算一次，原文也沒有時一定沒有問題，不必分析。
+    原文含 reset 碼時例外：能否放寬 reset 要看譯文內容，兩邊都得分析。
     """
     kind = kind or "lang"
     plain = _token_text_without_marks(before, kind) and _token_text_without_marks(
@@ -276,8 +289,9 @@ def format_quality_comparison(
     if plain and not has_format_structure_marks(source or ""):
         return [], [], ()
     before_result = analyze_format_diagnostics(source, before, kind=kind)
+    reuse = plain and not _RESET_HINT_RE.search(source or "")
     after_result = (
-        before_result if plain else analyze_format_diagnostics(source, after, kind=kind)
+        before_result if reuse else analyze_format_diagnostics(source, after, kind=kind)
     )
     return (
         _result_messages(before_result, source),

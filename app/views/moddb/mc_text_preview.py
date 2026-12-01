@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import flet as ft
 
+from app.services_impl.minecraft_format_service import ampersand_formatting
 from app.ui import design
 from app.ui.design import C
 from app.ui.mc_text import mc_text_spans
@@ -54,11 +55,28 @@ class MinecraftTextPreview:
             tight=True,
         )
 
-    def render(self, value: str, *, markdown: bool = False) -> None:
-        """Render plain text and Minecraft codes (or guide Markdown), or explain why it is empty."""
+    def render(
+        self,
+        value: str,
+        *,
+        markdown: bool = False,
+        kind: str | None = None,
+        source: str = "",
+    ) -> None:
+        """Render plain text and Minecraft codes (or guide Markdown), or explain why it is empty.
+
+        ``kind`` 與 ``source`` 取自選取的條目，決定 ``&`` 是否當成格式碼；不從譯文猜。
+        """
         value = value or ""
-        build = md_text_spans if markdown else mc_text_spans
-        spans = build(value, design.MC_PREVIEW_TEXT, 14)
+        if markdown:
+            spans = md_text_spans(value, design.MC_PREVIEW_TEXT, 14)
+        else:
+            spans = mc_text_spans(
+                value,
+                design.MC_PREVIEW_TEXT,
+                14,
+                ampersand=kind is not None and ampersand_formatting(kind, source),
+            )
         visible_text = "".join(span.text or "" for span in spans).strip()
         self.text.value = ""
         self.text.spans = spans

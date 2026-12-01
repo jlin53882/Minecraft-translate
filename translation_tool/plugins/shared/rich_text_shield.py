@@ -14,6 +14,8 @@ from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
+from translation_tool.core.format_diagnostics import relaxed_reset_identifiers
+
 # =============================================================================
 # Patterns（保持為模組層級常數，供外部引用）
 # =============================================================================
@@ -46,6 +48,9 @@ PAGEBREAK_PATTERN = re.compile(r"\{@[a-zA-Z_][a-zA-Z0-9_]*\}")
 # 逸出 &（\\\\&  → PPP）
 # 正則：反斜線 + &（反斜線本身可能被轉義過）
 ESCAPED_AND_PATTERN = re.compile(r"\\&")
+
+# 沒有被跳脫的 ``&r``
+_RESET_CODE_PATTERN = re.compile(r"(?<!\\)&r")
 
 
 # =============================================================================
@@ -271,6 +276,35 @@ def raw_shield_issues(
     return issues
 
 
+def _issues_without_harmless_resets(
+    normalized: str,
+    restored: str,
+    shielded_or_pieces: ShieldedText | list[ShieldPiece],
+    issues: list[str],
+) -> list[str]:
+    """``&r`` 的增減不影響顯示結果時，不把它當成遺失或多出的保護片段。
+
+    判定與格式診斷共用同一條規則；拿不到原文（只有片段清單）時維持嚴格比對。
+    其他保護片段照舊檢查。
+    """
+    clean = getattr(shielded_or_pieces, "clean", None)
+    if not issues or not isinstance(clean, str):
+        return issues
+    pieces = shielded_or_pieces.shields
+    source = unshield_text(clean, pieces)
+    # 段落所屬格式沒有「每段獨立顯示」的保證，用較保守的指南規則判定
+    if not relaxed_reset_identifiers(source, restored, {"&r"}, kind="guide"):
+        return issues
+    resets = {piece.placeholder for piece in pieces if piece.original == "&r"}
+    others = [piece for piece in pieces if piece.placeholder not in resets]
+    if SHIELD_PLACEHOLDER_PATTERN.search(normalized):
+        without_resets = SHIELD_PLACEHOLDER_PATTERN.sub(
+            lambda m: " " if m.group(0) in resets else m.group(0), normalized
+        )
+        return shield_placeholder_issues(without_resets, others)
+    return raw_shield_issues(_RESET_CODE_PATTERN.sub(" ", restored), others)
+
+
 # =============================================================================
 # Pre-process（shield）
 # =============================================================================
@@ -480,6 +514,9 @@ def inspect_shielded_translation(
         restored = normalized
         issues = raw_shield_issues(restored, pieces)
 
+    issues = _issues_without_harmless_resets(
+        normalized, restored, shielded_or_pieces, issues
+    )
     return ShieldTranslationCheck(
         normalized_text=normalized,
         restored_text=restored,

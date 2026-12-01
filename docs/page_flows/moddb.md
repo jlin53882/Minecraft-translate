@@ -251,9 +251,13 @@ flowchart TD
 
 #### 格式診斷顯示與進階篩選
 
-條目校對、AI 修復審查與批次取代預覽共用同一份格式診斷：`analyze_format_diagnostics` 依條目種類的策略回傳 `FormatDiagnosticsResult`，畫面不自行判斷格式。批次取代預覽的前後比對（`format_quality_comparison`）在一般 token 類型、取代前後的譯文都沒有格式符號、自訂標記或色碼時，結果只取決於原文：只分析一次，原文也沒有標記時直接判定沒有問題。
+條目校對、AI 修復審查與批次取代預覽共用同一份格式診斷：`analyze_format_diagnostics` 依條目種類的策略回傳 `FormatDiagnosticsResult`，畫面不自行判斷格式。批次取代預覽的前後比對（`format_quality_comparison`）在一般 token 類型、取代前後的譯文都沒有格式符號、自訂標記或色碼，且原文沒有 reset 碼時，結果只取決於原文：只分析一次，原文也沒有標記時直接判定沒有問題。
 
 - 差異預覽的摘要、檢查表與原文／譯文高亮都讀同一份結果（`format_issue_rendering` 的 `diagnostic_label`、`diagnostic_spans`）。可計數的標記（佔位符、色碼、Patchouli 巨集、指南標記）各有一列，顯示原文數量、譯文數量與缺少／多出的處理建議。
+- 缺少的項目在原文面板（金色底）、多出的在譯文面板（紅色底）標示（`highlight_targets`）。`&` 色碼與自訂標記只能確定部分位置時，標示全部候選並註明（`location_note`）。
+- reset 碼數量可隨語序增減；不阻擋但需要看過的疑點（`advisories`）以「需人工確認：…」列在問題之外，不觸發儲存／審核的二次確認。規則見 [Minecraft 格式碼文件](../developer-guide/minecraft-format.md)。
+- 譯文面板標題依內容顯示「目前譯文」「未儲存草稿」或「機翻 AI 草稿（尚未寫入）」（`editor_target_label`）。背景快照換掉目前條目的原文或譯文時重建編輯區：使用者打的草稿保留並提示資料已更新（`stale_draft_notice`），系統預填的機翻草稿讓位給新譯文。
+- Minecraft 預覽依條目種類與原文決定是否解讀 `&`（`ampersand_formatting`），顯示顏色、粗體、斜體、底線與刪除線。
 - Patchouli `<link;分類;顯示文字[;start]>` 標籤只比對分類與 `start`，第三欄的顯示文字可翻譯。
 - 指南的空行（只算內容之間，文字開頭與結尾的空行不計）、區塊前綴順序、硬換行與獨立成行的元件（整行只有 `<Tag/>` 或 `$(br2)` 這類不含文字的標記）沒有可計數標記，由 `FormatDiagnosticsResult.extra_guide_issues` 提供白話說明（例如元件被移動時說明是哪個元件、該放回哪裡），檢查表以「指南結構」列顯示並標明位置無法可靠判定。已有結構化診斷涵蓋的訊息不會重複出現。
 - 進階篩選的起訖日可用日曆選取（`AdvancedFilters._pick_date`，繁體中文語系）；日曆回傳的 UTC 時間以 `picked_date` 換回本地日期，起訖兩個日期都選好才立即套用（只選一個時提示還需要另一個，不顯示錯誤）。「時間依據」為不限時間時，選日期會自動改用條目匯入時間，並在提示訊息說明。日期範圍查無資料時，清單空狀態與彈出提示會說明該時間依據實際有資料的期間（`AdvancedFilters.no_data_hint_text`，資料來自 `TranslationDB.time_data_range`）；查詢在背景執行（`run_read`），查詢期間空狀態先顯示「正在查詢資料實際落在哪段期間…」，結果回來時若篩選條件已改變或清單已有資料就丟棄；沒有背景排程的頁面同步查詢（`announce_no_data`）。不會自動放寬或改動使用者輸入的日期。
@@ -422,7 +426,7 @@ flowchart TD
 - 載入：頁籤自己負責，不走 `panel_refresh` 的共用快照流程（`moddb_view.SELF_LOADING_TABS`）。`VariantsPanel.reload` 以 `run_read` 在 worker 呼叫 `TranslationDB.list_variants`／`variant_versions`／`variant_mods`（`variant_listing.list_page`），結果排回畫面執行緒；每次請求遞增世代，較舊的結果丟棄；頁碼超出（資料變少）回到最後一頁。
 - 過期：資料庫被寫入（`ModDbView._invalidate_database_snapshots`）時 `VariantsPanel.mark_stale`，目前就在這個頁籤時由 `_refresh_active_panel` 重新載入，在別的頁籤時回來才載入（`VariantsPanel.activate`）；離開頁籤時還在途中的載入由 `will_unmount` 丟棄並標成過期。切到頁籤時 `ModDbView.show_tab` 先送出分頁堆疊的顯示狀態，載入中也看得到頁籤。
 - 選取與記錄：選取一筆後 `VariantsPanel._load_detail` 以 `run_read` 呼叫 `TranslationDB.variant_detail` 讀記錄、可還原編號與建議，較舊的請求丟棄；離開頁籤時還沒回來（或沒能啟動）的讀取會把頁籤標成過期，下次顯示時重讀。儲存後該筆若離開目前篩選，清單停在同一個位置的下一筆。
-- 草稿：`VariantEditor` 以原文身分（`VariantTarget`：變體編號、版本、類型、模組、鍵值、原文）保存未儲存內容，切換選取與重新載入後保留；資料庫路徑改變時清除。編輯期間生效譯文被別處更新時，輸入框下方提醒。
+- 草稿：`VariantEditor` 以原文身分（`VariantTarget`：變體編號、版本、類型、模組、鍵值、原文）保存未儲存內容，切換選取與重新載入後保留；資料庫路徑改變時清除。編輯期間生效譯文被別處更新時，輸入框下方提醒。預覽依這份原文與類型解讀 `&` 色碼；輸入框下方列出特殊字元不一致與「需人工確認」，差異面板標明目前譯文或未儲存草稿。
 - 儲存（`variant_actions.save` → `TranslationDB.save_variant_translation`）：空白拒絕；編號上已不是畫面那份原文（`VariantTarget`，儲存、審核、還原、刪除都比對）或畫面上的生效譯文過期時拒絕；生效中的人工譯文沒有變更時不寫入；寫成人工、未審核，必要時把其他來源的已審核標記退回（同一批次）；儲存後仍由優先序較高的來源生效時顯示提示。特殊字元不一致只提醒、不阻擋。
 - 審核／解除審核（`review_variant_translation`）：只作用在已儲存的生效譯文；輸入框與譯文不同時審核按鈕停用。
 - 還原（`revert_variant_history`）：只有 `variant_edits.revertible_ids` 列出的記錄有按鈕（每個來源最新一筆尚未還原、且內容仍是它寫入的結果）；原本沒有譯文的列還原成空字串。

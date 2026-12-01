@@ -8,6 +8,7 @@ import flet as ft
 
 from app.services_impl.moddb_format_diff_service import (
     FormatDiagnostic,
+    FormatDiagnosticsResult,
     FormatSpan,
     diagnostic_action,
 )
@@ -25,6 +26,33 @@ def diagnostic_label(issue: FormatDiagnostic) -> str:
     return f"{action} {issue.display_token} × {abs(issue.delta)}"
 
 
+def editor_hint_notes(result: FormatDiagnosticsResult | None) -> list[str]:
+    """編輯框下方提示列的格式說明：阻擋問題、可重排換行與需人工確認事項。"""
+    if result is None:
+        return []
+    notes: list[str] = []
+    if result.legacy_messages:
+        notes.append("與原文的特殊字元不一致：" + "、".join(result.legacy_messages))
+    if result.soft_newline_note:
+        notes.append(result.soft_newline_note)
+    if result.extra_guide_issues:
+        notes.append("指南標記與原文不一致：" + "、".join(result.extra_guide_issues))
+    notes.extend(f"需人工確認：{note}" for note in result.advisories)
+    return notes
+
+
+def highlight_targets(
+    issues: Iterable[FormatDiagnostic], direction: str
+) -> tuple[list[FormatSpan], set[str]]:
+    """一側要標示的位置與標記名稱：缺少的看原文，多出的看譯文。"""
+    selected = [issue for issue in issues if issue.direction == direction]
+    spans = sorted(
+        (span for issue in selected for span in issue.highlight_occurrences),
+        key=lambda span: (span.start, span.end),
+    )
+    return spans, {span.token for span in spans}
+
+
 def diagnostic_spans(
     text: str,
     occurrences: Iterable[FormatSpan],
@@ -34,7 +62,11 @@ def diagnostic_spans(
     issue_color: str = C.RED,
     show_line_breaks: bool = False,
 ) -> list[ft.TextSpan]:
-    """Render original text and emphasize only known diagnostic occurrences."""
+    """Render original text and emphasize only known diagnostic occurrences.
+
+    缺少（金色）與多出（紅色）都加底色，長文字裡也看得出位置。
+    """
+    issue_background = {C.RED: C.RED_BG, C.GOLD: C.GOLD_BG}.get(issue_color)
 
     def visible(value: str) -> str:
         return (
@@ -57,7 +89,7 @@ def diagnostic_spans(
         style = ft.TextStyle(
             color=issue_color if affected else C.TEXT,
             weight=ft.FontWeight.W_700 if affected else None,
-            bgcolor=C.RED_BG if affected and issue_color == C.RED else None,
+            bgcolor=issue_background if affected else None,
         )
         spans.append(ft.TextSpan(visible(raw), style=style))
         cursor = occurrence.end
@@ -81,5 +113,7 @@ __all__ = [
     "diagnostic_label",
     "diagnostic_spans",
     "diagnostic_tone",
+    "editor_hint_notes",
+    "highlight_targets",
     "quality_issue_summary",
 ]

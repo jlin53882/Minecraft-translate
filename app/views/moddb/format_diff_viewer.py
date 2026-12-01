@@ -12,7 +12,10 @@ from app.services_impl.moddb_format_diff_service import (
 )
 from app.ui import design, kit
 from app.ui.design import C
-from app.views.moddb.format_issue_rendering import diagnostic_spans
+from app.views.moddb.format_issue_rendering import (
+    diagnostic_spans,
+    highlight_targets,
+)
 
 
 class FormatDiffViewer:
@@ -76,7 +79,7 @@ class FormatDiffViewer:
             result = analyze_format_diagnostics(source_text, target_text, kind=kind)
         self._result = result
         self.summary.value = "；".join(result.summary_lines)
-        self.summary.color = C.GOLD if result.has_issues else C.EM
+        self.summary.color = C.GOLD if result.has_issues or result.advisories else C.EM
         self.box.visible = bool(self.row.value)
         self._render_texts(result)
         return result
@@ -88,14 +91,8 @@ class FormatDiffViewer:
             self.src.spans = []
             self.tw.spans = []
             return
-        source_occurrences = result.source_occurrences
-        target_occurrences = result.target_occurrences
-        source_tokens = {
-            issue.token for issue in result.issues if issue.source_occurrences
-        }
-        target_tokens = {
-            issue.token for issue in result.issues if issue.target_occurrences
-        }
+        source_occurrences, source_tokens = highlight_targets(result.issues, "missing")
+        target_occurrences, target_tokens = highlight_targets(result.issues, "extra")
         self.src.value = ""
         self.src.spans = diagnostic_spans(
             result.source_text,

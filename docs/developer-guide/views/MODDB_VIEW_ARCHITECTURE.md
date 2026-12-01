@@ -158,6 +158,13 @@ run 狀態會持久化為 `completed`、`partial`、`cancelled` 或 `failed`；�
 
 View 不自行判斷格式，一律透過 `app/services_impl/moddb_format_diff_service` 取得 `analyze_format_diagnostics` 的 `FormatDiagnosticsResult`（使用者：`FormatDiffReview`、`FormatDiffViewer`、`RepairReviewer`、`EntriesPanel` 共用）。表格列由 `format_diff_review` 的診斷列與 `extra_guide_issues` 列組成，高亮、標籤與色調共用 `format_issue_rendering`；新增種類只需在診斷層登記策略，不需要在 view 加分支。
 
+格式碼語意與 reset 政策見 [Minecraft 格式碼文件](../minecraft-format.md)。畫面端的分工：
+
+- `format_issue_rendering`：`highlight_targets` 依缺少／多出選出要標示的一側，`editor_hint_notes` 產生編輯框下方提示（阻擋問題、可重排換行、需人工確認）。
+- 條目校對與其他原文編輯區的 `MinecraftTextPreview.render` 以該列的 `kind` 與原文呼叫 `ampersand_formatting`（`app/services_impl/minecraft_format_service.py`），再交給 `mc_text_spans`。
+- `editor_drafts`：`EditorDraftStore` 保存未寫入的編輯框內容，`mark_saved` 讓剛寫入但未生效（來源優先序）的文字不被當成草稿；`editor_target_label` 決定譯文面板標題。
+- `EntriesPanel.apply_refresh_snapshot` 在目前條目的資料列改變時重建編輯區，讓輸入框、診斷、高亮與預覽對應同一份資料。
+
 `AdvancedFilters` 的 `sort_by` 由排序下拉值與方向狀態組合：`default`／`default_desc` 與各日期排序的 `*_newest`／`*_oldest`；日期欄位由 `picked_date` 轉成本地日期，日期條件在「時間依據」為不限時間時會自動改用條目匯入時間。。清單因日期範圍而為空時，`EntriesPanel._render_list` 呼叫 `AdvancedFilters.no_data_hint_text`：由 `TranslationDB.time_data_range` 查出該時間依據實際最早／最晚時間，顯示在空狀態並彈出提示。查詢以 `run_read` 在背景執行，不佔用畫面執行緒；查詢期間空狀態顯示等待提示，結果回來後經 `EntriesPanel._on_no_data_hint` 重畫空清單，篩選條件在查詢期間改變或清單已有資料時結果被丟棄（`_hint_ticket` 與條件比對）。沒有背景排程的頁面同步查詢（`announce_no_data`）。
 
 進階篩選的「大括號詞彙」：`AdvancedFilters.has_brace_word` 經 `entry_filters.entry_filter` 寫入 `EntryFilter.has_brace_word`；`TranslationDB._filter_sql` 以 `_BRACE_WORD_GLOB` 比對 `e.en_us` 與 `f.zh_tw`（只比對文字，不經品質旗標）；`option_facets.summary_eligible` 與 `panel_refresh._resolve_entries_scope` 把它視為已篩選，所以模組、類型與來源選單也依條件縮小。

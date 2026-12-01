@@ -2581,6 +2581,7 @@ def test_reviewer_blocks_apply_when_draft_has_format_issue(reviewer, monkeypatch
             """初始化此測試替身或服務物件所需的狀態。"""
             self.summary_lines = issues
             self.has_issues = bool(issues)
+            self.advisories = ()
 
     monkeypatch.setattr(
         evidence_module,
@@ -2616,6 +2617,7 @@ def test_reviewer_keeps_invalid_unsaved_draft_when_navigating(reviewer, monkeypa
             """初始化診斷結果。"""
             self.summary_lines = issues
             self.has_issues = bool(issues)
+            self.advisories = ()
 
     monkeypatch.setattr(
         evidence_module,

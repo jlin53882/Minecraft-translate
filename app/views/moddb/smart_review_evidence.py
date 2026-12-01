@@ -233,16 +233,17 @@ class SmartReviewEvidencePresenter:
         """依目前草稿計算格式診斷；空白草稿對可編輯候選視為有問題（不可儲存／套用）。"""
         if not draft.strip():
             return FormatDiagnosis(
-                "格式診斷：尚無可分析草稿", "muted", is_editable_row(row)
+                "草稿格式診斷：尚無可分析草稿", "muted", is_editable_row(row)
             )
         try:
             diagnostics = smart_review_format_diagnostics(
                 row.en_us, draft, kind=row.kind
             )
         except (TypeError, ValueError) as exc:
-            return FormatDiagnosis(f"格式診斷無法執行：{exc}", "gold", False)
+            return FormatDiagnosis(f"草稿格式診斷無法執行：{exc}", "gold", False)
         lines = diagnostics.summary_lines
-        text = "格式診斷：" + "；".join(lines) if lines else "格式診斷：未發現格式問題"
-        return FormatDiagnosis(
-            text, "red" if diagnostics.has_issues else "em", diagnostics.has_issues
-        )
+        text = "草稿格式診斷：" + ("；".join(lines) if lines else "未發現格式問題")
+        if diagnostics.has_issues:
+            return FormatDiagnosis(text, "red", True)
+        tone = "gold" if diagnostics.advisories else "em"
+        return FormatDiagnosis(text, tone, False)
