@@ -1,6 +1,6 @@
 [project]
 name = "minecraft-translator-flet"
-version = "0.8.0"
+version = "1.0.0"
 description = "Flet-based Minecraft translation and resource-pack tooling"
 readme = "README.md"
 requires-python = ">=3.12"
