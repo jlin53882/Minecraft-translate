@@ -33,6 +33,11 @@ from translation_tool.plugins.ftbquests.ftbquests_snbt_inject import (
     patch_quest_snbt_file,
 )
 from translation_tool.plugins.kubejs.kubejs_tooltip_inject import inject
+from translation_tool.translation_db.content_identity import content_mod_value
+from translation_tool.translation_db.mod_provided import (
+    is_foreign_source,
+    mod_translated_keys,
+)
 from translation_tool.translation_db.models import EffectivePackTranslation
 from translation_tool.translation_db.pack_sources import (
     PackScanResult,
@@ -78,6 +83,10 @@ class PackOutputReport:
     source_files_checked: int = 0
     entries_reparsed: int = 0
     entries_rescan_verified: int = 0
+    mod_provided_skipped: int = 0  # 外語來源且模組已有繁中，不寫入 overlay 的鍵
+    mod_provided_retained: int = 0  # 其中仍在來源模組包既有 zh_tw 裡的鍵
+    # 讀不到、無法確認是否仍有這些鍵的既有 zh_tw（只列不寫入的目標檔）
+    mod_provided_unchecked: list[str] = field(default_factory=list)
     unsupported: list[str] = field(default_factory=list)
     conflicts: list[str] = field(default_factory=list)
     stale_sources: list[str] = field(default_factory=list)
@@ -101,6 +110,9 @@ class PackOutputReport:
             "source_files_checked": self.source_files_checked,
             "entries_reparsed": self.entries_reparsed,
             "entries_rescan_verified": self.entries_rescan_verified,
+            "mod_provided_skipped": self.mod_provided_skipped,
+            "mod_provided_retained": self.mod_provided_retained,
+            "mod_provided_unchecked": list(self.mod_provided_unchecked),
             "unsupported": list(self.unsupported),
             "conflicts": list(self.conflicts),
             "stale_sources": list(self.stale_sources),
@@ -164,6 +176,8 @@ def export_pack_overlay(
     if not report.ok:
         raise PackOutputError(_format_report_error(report))
     _note(progress, f"✅ 來源檔驗證通過：{report.source_files_checked:,} 個檔案")
+    # 先驗證全部來源再排除：被排除的計畫所引用的來源過期時，同樣不可發布。
+    plans = _drop_mod_provided(db, root, version, plans, report, progress)
 
     if dry_run:
         stage = Path(tempfile.mkdtemp(prefix="pack-output-preview-"))
@@ -250,6 +264,96 @@ def _make_plan(
         seen[key] = value
         plans.append(_PlannedTranslation(item, target, value))
     return plans
+
+
+def _drop_mod_provided(
+    db: TranslationDB,
+    pack_root: Path,
+    version: str,
+    plans: list[_PlannedTranslation],
+    report: PackOutputReport,
+    progress: Callable[[str], None] | None,
+) -> list[_PlannedTranslation]:
+    """拿掉外語來源、而模組本身已有繁中的 KubeJS 語系 JSON 計畫（見 ``mod_provided``）。
+
+    只決定本工具要不要寫入某個鍵；來源模組包既有的 ``zh_tw.json`` 內容不刪除，
+    所以沿用進輸出的鍵另外計數並提示。
+    """
+    candidates = [
+        plan
+        for plan in plans
+        if _is_kubejs_json_origin(plan.item.origin)
+        and is_foreign_source(plan.item.origin.source_locale)
+    ]
+    if not candidates:
+        return plans
+    provided = mod_translated_keys(
+        db, version, (_namespace(plan.item) for plan in candidates)
+    )
+    skipped = [
+        plan
+        for plan in candidates
+        if (_namespace(plan.item), plan.item.key) in provided
+    ]
+    if not skipped:
+        return plans
+    dropped = {(plan.target, plan.item.key) for plan in skipped}
+    # 同一個目標鍵可能還有其他來源（例如模組包自己的 zh_cn）產生的計畫，一併拿掉。
+    kept = [
+        plan
+        for plan in plans
+        if not _is_kubejs_json_origin(plan.item.origin)
+        or (plan.target, plan.item.key) not in dropped
+    ]
+    report.mod_provided_skipped = len(dropped)
+    _note(progress, f"⏭️ 模組已有繁中，不覆蓋：{len(dropped):,} 個鍵（外語來源）")
+    _count_retained(pack_root, dropped, {plan.target for plan in kept}, report)
+    if report.mod_provided_retained:
+        _note(
+            progress,
+            f"⚠️ 來源模組包既有的 zh_tw.json 仍有其中 "
+            f"{report.mod_provided_retained:,} 個鍵，本工具不會刪除，遊戲內仍會覆蓋模組繁中；"
+            "若那些是先前部署的輸出，請先從模組包刪除再重新產出",
+        )
+    if report.mod_provided_unchecked:
+        _note(
+            progress,
+            f"⚠️ {len(report.mod_provided_unchecked):,} 個既有 zh_tw.json 無法讀取，"
+            "是否仍有會覆蓋模組繁中的舊鍵未知，請自行檢查："
+            + ", ".join(report.mod_provided_unchecked[:5]),
+        )
+    return kept
+
+
+def _count_retained(
+    pack_root: Path,
+    dropped: set[tuple[str, str]],
+    written: set[str],
+    report: PackOutputReport,
+) -> None:
+    """計算被排除的鍵有多少仍在來源模組包既有的 ``zh_tw.json``。
+
+    沒有任何計畫的目標檔不會出現在輸出，模組包裡的舊檔仍在遊戲中生效，所以一併計入。
+    這些不寫入的檔案只用於提示，讀取失敗不阻擋發布，改記在 ``mod_provided_unchecked``；
+    會寫入的檔案讀取失敗則照常拒絕。
+    """
+    keys_by_target: dict[str, set[str]] = defaultdict(set)
+    for target, key in dropped:
+        keys_by_target[target].add(key)
+    for target, keys in keys_by_target.items():
+        try:
+            path = _safe_join(pack_root / "kubejs", target)
+            existing = _read_json_object(path) if path.is_file() else {}
+        except (OSError, PackOutputError):
+            if target in written:
+                raise
+            report.mod_provided_unchecked.append(f"kubejs/{target}")
+            continue
+        report.mod_provided_retained += len(keys & existing.keys())
+
+
+def _namespace(item: EffectivePackTranslation) -> str:
+    return content_mod_value(item.kind, item.mod_id)
 
 
 def _plan_value(item: EffectivePackTranslation) -> str:
