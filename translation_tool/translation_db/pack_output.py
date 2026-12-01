@@ -84,7 +84,9 @@ class PackOutputReport:
     entries_reparsed: int = 0
     entries_rescan_verified: int = 0
     mod_provided_skipped: int = 0  # 外語來源且模組已有繁中，不寫入 overlay 的鍵
-    mod_provided_retained: int = 0  # 其中來源模組包既有 zh_tw 仍帶著、會沿用進輸出的鍵
+    mod_provided_retained: int = 0  # 其中仍在來源模組包既有 zh_tw 裡的鍵
+    # 讀不到、無法確認是否仍有這些鍵的既有 zh_tw（只列不寫入的目標檔）
+    mod_provided_unchecked: list[str] = field(default_factory=list)
     unsupported: list[str] = field(default_factory=list)
     conflicts: list[str] = field(default_factory=list)
     stale_sources: list[str] = field(default_factory=list)
@@ -110,6 +112,7 @@ class PackOutputReport:
             "entries_rescan_verified": self.entries_rescan_verified,
             "mod_provided_skipped": self.mod_provided_skipped,
             "mod_provided_retained": self.mod_provided_retained,
+            "mod_provided_unchecked": list(self.mod_provided_unchecked),
             "unsupported": list(self.unsupported),
             "conflicts": list(self.conflicts),
             "stale_sources": list(self.stale_sources),
@@ -168,12 +171,13 @@ def export_pack_overlay(
     report.entries_considered = len(items)
     _note(progress, f"📋 overlay 規劃：候選 {len(items):,} 筆")
     plans = _make_plan(root, items, report)
-    plans = _drop_mod_provided(db, root, version, plans, report, progress)
     _note(progress, f"🔍 驗證來源檔：計畫 {len(plans):,} 筆")
     _validate_sources(root, plans, report)
     if not report.ok:
         raise PackOutputError(_format_report_error(report))
     _note(progress, f"✅ 來源檔驗證通過：{report.source_files_checked:,} 個檔案")
+    # 先驗證全部來源再排除：被排除的計畫所引用的來源過期時，同樣不可發布。
+    plans = _drop_mod_provided(db, root, version, plans, report, progress)
 
     if dry_run:
         stage = Path(tempfile.mkdtemp(prefix="pack-output-preview-"))
@@ -303,24 +307,49 @@ def _drop_mod_provided(
     ]
     report.mod_provided_skipped = len(dropped)
     _note(progress, f"⏭️ 模組已有繁中，不覆蓋：{len(dropped):,} 個鍵（外語來源）")
-    # 只有仍會輸出的目標檔才以來源 zh_tw 為基底，整檔都沒有計畫的不會出現在輸出。
-    written = {plan.target for plan in kept}
-    existing: dict[str, dict[str, Any]] = {}
-    for target, key in dropped:
-        if target not in written:
-            continue
-        if target not in existing:
-            path = _safe_join(pack_root / "kubejs", target)
-            existing[target] = _read_json_object(path) if path.is_file() else {}
-        report.mod_provided_retained += key in existing[target]
+    _count_retained(pack_root, dropped, {plan.target for plan in kept}, report)
     if report.mod_provided_retained:
         _note(
             progress,
             f"⚠️ 來源模組包既有的 zh_tw.json 仍有其中 "
-            f"{report.mod_provided_retained:,} 個鍵，會原樣留在有輸出的檔案裡；"
+            f"{report.mod_provided_retained:,} 個鍵，本工具不會刪除，遊戲內仍會覆蓋模組繁中；"
             "若那些是先前部署的輸出，請先從模組包刪除再重新產出",
         )
+    if report.mod_provided_unchecked:
+        _note(
+            progress,
+            f"⚠️ {len(report.mod_provided_unchecked):,} 個既有 zh_tw.json 無法讀取，"
+            "是否仍有會覆蓋模組繁中的舊鍵未知，請自行檢查："
+            + ", ".join(report.mod_provided_unchecked[:5]),
+        )
     return kept
+
+
+def _count_retained(
+    pack_root: Path,
+    dropped: set[tuple[str, str]],
+    written: set[str],
+    report: PackOutputReport,
+) -> None:
+    """計算被排除的鍵有多少仍在來源模組包既有的 ``zh_tw.json``。
+
+    沒有任何計畫的目標檔不會出現在輸出，模組包裡的舊檔仍在遊戲中生效，所以一併計入。
+    這些不寫入的檔案只用於提示，讀取失敗不阻擋發布，改記在 ``mod_provided_unchecked``；
+    會寫入的檔案讀取失敗則照常拒絕。
+    """
+    keys_by_target: dict[str, set[str]] = defaultdict(set)
+    for target, key in dropped:
+        keys_by_target[target].add(key)
+    for target, keys in keys_by_target.items():
+        try:
+            path = _safe_join(pack_root / "kubejs", target)
+            existing = _read_json_object(path) if path.is_file() else {}
+        except (OSError, PackOutputError):
+            if target in written:
+                raise
+            report.mod_provided_unchecked.append(f"kubejs/{target}")
+            continue
+        report.mod_provided_retained += len(keys & existing.keys())
 
 
 def _namespace(item: EffectivePackTranslation) -> str:

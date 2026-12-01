@@ -3,10 +3,16 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 
+import pytest
+
 from translation_tool.translation_db.models import ScanItem
-from translation_tool.translation_db.pack_output import export_pack_overlay
+from translation_tool.translation_db.pack_output import (
+    PackOutputError,
+    export_pack_overlay,
+)
 from translation_tool.translation_db.pack_sources import scan_pack_sources
 from translation_tool.translation_db.repository import TranslationDB
 from translation_tool.translation_db.schema import KIND_LANG
@@ -28,6 +34,8 @@ def _export(
     mod_items: list[ScanItem],
     *,
     existing_zh_tw: dict[str, str] | None = None,
+    changed_source: dict[str, str] | None = None,
+    on_progress: Callable[[str], None] | None = None,
 ):
     """匯入來源語系與模組條目、把每個 KubeJS 條目翻成「譯 <key>」後輸出。"""
     root = tmp_path / "pack"
@@ -46,14 +54,22 @@ def _export(
         if existing_zh_tw is not None:
             # 匯入之後才放的檔案：只當輸出基底，不參與本次條目。
             _write_lang(root, "zh_tw", existing_zh_tw)
+        if changed_source is not None:
+            _write_lang(root, locale, changed_source)
         output = tmp_path / "overlay"
+
+        def record(message: str) -> None:
+            messages.append(message)
+            if on_progress is not None:
+                on_progress(message)
+
         report = export_pack_overlay(
             db,
             root,
             _VERSION,
             output,
             pack_scope=scan.pack_scope,
-            progress=messages.append,
+            progress=record,
         )
     finally:
         db.close()
@@ -128,3 +144,54 @@ def test_existing_pack_zh_tw_is_kept_and_reported(tmp_path: Path):
     assert report.mod_provided_skipped == 1
     assert report.mod_provided_retained == 1
     assert any("先從模組包刪除" in message for message in messages)
+
+
+def test_stale_source_blocks_publish_even_when_every_key_is_skipped(tmp_path: Path):
+    with pytest.raises(PackOutputError, match="stale="):
+        _export(
+            tmp_path,
+            "pt_br",
+            {"demo.west": "O"},
+            [_mod("demo.west", "西")],
+            changed_source={"demo.west": "O", "demo.new": "Novo"},
+        )
+
+    assert not (tmp_path / "overlay").exists()
+
+
+def test_retained_keys_are_reported_when_the_whole_file_is_skipped(tmp_path: Path):
+    report, written, messages = _export(
+        tmp_path,
+        "pt_br",
+        {"demo.west": "O"},
+        [_mod("demo.west", "西")],
+        existing_zh_tw={"demo.west": "的", "demo.custom": "自訂"},
+    )
+
+    assert report.ok
+    assert written is None
+    assert report.mod_provided_retained == 1
+    assert any("先從模組包刪除" in message for message in messages)
+
+
+def test_unreadable_zh_tw_of_a_skipped_file_does_not_block_publish(tmp_path: Path):
+    broken = tmp_path / "pack" / "kubejs" / "assets" / "demo" / "lang" / "zh_tw.json"
+
+    def break_zh_tw(message: str) -> None:
+        # 來源驗證之後、計算保留鍵之前才放入壞檔。
+        if "來源檔驗證通過" in message:
+            broken.write_text("{", encoding="utf-8")
+
+    report, written, messages = _export(
+        tmp_path,
+        "pt_br",
+        {"demo.west": "O"},
+        [_mod("demo.west", "西")],
+        on_progress=break_zh_tw,
+    )
+
+    assert report.ok
+    assert written is None
+    assert report.mod_provided_retained == 0
+    assert report.mod_provided_unchecked == ["kubejs/assets/demo/lang/zh_tw.json"]
+    assert any("無法讀取" in message for message in messages)
