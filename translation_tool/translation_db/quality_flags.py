@@ -26,6 +26,8 @@ from translation_tool.translation_db.quality import matches_quality
 
 # 旗標定義版本；``quality.py``／``guide_format.py`` 的判斷結果改變時遞增
 # （``tests/test_translation_db_quality_flags.py`` 的規則快照會在規則改變時失敗提醒）。
+# 15：printf 格式符號改比對引用的參數編號與型別，``%s %s`` 與 ``%2$s %1$s`` 這類只差編號寫法的
+#     譯文不算格式不一致；14 版旗標會把它們標成不一致，必須重算。
 # 14：reset（``§r``／``&r``）的數量差異改依顯示效果判定，不改變樣式結果的增減不算
 #     格式不一致；13 版旗標可能把語序調整過的譯文標成不一致，必須重算。
 # 13：token 掃描不再把 ``{name}``、``${var}``、``{{var}}`` 當成佔位符（``{0}`` 仍算）；
@@ -46,7 +48,7 @@ from translation_tool.translation_db.quality import matches_quality
 # 4：<link;分類;顯示文字> 的顯示文字可翻譯
 # 3：獨立成行元件不含文字、段落空行不計文字首尾的空行
 # 2：指南條目的結構標記計入「格式不一致／一致」
-SCHEMA_VERSION = "14"
+SCHEMA_VERSION = "15"
 BITS = {
     "missing_translation": 1,
     "whitespace": 2,

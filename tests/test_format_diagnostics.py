@@ -333,3 +333,36 @@ def test_token_occurrence_positions_match_a_line_by_line_count():
     assert [(s.token, s.start, s.end, s.line, s.column) for s in spans] == expected
     assert fd._newline_positions("a\nb\n\nc") == [1, 3, 4]
     assert fd._newline_positions("no newline") == []
+
+
+@pytest.mark.parametrize(
+    ("source", "translated"),
+    [
+        ("Crafted %s in %s", "已在 %2$s 內合成 %1$s"),
+        ("%2$s partiu %1$s em dois", "%s被%s撕成了兩半"),
+        ("Removed %s items from %d players", "已從 %2$d 名玩家移除 %1$s 個物品"),
+        ("%1$s and %1$s", "%1$s 與 %1$s 與 %1$s"),
+    ],
+)
+def test_positional_rewrite_with_same_arguments_is_not_a_format_issue(
+    source, translated
+):
+    result = analyze_format_diagnostics(source, translated, kind="lang")
+    assert not [d for d in result.diagnostics if d.category == "placeholder"]
+
+
+@pytest.mark.parametrize(
+    ("source", "translated"),
+    [
+        ("%s storage connector", "%1$s%2$s儲存連接器"),  # 多引用一個參數
+        ("Crafted %s in %s", "已合成 %1$s"),  # 少引用一個參數
+        ("Rejected %d files", "已拒絕 %1$s 個檔案"),  # 型別不同
+        ("%1$s died", "%1$s 被 %2$s 殺死了"),
+        ("50%% done: %s", "完成 50%：%s"),  # %% 不受放寬影響
+    ],
+)
+def test_positional_rewrite_with_different_arguments_is_still_reported(
+    source, translated
+):
+    result = analyze_format_diagnostics(source, translated, kind="lang")
+    assert [d for d in result.diagnostics if d.category == "placeholder"]

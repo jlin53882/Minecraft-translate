@@ -934,12 +934,14 @@ def test_reviewed_lang_glossary_matches_case_and_outer_space_variants(db):
 
 # 規則快照：判斷結果改變時這個測試會失敗。失敗代表已存的 entry.qflags 與新規則不一致，
 # 請遞增 quality_flags.SCHEMA_VERSION，並同步更新下面的版本與預期結果。
-_RULE_SNAPSHOT_VERSION = "14"
+_RULE_SNAPSHOT_VERSION = "15"
 _RULE_SNAPSHOT_CASES = (
     ("$(italic)HOT! DO NOT EAT$()", "$(italic)燙！請勿食用$()", "patchouli", False),
     ("A$(br2)B\n\n", "甲\n$(br2)乙", "patchouli", False),
     ("前\n$(br2)\n後", "前$(br2)後", "patchouli", True),
     ("%s items", "%s 個物品", "lang", False),
+    ("Crafted %s in %s", "已在 %2$s 內合成 %1$s", "lang", False),
+    ("%s connector", "%1$s%2$s連接器", "lang", True),
     (
         "Use <link;chemicals;Nitrate Dust> now",
         "用<link;chemicals;硝酸鹽粉>",
