@@ -440,6 +440,48 @@ def relaxed_reset_identifiers(
     return frozenset() if assessment.violations else frozenset(candidates)
 
 
+# printf 格式符號：``%s``、``%d``、``%1$s`` 等；``%%`` 是跳脫的百分號，不是參數
+_PRINTF_ARG_RE = re.compile(r"%(?:(\d+)\$)?([sdfxXeEgGcb])")
+
+
+def _printf_arguments(text: str) -> frozenset[tuple[int, str]] | None:
+    """文字引用的 (參數編號, 型別) 集合；未編號的依出現順序編號，與 Minecraft／Java 相同。
+
+    同一個參數編號出現不同型別時回傳 ``None``（無法判定，不放寬）。
+    """
+    sequential = 0
+    found: dict[int, str] = {}
+    for match in _PRINTF_ARG_RE.finditer(text):
+        if match.group(1):
+            index = int(match.group(1))
+        else:
+            sequential += 1
+            index = sequential
+        conversion = match.group(2)
+        if found.setdefault(index, conversion) != conversion:
+            return None
+    return frozenset(found.items())
+
+
+def relaxed_positional_identifiers(
+    source: str, translated: str, differing: set[str]
+) -> frozenset[str]:
+    """``differing`` 中只是編號寫法不同、引用的參數完全相同的 printf 格式符號。
+
+    譯文為了語序把 ``%s %s`` 寫成 ``%2$s %1$s``（或反過來）時，兩邊引用的參數
+    與型別相同，遊戲顯示的參數也相同，不算格式錯誤。``%%`` 與其他類別的差異不受影響。
+    """
+    candidates = frozenset(
+        item for item in differing if item != "%%" and _PRINTF_ARG_RE.fullmatch(item)
+    )
+    if not candidates:
+        return frozenset()
+    source_args = _printf_arguments(source)
+    if source_args is None or source_args != _printf_arguments(translated):
+        return frozenset()
+    return candidates
+
+
 def _analyze_guide_format(
     source: str,
     translated: str,
@@ -685,9 +727,14 @@ def analyze_format_diagnostics(
         {item.identifier for item in diagnostics},
         kind=policy.kind,
     )
-    if relaxed:
+    positional = relaxed_positional_identifiers(
+        source, translated, {item.identifier for item in diagnostics}
+    )
+    if relaxed or positional:
         diagnostics = tuple(
-            item for item in diagnostics if item.identifier not in relaxed
+            item
+            for item in diagnostics
+            if item.identifier not in relaxed and item.identifier not in positional
         )
     source_counts = Counter(item.token for item in analysis.source_occurrences)
     target_counts = Counter(item.token for item in analysis.target_occurrences)
@@ -727,5 +774,6 @@ __all__ = [
     "format_kind_policy",
     "has_format_structure_marks",
     "register_format_kind",
+    "relaxed_positional_identifiers",
     "relaxed_reset_identifiers",
 ]
