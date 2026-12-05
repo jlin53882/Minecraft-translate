@@ -1,0 +1,321 @@
+"""語言檔短字串回補：規則、中文證據、掃描整合與資料庫端到端。"""
+
+from __future__ import annotations
+
+import json
+import zipfile
+from pathlib import Path
+
+import pytest
+
+from translation_tool.core import lm_config_rules
+from translation_tool.translation_db import TranslationDB
+from translation_tool.translation_db.lang_short_text_rescue import (
+    Evidence,
+    is_short_text_only,
+    rescued_lang_values,
+    semantic_rule,
+    translation_evidence,
+)
+from translation_tool.translation_db.scanner import ScanOptions, scan_jar
+
+VERSION = "1.21.1"
+
+
+@pytest.fixture
+def translator_cfg(monkeypatch):
+    """改寫翻譯規則設定（skip_terms、short_text_skip_len），並清掉規則快取。"""
+
+    def apply(**translator):
+        config = {"lm_translator": {"translator": translator}}
+        monkeypatch.setattr(lm_config_rules, "load_config_shared", lambda: config)
+        lm_config_rules._RULES_CACHE.update(config=None, rules=None)
+
+    yield apply
+    lm_config_rules._RULES_CACHE.update(config=None, rules=None)
+
+
+@pytest.fixture(autouse=True)
+def _default_rules(translator_cfg):
+    translator_cfg(skip_terms=[], short_text_skip_len=3)
+
+
+# ---------- value_skip_reasons ----------
+
+
+@pytest.mark.parametrize(
+    ("value", "reason"),
+    [
+        (None, "not_str"),
+        ("   ", "blank"),
+        ("鐵劍 sword", "cjk"),
+        ("item.mod.thing", "lang_key_ref"),
+        ("minecraft:stone", "tech"),
+        ("#title", "hash_prefix"),
+        ("ab", "short_text"),
+        ("XIV", "roman"),
+        ("1234", "digit"),
+    ],
+)
+def test_value_skip_reasons_reports_each_reason(value, reason):
+    assert reason in lm_config_rules.value_skip_reasons(value, is_lang=True)
+
+
+def test_value_skip_reasons_lists_overlapping_reasons(translator_cfg):
+    translator_cfg(skip_terms=["and"], short_text_skip_len=3)
+    assert lm_config_rules.value_skip_reasons(" and ", is_lang=True) == {
+        "short_text",
+        "skip_terms",
+    }
+    assert {"short_text", "roman"} <= lm_config_rules.value_skip_reasons(
+        "IV", is_lang=True
+    )
+    assert {"short_text", "digit"} <= lm_config_rules.value_skip_reasons(
+        "12", is_lang=True
+    )
+
+
+def test_value_skip_reasons_short_rule_only_for_lang():
+    assert lm_config_rules.value_skip_reasons("ab", is_lang=False) == frozenset()
+    assert lm_config_rules.is_value_translatable("ab", is_lang=False)
+    assert not lm_config_rules.is_value_translatable("ab", is_lang=True)
+    assert lm_config_rules.is_value_translatable("All", is_lang=True)
+
+
+# ---------- is_short_text_only ----------
+
+
+def test_short_text_only_rejects_other_reasons(translator_cfg):
+    assert is_short_text_only("gui.m.and", " and ")
+    assert not is_short_text_only("gui.m.num", "IV")
+    assert not is_short_text_only("gui.m.num", "12")
+    assert not is_short_text_only("gui.m.fmt", "%s")  # raw fallback 不允許純格式碼
+    assert not is_short_text_only("gui.m.fmt", "%1$s")
+    assert is_short_text_only("gui.m.time.seconds", "%ss")
+    assert not is_short_text_only("gui.m.cjk", "漢")
+    assert not is_short_text_only("gui.m.long", "Hello")  # 本來就收
+    translator_cfg(skip_terms=["and"], short_text_skip_len=3)
+    assert not is_short_text_only("gui.m.and", " and ")
+
+
+def test_short_text_threshold_changes_candidates(translator_cfg):
+    translator_cfg(skip_terms=[], short_text_skip_len=0)
+    assert not is_short_text_only("gui.m.north", "N")  # 0 = 短字串規則關閉，本來就收
+    translator_cfg(skip_terms=[], short_text_skip_len=5)
+    assert is_short_text_only("gui.m.word", "abcd")
+    translator_cfg(skip_terms=[], short_text_skip_len=3)
+    assert not is_short_text_only("gui.m.word", "abcd")
+
+
+# ---------- translation_evidence ----------
+
+
+@pytest.mark.parametrize(
+    ("tw", "cn", "expected"),
+    [
+        ({"k": "北"}, None, Evidence.POSITIVE),
+        (None, {"k": "北"}, Evidence.POSITIVE),
+        ({"k": "N"}, {"k": "北"}, Evidence.POSITIVE),  # 一邊保留原文、一邊有中文
+        ({"k": "N"}, None, Evidence.NEGATIVE),  # 另一邊沒讀：以讀到的為準
+        ({"k": " N "}, {"other": "x"}, Evidence.NEGATIVE),
+        ({"k": "N"}, {"k": "N"}, Evidence.NEGATIVE),
+        (None, None, Evidence.NONE),
+        ({}, {}, Evidence.NONE),  # 缺鍵
+        ({"k": ""}, {"k": "  "}, Evidence.NONE),  # 空值
+        ({"k": 1}, {"k": ["北"]}, Evidence.NONE),  # 非字串
+        ({"k": "Nord"}, None, Evidence.NONE),  # 非中文的不同值
+        ({"k": "Nord"}, {"k": "N"}, Evidence.NONE),  # 不是全部等於原文
+    ],
+)
+def test_translation_evidence_states(tw, cn, expected):
+    assert translation_evidence("k", "N", (tw, cn)) is expected
+
+
+def test_translation_evidence_uses_exact_top_level_key():
+    nested = {"gui": {"m": {"north": "北"}}}
+    assert translation_evidence("gui.m.north", "N", (nested, None)) is Evidence.NONE
+    literal = {"gui.north[0]": "北"}
+    assert (
+        translation_evidence("gui.north[0]", "N", (literal, None)) is Evidence.POSITIVE
+    )
+
+
+# ---------- semantic_rule ----------
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "rule"),
+    [
+        ("gui.m.and", " and ", "conjunction_fragment"),
+        ("gui.m.joiner", " to ", "conjunction_fragment"),
+        ("gui.m.dir.north", "N", "direction"),
+        ("gui.m.side_east", "E", "direction"),
+        ("gui.m.up", "up", "direction"),
+        ("gui.m.logic.xor", "XOR", "operator"),
+        ("gui.m.time.seconds", "%ss", "duration"),
+        ("gui.m.alarm_seconds", "%s s", "duration"),
+        ("gui.m.seconds_extra", "%1$sm", "duration"),
+        ("gui.m.filter.all", "all", "ui_word"),
+        ("gui.m.max", "max", "ui_word"),
+    ],
+)
+def test_semantic_rule_matches(key, value, rule):
+    assert semantic_rule(key, value) == rule
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("gui.m.direction.mode", "ID"),
+        ("gui.m.sides", "IO"),
+        ("gui.m.north", "S"),  # 方向和值不對應
+        ("gui.m.runtime", "%ss"),  # runtime 不是時間 token
+        ("gui.m.window", "5m"),
+        ("gui.m.label", " of "),  # 不在連接詞集合
+        ("gui.m.power", " FE"),
+        ("gui.m.time.seconds", "%ssec"),
+        ("gui.m.time.seconds", "%s  s"),
+        ("gui.m.and", "and"),  # 沒有前後空白不是拼句片段，鍵末 token 是 and 才算運算子
+        ("gui.m.label", "all"),  # UI 字要和鍵末 token 相同
+        ("", "N"),
+    ],
+)
+def test_semantic_rule_rejects(key, value):
+    if key == "gui.m.and":
+        assert semantic_rule(key, value) == "operator"
+    else:
+        assert semantic_rule(key, value) is None
+
+
+# ---------- rescued_lang_values ----------
+
+
+def test_rescued_lang_values_combines_layers():
+    english = {
+        "gui.m.ok": "Okay",  # 已收錄
+        "gui.m.dir.north": "N",  # 無證據、語意命中
+        "gui.m.code": "XZ",  # 中文證據
+        "gui.m.kept": "LV",  # 譯者保留原文 → 不補
+        "gui.m.dir.south": "S",  # 譯者保留原文，語意不再看
+        "gui.m.plain": "ab",  # 無證據、無語意
+        "gui.m.fmt": "%s",
+    }
+    tw = {
+        "gui.m.code": "代碼",
+        "gui.m.kept": "LV",
+        "gui.m.dir.south": "S",
+        "gui.m.fmt": "%s 個",
+    }
+    got = rescued_lang_values(
+        mod_id="m",
+        english=english,
+        extracted={"gui.m.ok": "Okay"},
+        translations=(tw, None),
+    )
+    assert got == {"gui.m.dir.north": "N", "gui.m.code": "XZ"}
+
+
+def test_rescued_lang_values_skips_minecraft_namespace():
+    got = rescued_lang_values(
+        mod_id="minecraft",
+        english={"gui.dir.north": "N"},
+        extracted={},
+        translations=({"gui.dir.north": "北"}, None),
+    )
+    assert got == {}
+
+
+# ---------- 掃描整合 ----------
+
+EN = {
+    "item.m.sword": "Iron Sword",
+    "gui.m.and": " and ",
+    "gui.m.dir.north": "N",
+    "gui.m.code": "XZ",
+    "gui.m.plain": "ab",
+    "gui.m.fmt": "%s",
+    "gui.m.num": "IV",
+}
+TW = {
+    "item.m.sword": "鐵劍",
+    "gui.m.code": "代碼",
+    "gui.m.fmt": "%s 個",
+    "gui": {"m": {"plain": "巢狀"}},  # 巢狀物件不算 gui.m.plain 的證據
+}
+
+
+def _jar(path: Path, en=EN, tw=TW, namespace="m") -> Path:
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr(f"assets/{namespace}/lang/en_us.json", json.dumps(en))
+        if tw is not None:
+            zf.writestr(
+                f"assets/{namespace}/lang/zh_tw.json",
+                json.dumps(tw, ensure_ascii=False),
+            )
+    return path
+
+
+def _scan(jar: Path, **kw):
+    result = scan_jar(jar, ScanOptions(version=VERSION, **kw))
+    assert not result.error
+    return {item.key: item for item in result.items}
+
+
+def test_scan_rescues_short_text_with_evidence_or_semantics(tmp_path):
+    rows = _scan(_jar(tmp_path / "m.jar"))
+    assert set(rows) == {"item.m.sword", "gui.m.and", "gui.m.dir.north", "gui.m.code"}
+    assert rows["gui.m.and"].en_us == " and "  # 保留前後空白
+    assert rows["gui.m.code"].zh_tw == "代碼"
+    assert rows["gui.m.dir.north"].zh_tw == ""
+
+
+def test_scan_without_jar_translations_uses_semantics_only(tmp_path):
+    rows = _scan(_jar(tmp_path / "m.jar"), read_jar_translations=False)
+    assert set(rows) == {"item.m.sword", "gui.m.and", "gui.m.dir.north"}
+
+
+def test_scan_clean_english_off_does_not_duplicate(tmp_path):
+    jar = _jar(tmp_path / "m.jar")
+    off = _scan(jar, clean_english=False)
+    assert {"gui.m.and", "gui.m.dir.north", "gui.m.code"} <= set(off)
+    assert len(off) == len(set(off))
+
+
+def test_scan_skips_minecraft_namespace(tmp_path):
+    jar = _jar(tmp_path / "mc.jar", namespace="minecraft")
+    assert not {"gui.m.and", "gui.m.dir.north", "gui.m.code"} & set(_scan(jar))
+
+
+def test_translated_zip_is_unchanged(tmp_path):
+    rows = _scan(_jar(tmp_path / "m.jar"), translated=True)
+    assert "gui.m.dir.north" not in rows
+    assert "gui.m.and" not in rows
+
+
+def test_rescued_rows_survive_rescan_and_cleanup(tmp_path):
+    jar = _jar(tmp_path / "m.jar")
+    db = TranslationDB(tmp_path / "t.db")
+    db.ingest(VERSION, list(_scan(jar).values()))
+
+    def snapshot():
+        return sorted(
+            db._q(
+                "SELECT e.key, e.en_us, COUNT(t.id) FROM entry e "
+                "LEFT JOIN translation t ON t.entry_id=e.id GROUP BY e.id"
+            )
+        )
+
+    first = snapshot()
+    assert ("gui.m.and", " and ", 0) in first
+    db.ingest(VERSION, list(_scan(jar).values()))
+    assert snapshot() == first
+
+    for protected, name in ((False, "r.json"), (True, "p.json")):
+        path = tmp_path / name
+        (db.export_protected_report if protected else db.export_cleanup_report)(
+            VERSION, path
+        )
+        items = json.loads(path.read_text(encoding="utf-8"))["items"]
+        assert not {"gui.m.and", "gui.m.dir.north", "gui.m.code"} & {
+            item["key"] for item in items
+        }
