@@ -63,6 +63,7 @@ from translation_tool.translation_db.identity import (
     get_by_path,
     patchouli_dir_names,
 )
+from translation_tool.translation_db.lang_short_text_rescue import rescued_lang_values
 from translation_tool.translation_db.models import IngestStats, ScanItem
 from translation_tool.translation_db.pack_archive import (
     extract_pack_members,
@@ -836,21 +837,24 @@ def _build_scan_items(
     tw_all: Mapping[str, str],
     tw_obj: dict | None,
     cn_obj: dict | None,
+    exact_lang_paths: frozenset[str] = frozenset(),
 ) -> list[ScanItem]:
     out: list[ScanItem] = []
     for path in paths:
         key = ident.item_key(path)
+        # 短字串回補的鍵只認中文文件的頂層同鍵，不讓點號鍵被解析成巢狀路徑
+        lookup = _top_level_value if path in exact_lang_paths else get_by_path
         tw = cn = ""
         source = None
         if options.translated:
             tw = tw_all.get(path, "")
             source = options.translation_source
         elif tw_obj is not None:
-            raw = get_by_path(tw_obj, path)
+            raw = lookup(tw_obj, path)
             if isinstance(raw, str) and contains_cjk(raw):
                 tw = apply_replace_rules(raw, options.rules)
         if cn_obj is not None:
-            raw_cn = get_by_path(cn_obj, path)
+            raw_cn = lookup(cn_obj, path)
             if isinstance(raw_cn, str) and contains_cjk(raw_cn):
                 cn = raw_cn
         if (
@@ -889,6 +893,11 @@ def _build_scan_items(
             )
         )
     return out
+
+
+def _top_level_value(document: Any, key: str) -> Any:
+    """語言檔頂層精確鍵的值；文件不是物件或沒有這個鍵時回傳 None。"""
+    return document.get(key) if isinstance(document, dict) else None
 
 
 def _with_book_literals(
@@ -930,6 +939,8 @@ def _items_for_group(
         return _advancement_items(zf, budget, ident_key, members)
     en_member = members.get("en_us")
     en = _read_json_member(zf, budget, en_member)
+    # 短字串回補只看 jar 原始語言檔的鍵，不含之後補進的書籍字面文字
+    original_en = en
     if kind == "lang" and en_member and isinstance(en, dict):
         en = _with_book_literals(zf, budget, en_member, en)
     if not options.translated and en is None:
@@ -977,6 +988,15 @@ def _items_for_group(
             kind, cn_obj, members.get("zh_cn"), patchouli_context
         )
         paths += [p for p in cn_all if p not in en_items]
+    rescued: dict[str, str] = {}
+    if kind == "lang" and not options.translated and options.clean_english:
+        rescued = rescued_lang_values(
+            mod_id=mod_id,
+            english=original_en,
+            extracted=en_items,
+            translations=(tw_obj, cn_obj),
+        )
+        paths += list(rescued)
     if not paths:
         return []
 
@@ -987,7 +1007,7 @@ def _items_for_group(
         else (
             extract_all_strings(en, is_lang=kind == "lang")
             if options.translated and en is not None
-            else {}
+            else rescued
         )
     )
     return _build_scan_items(
@@ -1001,6 +1021,7 @@ def _items_for_group(
         tw_all=tw_all,
         tw_obj=tw_obj,
         cn_obj=cn_obj,
+        exact_lang_paths=frozenset(rescued),
     )
 
 
