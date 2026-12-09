@@ -159,14 +159,23 @@ def _fragment_edges(item: dict[str, Any], source: object) -> tuple[str, str] | N
 
     只看條目本身的原文，不看目前的短字串設定：掃描時補回、資料庫存的是保留空白的寫法，
     之後調整設定也一樣補回。前後空白以 Unicode 空白判斷（與掃描匯入、資料庫查詢一致）；
-    中間沒有空白、且很短（``needs_key_context``）或整段是字母數字的才算片段。
+    中間沒有空白、且很短（``needs_key_context``）或整段是字母數字的才算片段；掃描補回的
+    時間格式（``is_duration_value``）也算。
     """
     if kind_for_item(item) != KIND_LANG or not isinstance(source, str):
         return None
     core = source.strip()
-    if not core or core == source or any(ch.isspace() for ch in core):
+    if not core or core == source:
         return None
-    if len(core) > KEY_CONTEXT_MAX_CHARS and not core.isalnum():
+    # 掃描補回的時間格式（`` %1$ss ``、`` %s s ``）也是串接用的片段
+    from translation_tool.translation_db.lang_short_text_rescue import (
+        is_duration_value,
+    )
+
+    if not is_duration_value(core) and (
+        any(ch.isspace() for ch in core)
+        or (len(core) > KEY_CONTEXT_MAX_CHARS and not core.isalnum())
+    ):
         return None
     return source[: len(source) - len(source.lstrip())], source[len(source.rstrip()) :]
 

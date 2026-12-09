@@ -66,6 +66,11 @@ _UI_WORDS = frozenset(
 )
 
 
+def is_duration_value(value: str) -> bool:
+    """時間格式的值（``%ss``、``%1$s s``），不看前後空白。"""
+    return _DURATION_VALUE.fullmatch(value.strip()) is not None
+
+
 class Evidence(Enum):
     """同 jar 中文對「這個鍵要不要翻」的證據。"""
 
@@ -164,7 +169,7 @@ def semantic_rule(key: str, value: str) -> str | None:
             return "direction"
     if word in _OPERATORS and last == word:
         return "operator"
-    if _DURATION_VALUE.fullmatch(value.strip()) and _DURATION_TOKENS.intersection(
+    if is_duration_value(value) and _DURATION_TOKENS.intersection(
         part for token in tokens for part in token.split("_")
     ):
         return "duration"

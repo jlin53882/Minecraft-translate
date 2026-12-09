@@ -220,7 +220,8 @@ def _merge_stage2_sources(
 ) -> dict[str, Any]:
     """Union all sources while keeping the deterministic first conflict winner.
 
-    ``keep_value_padding`` 用於第二次讀英文的原始值，衝突已在第一次讀取時記錄，不再重複。
+    ``keep_value_padding`` 用於第二次讀英文的原始值，衝突已在第一次讀取時記錄，不再重複；
+    只回傳勝出來源是 ``.lang`` 的鍵。
     """
 
     merged: dict[str, Any] = {}
@@ -246,6 +247,13 @@ def _merge_stage2_sources(
                 continue
             first_sources[key] = source_path
             merged[key] = value
+    if keep_value_padding:
+        # 保留前後空白的寫法只對舊版 .lang 有意義；JSON 的值本來就原樣保留，不另外查
+        return {
+            key: value
+            for key, value in merged.items()
+            if first_sources[key].suffix.lower() == ".lang"
+        }
     return merged
 
 

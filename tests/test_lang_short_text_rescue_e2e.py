@@ -495,3 +495,29 @@ def test_rescan_converts_each_simplified_translation_once(env):
     calls.clear()
     ingest_groups(target, group_scan_items(items), convert)
     assert calls == ["苹果"]
+
+
+def test_stage2_raw_spellings_only_for_lang_sources(tmp_path):
+    """同一個命名空間有 JSON 與 .lang 英文來源時，只有 .lang 勝出的鍵另外查原樣寫法。"""
+    from translation_tool.core.lang_merge_extracted_assets import _merge_stage2_sources
+
+    lang_dir = tmp_path / "m" / "lang"
+    lang_dir.mkdir(parents=True)
+    json_path = lang_dir / "en_us.json"
+    json_path.write_text(json.dumps({"gui.m.json": " to "}), encoding="utf-8")
+    lang_path = lang_dir / "en_us.lang"
+    lang_path.write_text("gui.m.lang= to\n", encoding="utf-8")
+    raw = _merge_stage2_sources(
+        "m", "en_us", [json_path, lang_path], keep_value_padding=True
+    )
+    assert raw == {"gui.m.lang": " to"}
+
+
+def test_rescued_duration_format_keeps_edges():
+    """掃描補回的時間格式（短字串門檻調高時的 `` %1$ss ``）AI 譯文也補回前後空白。"""
+    from translation_tool.core.lm_format_policy import with_fragment_edges
+
+    item = {"path": "gui.m.duration.seconds", "text": " %1$ss ", "_kind": "lang"}
+    assert with_fragment_edges(item, "%1$s秒") == " %1$s秒 "
+    spaced = {"path": "gui.m.duration.seconds", "text": " %s s", "_kind": "lang"}
+    assert with_fragment_edges(spaced, "%s 秒") == " %s 秒"
