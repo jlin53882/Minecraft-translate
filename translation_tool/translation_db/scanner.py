@@ -579,13 +579,27 @@ def _patchouli_context_for_member(
     return contexts.get(info[0])
 
 
-def _load_legacy_lang(data: bytes) -> dict | None:
+def _load_legacy_lang(data: bytes, *, keep_value_padding: bool = False) -> dict | None:
     """舊版 ``key=value`` 語言檔；與語系合併共用 ``parse_lang_text``（續行、註解、空白規則一致）。"""
     try:
         text = data.decode("utf-8-sig")
     except UnicodeDecodeError:
         return None
-    return parse_lang_text(text) or None
+    return parse_lang_text(text, keep_value_padding=keep_value_padding) or None
+
+
+def _read_english_member(
+    zf: zipfile.ZipFile, budget: ZipReadBudget, member: str | None
+) -> tuple[dict | None, dict | None]:
+    """en_us 文件與短字串補回用的版本（只讀一次）。
+
+    JSON 兩者相同；舊版 ``.lang`` 的補回版本保留值的前後空白。
+    """
+    if member is None or not member.lower().endswith(".lang"):
+        en = _read_json_member(zf, budget, member)
+        return en, en
+    raw = read_limited(zf, member, budget=budget)
+    return _load_legacy_lang(raw), _load_legacy_lang(raw, keep_value_padding=True)
 
 
 def _drop_stale_book(zh: dict | None, en: dict, member: str | None) -> dict | None:
@@ -938,9 +952,9 @@ def _items_for_group(
     if kind == KIND_ADVANCEMENT:
         return _advancement_items(zf, budget, ident_key, members)
     en_member = members.get("en_us")
-    en = _read_json_member(zf, budget, en_member)
-    # 短字串回補只看 jar 原始語言檔的鍵，不含之後補進的書籍字面文字
-    original_en = en
+    # 短字串回補只看 jar 原始語言檔的鍵，不含之後補進的書籍字面文字；舊版 .lang 另外保留
+    # 值的前後空白（`` to``、``and ``），與 JSON 語言檔一樣交給補回判斷
+    en, original_en = _read_english_member(zf, budget, en_member)
     if kind == "lang" and en_member and isinstance(en, dict):
         en = _with_book_literals(zf, budget, en_member, en)
     if not options.translated and en is None:

@@ -357,3 +357,35 @@ def test_conjunction_fragment_ignores_technical_key_shape_but_keeps_other_guards
         translations=(None, None),
     )
     assert got == {}
+
+
+# ---------- 舊版 .lang 與同原文合併 ----------
+
+
+def test_legacy_lang_rescue_keeps_value_padding(tmp_path):
+    path = tmp_path / "legacy.jar"
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr(
+            "assets/m/lang/en_US.lang",
+            "item.m.sword=Iron Sword\ngui.m.joiner= to\ngui.m.logic.and= and \n",
+        )
+    rows = _scan(path, read_jar_translations=False)
+    assert rows["gui.m.joiner"].en_us == " to"
+    assert rows["gui.m.logic.and"].en_us == " and "
+    # 一般條目維持既有的修剪規則
+    assert rows["item.m.sword"].en_us == "Iron Sword"
+
+
+def test_short_labels_with_different_keys_are_not_merged():
+    from app.services_impl.moddb_translate_merge import select_merged_rows
+
+    rows = [
+        (1, "lang", "m", "gui.m.duration.min", "min"),
+        (2, "lang", "m", "gui.m.limit.min", "min"),
+        (3, "lang", "m", "item.m.a", "Iron Sword"),
+        (4, "lang", "m", "item.m.b", "Iron Sword"),
+    ]
+    selection = select_merged_rows(rows, {})
+    assert [row[0] for row in selection.rows] == [1, 2, 3]
+    assert selection.twins_of(3) == (rows[3],)
+    assert not selection.twins_of(1)

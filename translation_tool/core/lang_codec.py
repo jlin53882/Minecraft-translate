@@ -57,10 +57,15 @@ def collapse_lang_lines(text: str):
     return out
 
 
-def parse_lang_text(text: str, *, on_error=None) -> dict[str, str]:
+def parse_lang_text(
+    text: str, *, on_error=None, keep_value_padding: bool = False
+) -> dict[str, str]:
     """
     優化後的 .lang 解析：處理 BOM、註解、以及無 '=' 的長文本續行。
     將 .lang 檔案的 key=value 內容解析為字典
+
+    ``keep_value_padding`` 為 True 時保留值的前後空白（Minecraft 1.12 的 LanguageMap
+    只在第一個 ``=`` 分開、不修剪值），供短字串補回判斷 ``key= to`` 這類拼句片段。
     """
     # 1. 移除 UTF-8 BOM
     text = text.lstrip("\ufeff")
@@ -80,7 +85,7 @@ def parse_lang_text(text: str, *, on_error=None) -> dict[str, str]:
         if "=" in line:
             key, val = line.split("=", 1)
             key = key.strip()
-            val = val.strip()
+            val = raw.split("=", 1)[1] if keep_value_padding else val.strip()
 
             if key:
                 data[key] = val
