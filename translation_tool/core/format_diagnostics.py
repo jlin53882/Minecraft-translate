@@ -125,10 +125,15 @@ class FormatDiagnosticsResult:
     guide_issues: tuple[str, ...] = ()
     soft_newline_counts: tuple[int, int] | None = None
     relaxed_resets: tuple[str, ...] = ()
+    # 參數契約等價、只有既有參數引用次數不同的提示（不阻擋）
+    positional_notes: tuple[str, ...] = ()
 
     @cached_property
     def advisories(self) -> tuple[str, ...]:
-        """不阻擋、但建議人工確認的 reset 樣式疑點（第一次讀取時才計算）。"""
+        """不阻擋、但建議人工確認的疑點：reset 樣式與參數引用次數（第一次讀取時才計算）。"""
+        return (*self._reset_advisories(), *self.positional_notes)
+
+    def _reset_advisories(self) -> tuple[str, ...]:
         source, target = self.source_text, self.target_text
         if not source or not target or not _has_reset_code(source, target):
             return ()
@@ -443,44 +448,100 @@ def relaxed_reset_identifiers(
 
 # printf 格式符號（含旗標、寬度與精度）；``%%`` 是跳脫的百分號，不是參數
 _PRINTF_ARG_RE = re.compile(PRINTF_SPEC)
+# 支援範圍外、但形狀像 Java Formatter 的寫法（``%S``、``%n``、``%tY``、``%<s``、
+# 不支援的 conversion）。出現時無法可靠解析參數，一律不放寬。不收空白旗標，
+# 一般文字的「50% de」不算。
+_UNSUPPORTED_FORMAT_RE = re.compile(r"%(?:\d+\$|<)?[-#+0,(]*\d*(?:\.\d+)?[tT]?[A-Za-z]")
+# 參數編號上限：超過就視為無法解析（避免超長數字轉換失敗或被當成合法編號）
+_MAX_ARGUMENT_INDEX_DIGITS = 4
 
 
-def _printf_arguments(text: str) -> frozenset[tuple[int, str]] | None:
-    """文字引用的 (參數編號, 型別) 集合；未編號的依出現順序編號，與 Minecraft／Java 相同。
+def printf_arguments(text: str) -> Counter[tuple[int, str]] | None:
+    """文字引用的「(參數編號, 格式) → 次數」；無法可靠解析時回傳 ``None``。
 
-    同一個參數編號出現不同型別時回傳 ``None``（無法判定，不放寬）。
+    - 以共用的 token 掃描結果為準：``%%`` 與 Patchouli 巨集已被整段消耗，不會把
+      ``%%s`` 的後半或巨集內部文字當成參數。
+    - 未編號的符號依出現順序編號，明確編號不推進順序計數（與 Java Formatter、
+      Minecraft 相同）。
+    - 格式保留旗標、寬度、精度與 conversion（``%1$5.2f`` → ``(1, "5.2f")``），
+      不忽略大小寫。
+    - 編號 0、超長編號、或文字中有支援範圍外的格式寫法時回傳 ``None``。
     """
+    text = text or ""
+    found: Counter[tuple[int, str]] = Counter()
     sequential = 0
-    found: dict[int, str] = {}
-    for match in _PRINTF_ARG_RE.finditer(text):
-        if match.group(1):
-            index = int(match.group(1))
+    position = 0
+    for token, start, end in format_token_spans(text):
+        if _UNSUPPORTED_FORMAT_RE.search(text, position, start):
+            return None
+        position = end
+        match = _PRINTF_ARG_RE.fullmatch(token)
+        if match is None:
+            continue
+        explicit = match.group(1)
+        if explicit:
+            if len(explicit) > _MAX_ARGUMENT_INDEX_DIGITS or int(explicit) < 1:
+                return None
+            index = int(explicit)
+            spec = token[len(explicit) + 2 :]
         else:
             sequential += 1
             index = sequential
-        conversion = match.group(2)
-        if found.setdefault(index, conversion) != conversion:
+            spec = token[1:]
+        found[(index, spec)] += 1
+    if _UNSUPPORTED_FORMAT_RE.search(text, position):
+        return None
+    return found
+
+
+def _argument_specs(arguments: Counter[tuple[int, str]]) -> dict[int, str] | None:
+    """每個參數編號對應的唯一格式；同一編號用了不同格式時回傳 ``None``。"""
+    specs: dict[int, str] = {}
+    for index, spec in arguments:
+        if specs.setdefault(index, spec) != spec:
             return None
-    return frozenset(found.items())
+    return specs
+
+
+def _positional_equivalence(
+    source: str, translated: str
+) -> tuple[bool, tuple[str, ...]]:
+    """(兩邊參數契約是否等價, 只有引用次數不同的提示)。"""
+    source_args = printf_arguments(source)
+    target_args = printf_arguments(translated)
+    if source_args is None or target_args is None:
+        return False, ()
+    source_specs = _argument_specs(source_args)
+    if source_specs is None or source_specs != _argument_specs(target_args):
+        return False, ()
+    notes = []
+    for index, spec in sorted(source_specs.items()):
+        before = source_args[(index, spec)]
+        after = target_args[(index, spec)]
+        if before != after:
+            notes.append(
+                f"參數 %{index}${spec} 的引用次數不同：原文 {before} 次、譯文 {after} 次"
+            )
+    return True, tuple(notes)
 
 
 def relaxed_positional_identifiers(
     source: str, translated: str, differing: set[str]
 ) -> frozenset[str]:
-    """``differing`` 中只是編號寫法不同、引用的參數完全相同的 printf 格式符號。
+    """``differing`` 中只是編號寫法或語序不同、參數契約完全相同的 printf 格式符號。
 
-    譯文為了語序把 ``%s %s`` 寫成 ``%2$s %1$s``（或反過來）時，兩邊引用的參數
-    與型別相同，遊戲顯示的參數也相同，不算格式錯誤。``%%`` 與其他類別的差異不受影響。
+    譯文為了語序把 ``%s %s`` 寫成 ``%2$s %1$s``（或反過來）時，兩邊引用的參數編號
+    與格式（旗標、寬度、精度、conversion）都相同，遊戲顯示的參數也相同，不算格式錯誤。
+    只有既有參數的引用次數改變時也放寬，改由 ``FormatDiagnosticsResult.advisories``
+    提示人工確認。``%%`` 與其他類別的差異不受影響；無法可靠解析時不放寬。
     """
     candidates = frozenset(
         item for item in differing if item != "%%" and _PRINTF_ARG_RE.fullmatch(item)
     )
     if not candidates:
         return frozenset()
-    source_args = _printf_arguments(source)
-    if source_args is None or source_args != _printf_arguments(translated):
-        return frozenset()
-    return candidates
+    equivalent, _notes = _positional_equivalence(source, translated)
+    return candidates if equivalent else frozenset()
 
 
 def _analyze_guide_format(
@@ -731,6 +792,9 @@ def analyze_format_diagnostics(
     positional = relaxed_positional_identifiers(
         source, translated, {item.identifier for item in diagnostics}
     )
+    positional_notes = (
+        _positional_equivalence(source, translated)[1] if positional else ()
+    )
     if relaxed or positional:
         diagnostics = tuple(
             item
@@ -757,6 +821,7 @@ def analyze_format_diagnostics(
         guide_issues=analysis.guide_issues,
         soft_newline_counts=soft_newline_counts,
         relaxed_resets=tuple(sorted(relaxed)),
+        positional_notes=positional_notes,
     )
 
 
@@ -774,6 +839,7 @@ __all__ = [
     "format_identifier_label",
     "format_kind_policy",
     "has_format_structure_marks",
+    "printf_arguments",
     "register_format_kind",
     "relaxed_positional_identifiers",
     "relaxed_reset_identifiers",

@@ -1,0 +1,167 @@
+"""printf 參數換序的等價判定：合法換序放寬，其他格式差異照常回報。
+
+涵蓋 ``analyze_format_diagnostics``（最終寫入、品質旗標、UI 共用）與
+``token_issues_for_kind``／``lm_format_retry.quality_issues``（AI 重試）必須一致。
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from translation_tool.core.format_diagnostics import (
+    analyze_format_diagnostics,
+    printf_arguments,
+)
+from translation_tool.core.lm_format_retry import quality_issues
+from translation_tool.plugins.shared.rich_text_shield import shield_text
+from translation_tool.translation_db.models import QualityFilter
+from translation_tool.translation_db.quality import (
+    matches_quality,
+    token_issues_for_kind,
+    translation_issues,
+)
+
+ACCEPT = [
+    ("Crafted %s in %s", "已在 %2$s 內合成 %1$s"),
+    ("%2$s / %1$d", "%d / %s"),
+    ("%5.2f%% of %s", "%2$s 的 %1$5.2f%%"),
+    ("%%s %s", "%%s %1$s"),
+    ("%%%s", "%%%1$s"),
+    ("%ss", "%s 秒"),
+    ("%ss", "%1$s 秒"),
+    ("%1$s and %1$s", "%1$s 與 %1$s 與 %1$s"),  # 只有引用次數不同：非阻擋提示
+    ("%1$s %1$s", "%1$s"),
+    ("$(item)%s$()", "$(item)%1$s$()"),
+]
+
+REJECT = [
+    ("%5.2f", "%f"),
+    ("%.2f", "%.6f"),
+    ("%,d", "%d"),
+    ("%05d", "%d"),
+    ("%1$-10s", "%1$s"),
+    ("%s", "%2$s"),
+    ("%s %d", "%2$s %1$d"),
+    ("%s %s", "%1$s"),
+    ("%s", "%1$s %2$s"),
+    ("%%s %s", "%%s %2$s"),
+    ("50%% done: %s", "完成 50%：%s"),
+    ("%s", "%0$s"),
+    ("&a%s&r", "&b%1$s&r"),
+    ("§a%s§r", "§b%1$s§r"),
+    ("%s {0}", "%1$s"),
+    ("%ss", "秒"),
+    ("%ss", "%d 秒"),
+    ("%ss", "%2$s 秒"),
+    ("%ss", "%5s 秒"),
+    ("%s %S", "%2$S %1$s"),  # 不支援的 conversion：不放寬
+    ("%s %n", "%n %1$s"),
+    ("%s %tY", "%tY %1$s"),
+    ("%s %<s", "%<s %1$s"),
+    ("%s", "%" + "9" * 5000 + "$s"),  # 極長編號不得拋出例外
+]
+
+
+@pytest.mark.parametrize(("source", "translated"), ACCEPT)
+def test_equivalent_rewrite_passes_every_gate(source, translated):
+    kind = "ftbquests" if "&" in source else "lang"
+    assert translation_issues(source, translated, kind=kind) == []
+    assert token_issues_for_kind(source, translated, kind=kind) == []
+    item = {"text": source, "source_text": source, "kind": kind}
+    assert quality_issues(item, translated) == []
+
+
+@pytest.mark.parametrize(("source", "translated"), REJECT)
+def test_non_equivalent_rewrite_is_reported_by_every_gate(source, translated):
+    kind = "ftbquests" if "&" in source else "lang"
+    assert translation_issues(source, translated, kind=kind)
+    item = {"text": source, "source_text": source, "kind": kind}
+    assert quality_issues(item, translated)
+
+
+def test_percent_escape_does_not_consume_an_argument_index():
+    assert printf_arguments("%%s %s") == {(1, "s"): 1}
+    assert printf_arguments("%%%s") == {(1, "s"): 1}
+    assert printf_arguments("%%%%") == {}
+    # 明確編號不推進順序計數：參數 2、1、2
+    assert printf_arguments("%2$s %s %s") == {(2, "s"): 2, (1, "s"): 1}
+
+
+def test_macro_contents_are_not_printf_arguments():
+    assert printf_arguments("$(l:path/%s)text$() %s") == {(1, "s"): 1}
+
+
+def test_unsupported_or_invalid_formats_are_not_parsed():
+    for text in ("%S", "%n", "%tY", "%<s", "%0$s", "%" + "9" * 50 + "$s"):
+        assert printf_arguments(text) is None, text
+    # 一般百分比文字不是格式
+    assert printf_arguments("50% de chance, 5% off, 100%") == {}
+
+
+def test_repeat_count_change_is_a_non_blocking_advisory():
+    result = analyze_format_diagnostics("%1$s %1$s", "%1$s", kind="lang")
+    assert not result.diagnostics
+    assert any("引用次數" in note for note in result.advisories)
+    plain = analyze_format_diagnostics("Crafted %s in %s", "已在 %2$s 內合成 %1$s")
+    assert not plain.advisories
+
+
+def test_shielded_retry_path_uses_the_same_rule():
+    # 指南段落：數量標記在佔位符空間比對，換序仍須放寬
+    item = {
+        "text": "Crafted %s in %s",
+        "source_text": "Crafted %s in %s",
+        "kind": "lang",
+    }
+    assert quality_issues(item, "已在 %2$s 內合成 %1$s") == []
+    assert quality_issues(item, "已在 %2$s 內合成 %2$s")
+
+
+def test_custom_quality_gate_is_still_honoured():
+    item = {
+        "text": "Crafted %s in %s",
+        "source_text": "Crafted %s in %s",
+        "kind": "lang",
+        "_quality_gate": lambda _s, _t: ["自訂檢查失敗"],
+    }
+    assert quality_issues(item, "已在 %2$s 內合成 %1$s") == ["自訂檢查失敗"]
+
+
+@pytest.mark.parametrize(
+    ("source", "translated", "consistent"),
+    [(s, t, True) for s, t in ACCEPT] + [(s, t, False) for s, t in REJECT],
+)
+def test_quality_filter_agrees_with_per_entry_diagnostics(
+    source, translated, consistent
+):
+    kind = "ftbquests" if "&" in source else "lang"
+    assert (
+        matches_quality(
+            source, translated, QualityFilter(status="consistent"), kind=kind
+        )
+        is consistent
+    )
+    assert (
+        matches_quality(source, translated, QualityFilter(status="mismatch"), kind=kind)
+        is not consistent
+    )
+
+
+def test_real_shielded_path_relaxes_rewrite_and_keeps_shield_checks():
+    source = "&aMined %s with %s"
+    shielded = shield_text(source)
+    assert shielded.shields
+    item = {
+        "path": "quests[0]",
+        "text": shielded.clean,
+        "source_text": source,
+        "_shielded": shielded,
+        "kind": "ftbquests",
+    }
+    rewritten = shielded.clean.replace("Mined %s with %s", "用 %2$s 挖到 %1$s")
+    assert rewritten != shielded.clean
+    assert quality_issues(item, rewritten) == []
+    # 參數契約錯誤仍須觸發重試
+    assert quality_issues(item, rewritten.replace("%1$s", "%2$s"))
+    # 遮蔽的色碼遺失仍須觸發重試
+    assert quality_issues(item, "用 %2$s 挖到 %1$s")

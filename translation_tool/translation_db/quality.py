@@ -12,6 +12,7 @@ from translation_tool.core.format_diagnostics import (
     format_identifier_label,
     format_kind_policy,
     has_format_structure_marks,
+    relaxed_positional_identifiers,
     relaxed_reset_identifiers,
 )
 from translation_tool.core.format_tokens import (
@@ -59,13 +60,18 @@ def token_issues(source: str, translated: str) -> list[str]:
 def token_issues_for_kind(
     source: str, translated: str, *, kind: str | None = None
 ) -> list[str]:
-    """Validate protected tokens while applying the kind newline policy."""
+    """Validate protected tokens while applying the kind newline policy.
+
+    reset 碼與 printf 參數換序的放寬規則與 ``analyze_format_diagnostics`` 相同，
+    AI 重試判定（``lm_format_retry``）與最終寫入檢查才不會互相矛盾。
+    """
     wanted = _token_counts_for_kind(source, kind)
     actual = _token_counts_for_kind(translated, kind)
     differing = {t for t in {*wanted, *actual} if wanted[t] != actual[t]}
-    for token in relaxed_reset_identifiers(
+    relaxed = relaxed_reset_identifiers(
         source or "", translated or "", differing, kind=kind
-    ):
+    ) | relaxed_positional_identifiers(source or "", translated or "", differing)
+    for token in relaxed:
         wanted.pop(token, None)
         actual.pop(token, None)
     return _token_issues_from_counts(wanted, actual)
