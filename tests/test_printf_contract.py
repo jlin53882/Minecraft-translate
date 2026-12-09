@@ -235,3 +235,30 @@ def test_round4_percent_prose_has_no_advisory(text):
 )
 def test_round4_letters_after_percent_in_prose_are_not_conversions(text):
     assert not analyze_format_diagnostics(text, text, kind="lang").advisory_items
+
+
+# ---------- codex 審查第五輪 ----------
+
+
+@pytest.mark.parametrize("translated", ["10%–20%", "10% - 20%", "10%～20%"])
+def test_round5_percentage_ranges_are_not_tokens(translated):
+    assert not translation_issues("10%-20%", translated, kind="lang")
+    assert not token_issues_for_kind("10%-20%", translated, kind="lang")
+
+
+def test_round5_width_literal_percent_still_protected():
+    assert translation_issues("Speed: %5%", "速度：", kind="lang")
+
+
+@pytest.mark.parametrize("digits", ["9" * 5000, "1" * 5])
+def test_round5_huge_preview_dimensions_are_rejected(digits):
+    for text in (f"%{digits}s", f"%.{digits}f", f"%{digits}%"):
+        if not parse_printf(text).reliable:
+            continue
+        assert simulate_printf(text, parse_printf(text), {}).text is None
+
+
+def test_round5_char_conversion_uses_code_points():
+    text = "%1$d / %1$c"
+    assert simulate_printf(text, parse_printf(text), {1: 65}).text == "65 / A"
+    assert simulate_printf("%c", parse_printf("%c"), {1: "AB"}).text is None

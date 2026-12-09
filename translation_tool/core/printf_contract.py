@@ -283,6 +283,15 @@ _PREVIEW_SPEC = re.compile(r"([-#+0,(]*)([0-9]*)(?:\.([0-9]+))?([sdfxXeEgGcb])")
 _PREVIEW_MAX_WIDTH = 200
 
 
+def _preview_dimension(digits: str | None) -> int | None:
+    """寬度或精度的數值；超過預覽上限（位數過多時在轉整數前就擋下）回傳 None。"""
+    digits = digits or "0"
+    if len(digits) > len(str(_PREVIEW_MAX_WIDTH)):
+        return None
+    value = int(digits)
+    return value if value <= _PREVIEW_MAX_WIDTH else None
+
+
 def default_sample_value(conversion: str, index: int) -> str | int | float:
     """依 conversion 給模擬值：字串「參數 N」、整數 42、浮點數 12.34。"""
     if conversion in "dxXc":
@@ -292,6 +301,17 @@ def default_sample_value(conversion: str, index: int) -> str | int | float:
     if conversion == "b":
         return True
     return f"參數 {index}"
+
+
+def _character(value: str | float | bool) -> str:
+    """``%c``：整數是 Unicode 碼位（Java 的行為），字串必須是單一字元。"""
+    if isinstance(value, str):
+        if len(value) != 1:
+            raise ValueError("%c 需要單一字元")
+        return value
+    if isinstance(value, bool) or not float(value).is_integer():
+        raise TypeError("%c 不接受此值")
+    return chr(int(value))  # 超出碼位範圍時 chr 拋 ValueError／OverflowError
 
 
 def _format_text(
@@ -305,7 +325,7 @@ def _format_text(
     if conversion == "b":
         text = "true" if value else "false"
     elif conversion == "c":
-        text = str(value)[:1]
+        text = _character(value)
     else:
         text = str(value)
         if precision:
@@ -341,7 +361,7 @@ def _format_one(spec: str, value: str | float | bool) -> str | None:
     if match is None:
         return None
     flags, width, precision, conversion = match.groups()
-    if int(width or 0) > _PREVIEW_MAX_WIDTH or int(precision or 0) > _PREVIEW_MAX_WIDTH:
+    if _preview_dimension(width) is None or _preview_dimension(precision) is None:
         return None
     if "(" in flags or "#" in flags:
         return None  # 不常見的旗標不模擬，顯示原 token
@@ -388,7 +408,7 @@ def simulate_printf(
             position = end
         elif _LITERAL_PERCENT_RE.fullmatch(token):
             width = re.sub(r"^%(?:[0-9]+\$)?|%$", "", token)
-            if int(width.lstrip("-") or 0) > _PREVIEW_MAX_WIDTH:
+            if _preview_dimension(width.lstrip("-")) is None:
                 return PrintfPreview(None, f"{token} 的寬度過大，不模擬")
             align = "<" if width.startswith("-") else ">"
             pieces += [text[position:start], format("%", f"{align}{width.lstrip('-')}")]

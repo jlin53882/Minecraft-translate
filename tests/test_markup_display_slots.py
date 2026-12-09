@@ -62,3 +62,12 @@ def test_command_slot_cannot_mask_lost_protected_tag():
     source = "/cmd <dest>\nValue: <widget>"
     translated = "/cmd <widget>\nValue: new"
     assert analyze_format_diagnostics(source, translated, kind=KIND).has_issues
+
+
+def test_command_slots_cannot_move_between_lines():
+    source = "/first <alpha>\n/second <beta>"
+    translated = "/first <甲> <乙>\n/second"
+    assert analyze_format_diagnostics(source, translated, kind=KIND).has_issues
+    assert not analyze_format_diagnostics(
+        source, "/first <甲>\n/second <乙>", kind=KIND
+    ).has_issues

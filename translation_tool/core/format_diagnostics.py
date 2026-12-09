@@ -487,7 +487,16 @@ def _tag_name(tag: str) -> str:
 
 
 def _display_slots(text: str, *, source_side: bool) -> list[str]:
-    """``text`` 中可視為顯示文字的尖括號欄位（原文用標記規則，譯文用欄位規則）。
+    """``text`` 中可視為顯示文字的尖括號欄位（逐行結果攤平）。"""
+    return [
+        slot
+        for line in _display_slot_lines(text, source_side=source_side)
+        for slot in line
+    ]
+
+
+def _display_slot_lines(text: str, *, source_side: bool) -> list[list[str]]:
+    """逐行列出可視為顯示文字的尖括號欄位（原文用標記規則，譯文用欄位規則）。
 
     可驗證的上下文只有兩種：整個值就是一個尖括號欄位（狀態標籤，例如 ``<Desligado>``），
     或欄位位在指令用法行（``/teach <alvo>``）。已知控制標記與成對的開闔標記一律排除。
@@ -499,8 +508,10 @@ def _display_slots(text: str, *, source_side: bool) -> list[str]:
         for m in _MARKUP_TAG_RE.finditer(text)
         if m.group(0).startswith("</")
     }
-    slots: list[str] = []
+    lines: list[list[str]] = []
     for line in text.split("\n"):
+        slots: list[str] = []
+        lines.append(slots)
         command = _COMMAND_LINE_RE.match(line) is not None
         for match in _BRACKET_SLOT_RE.finditer(line):
             slot = match.group(0)
@@ -513,7 +524,16 @@ def _display_slots(text: str, *, source_side: bool) -> list[str]:
                 # 原文的單一標籤只在以大寫開頭時（顯示用的字詞，不是 ``<player>`` 這類
                 # 小寫識別字或執行期佔位符）才算；譯文端只要保留外部尖括號
                 slots.append(slot)
-    return slots
+    return lines
+
+
+def _slot_layout(text: str, *, source_side: bool) -> list[int]:
+    """有欄位的各行依序的欄位數；指令行之間不能互相挪用欄位。"""
+    return [
+        len(slots)
+        for slots in _display_slot_lines(text, source_side=source_side)
+        if slots
+    ]
 
 
 def _protected_tags(text: str, slots: Counter[str]) -> Counter[str]:
@@ -533,6 +553,11 @@ def _markup_tag_diagnostics(
     # 欄位以外的標記各自比對：指令欄位不能補上其他位置遺失的受保護標記
     if _protected_tags(source, source_slots) != _protected_tags(
         translated, target_slots
+    ):
+        return diagnostics
+    # 每一行的欄位數要對得上（``/a <x>`` 與 ``/b <y>`` 不能變成 ``/a <甲> <乙>`` 與 ``/b``）
+    if _slot_layout(source, source_side=True) != _slot_layout(
+        translated, source_side=False
     ):
         return diagnostics
     # 兩側原樣保留的欄位（例如 ``<show|set>``）不參與比對，只看被改寫的欄位
