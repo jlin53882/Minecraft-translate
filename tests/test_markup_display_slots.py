@@ -115,3 +115,9 @@ def test_renamed_command_does_not_hide_slot_lost_by_unchanged_command():
     source = "/give <recipient>\n/weather <duration>\n/help"
     translated = "/give <目標>\n/other <時間>\n/weather"
     assert analyze_format_diagnostics(source, translated, kind=KIND).has_issues
+
+
+def test_repeated_command_lines_keep_their_own_slots():
+    source = "/team join <equipe>\n/team leave"
+    translated = "/team join\n/team leave <隊伍>"
+    assert analyze_format_diagnostics(source, translated, kind=KIND).has_issues

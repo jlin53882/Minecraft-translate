@@ -564,15 +564,19 @@ def _slot_layouts_match(source: str, translated: str) -> bool:
 
 def _split_layout(
     layout: list[tuple[str | None, int]], shared: Counter[str | None]
-) -> tuple[Counter[tuple[str | None, int]], list[int]]:
-    """依名稱比對的部分（兩側都有的指令）與依行序比對的部分（其餘行的欄位數）。"""
+) -> tuple[dict[str | None, list[int]], list[int]]:
+    """依名稱比對的部分（兩側都有的指令，同名指令保留出現順序）與依行序比對的部分。
+
+    同名的多行用法（``/team join <equipe>``、``/team leave``）依出現順序逐行比對，
+    欄位不能從一行挪到另一行。
+    """
     budget = Counter(shared)
-    named: Counter[tuple[str | None, int]] = Counter()
+    named: dict[str | None, list[int]] = {}
     rest: list[int] = []
     for name, count in layout:
         if budget[name] > 0:
             budget[name] -= 1
-            named[(name, count)] += 1
+            named.setdefault(name, []).append(count)
         else:
             rest.append(count)
     return named, rest

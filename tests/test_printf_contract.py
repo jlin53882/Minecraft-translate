@@ -449,3 +449,34 @@ def test_round9_url_multi_digit_literal_percent_is_protected():
         "參見 https://example.org/guide",
         kind="lang",
     )
+
+
+# ---------- codex 審查第十輪 ----------
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("https://example.org/%20%1$s", ["%1$s"]),
+        ("https://example.org/%1$5%%20files", ["%1$5%"]),
+        ("https://example.org/%10%/guide", ["%10%"]),
+        ("https://example.org/%10%", ["%10%"]),
+        ("https://example.org/%25%20files", []),
+        ("https://example.org/%5%%20files", ["%5%"]),
+    ],
+)
+def test_round10_url_boundaries_use_complete_tokens(url, expected):
+    from translation_tool.core.format_tokens import format_token_spans
+
+    assert [t for t, _s, _e in format_token_spans(url)] == expected
+
+
+def test_round10_dropped_placeholder_after_url_escape_is_reported():
+    source = "Open https://example.org/%20%1$s"
+    assert translation_issues(source, "開啟 https://example.org/%20", kind="lang")
+
+
+def test_round10_non_ascii_width_is_unparseable():
+    result = analyze_format_diagnostics("%s", "%1$s %1$\u0661d", kind="lang")
+    assert result.printf_contract.status == "uncertain"
+    assert result.has_issues or result.has_advisory("format_uncertain")

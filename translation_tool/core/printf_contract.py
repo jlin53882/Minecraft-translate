@@ -33,14 +33,15 @@ from translation_tool.core.format_tokens import (
 
 # printf 格式符號（含旗標、寬度與精度）；字面百分號 ``%%`` 不是參數
 PRINTF_ARG_RE = re.compile(PRINTF_SPEC)
-# 支援範圍外、但形狀像 Java Formatter 的寫法。這裡的 ``\d`` 刻意涵蓋非 ASCII 數字；
-# 寬度不以 0 開頭，避免一長串 0 反覆回溯。
+# 支援範圍外、但形狀像 Java Formatter 的寫法。這裡的 ``\d`` 刻意涵蓋非 ASCII 數字
+# （編號、寬度、精度都算）；寬度不以 ASCII 0 開頭，避免一長串 0 反覆回溯。
 # - 一般寫法：``%S``、``%n``、``%tY``、相對參照 ``%<s``、``-`` 沒有寬度、不支援的 conversion
 # - 空白旗標：Java 對數值 conversion 接受 ``% d``（消耗一個參數）。一般文字的「50% de」
 #   因此也算無法可靠解析：不放寬、不產生新的硬錯誤，只維持既有的 token 比對。
 _UNSUPPORTED_FORMAT_RE = re.compile(
-    r"%(?:\d+\$)?[-#+0,(<]*(?:[1-9]\d*)?(?:\.\d+)?[tT]?[A-Za-z]"
-    r"|%(?:\d+\$)?[-#+0,(<]* [-#+ 0,(<]*(?:[1-9]\d*)?(?:\.\d+)?[deEfgGaAoxX]"
+    r"%(?:\d+\$)?[-#+0,(<]*(?:[1-9]\d*|(?![0-9])\d+)?(?:\.\d+)?[tT]?[A-Za-z]"
+    r"|%(?:\d+\$)?[-#+0,(<]* [-#+ 0,(<]*(?:[1-9]\d*|(?![0-9])\d+)?(?:\.\d+)?"
+    r"[deEfgGaAoxX]"
 )
 # 參數編號上限：超過就視為無法解析（避免超長數字轉換失敗或被當成合法編號）
 _MAX_ARGUMENT_INDEX_DIGITS = 4

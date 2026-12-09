@@ -151,18 +151,29 @@ def mask_url_percent_escapes(text: str) -> str:
 def _url_format_token_end(text: str, position: int, limit: int) -> int | None:
     """網址內 ``position`` 的百分號：是編碼位元組時回傳 None，否則回傳下一個要看的位置。
 
-    帶寬度的字面百分號（``%10%``）只要結尾的 ``%`` 不是另一個編碼位元組的開頭就優先；
-    ``%25%20`` 的結尾接著 ``20``，仍是兩個編碼位元組。
+    - 帶編號的格式寫法以完整 token 為準（``%1$s``、``%1$5%``），用掉的字元不再另外判斷。
+    - 寬度剛好是兩位十六進位數字的 ``%NN%``，結尾後面接英數字或 ``%`` 時，前段是編碼位元組
+      （``%25%20``、``%20%1$s``）；接 ``/``、``?`` 等分隔字元或網址結尾時才是字面百分號
+      （``%10%/guide``）。
     """
-    indexed = _INDEXED_FORMAT_RE.match(text, position, limit)
-    if indexed:
-        return indexed.end()
+    token = _SCAN_RE.match(text, position, limit)
+    if token and _INDEXED_FORMAT_RE.match(token.group(0)):
+        return token.end()
     literal = _URL_FORMAT_FIRST_RE.match(text, position, limit)
-    if literal and not _URL_ESCAPE_RE.match(text, literal.end() - 1, limit):
+    if literal and not _ambiguous_url_literal(text, literal, limit):
         return literal.end()
     if _URL_ESCAPE_RE.match(text, position, limit):
         return None
     return literal.end() if literal else position + 1
+
+
+def _ambiguous_url_literal(text: str, literal: re.Match[str], limit: int) -> bool:
+    """``%NN%`` 是否該讀成「編碼位元組 + 下一段」：寬度是兩位十六進位數字且後面還接著內容。"""
+    width = literal.group(0)[1:-1]
+    if not _URL_ESCAPE_RE.fullmatch("%" + width):
+        return False
+    following = text[literal.end() : literal.end() + 1] if literal.end() < limit else ""
+    return following.isalnum() or following == "%"
 
 
 def _iter_token_spans(text: str):
