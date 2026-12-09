@@ -201,12 +201,8 @@ def ingest_groups(
                 continue
             else:
                 eid = cur[0]
-                if not cur[1].strip() and item.en_us:
-                    # 原文原本未知或空白（例如先匯入了只有 zh_tw 的翻譯 ZIP）：補上
-                    target.adopt_en(eid, item.en_us)
-                    known[item.key] = (eid, item.en_us)
-                    stats.adopted += 1
                 # 這次沒有原文（item.en_us 為空）時，沿用既有原文，只補譯文
+                _refresh_source_spelling(target, known, kind, item, cur, stats)
 
             target.record_origin(item, eid)
 
@@ -245,6 +241,36 @@ def ingest_groups(
                 time.perf_counter() - groups_started,
             )
     return stats
+
+
+def _refresh_source_spelling(
+    target: IngestTarget,
+    known: Known,
+    kind: str,
+    item: ScanItem,
+    cur: tuple[int, str],
+    stats: IngestStats,
+) -> None:
+    """既有條目的原文寫法：原本未知或空白時補上；修剪過的舊版 .lang 片段改存原樣寫法。
+
+    兩種都只改原文寫法，譯文與審核狀態不動。
+    """
+    eid, existing = cur
+    if not existing.strip() and item.en_us:
+        # 原文原本未知或空白（例如先匯入了只有 zh_tw 的翻譯 ZIP）：補上
+        target.adopt_en(eid, item.en_us)
+        known[item.key] = (eid, item.en_us)
+        stats.adopted += 1
+    elif _adopts_padded_spelling(kind, existing, item.en_us):
+        # 舊版 .lang 補回的片段帶前後空白（" to"），既有條目存的是修剪後的寫法：
+        # 改存原樣寫法，輸出時才能逐字命中
+        target.adopt_en(eid, item.en_us)
+        known[item.key] = (eid, item.en_us)
+
+
+def _adopts_padded_spelling(kind: str, existing: str, incoming: str) -> bool:
+    """語言檔條目存的是修剪後的原文、這次掃描是同一段文字帶前後空白的原樣寫法。"""
+    return kind == "lang" and existing != incoming and existing == incoming.strip()
 
 
 def _source_changed(kind: str, existing: str, incoming: str) -> bool:

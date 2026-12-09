@@ -256,3 +256,109 @@ def test_stage2_keeps_padding_of_stage1_translation(env):
     tw = json.loads(target.read_text(encoding="utf-8"))
     assert tw["gui.m.joiner"] == " 到"
     assert tw["item.m.sword"] == "鐵劍"
+
+
+def test_other_version_padding_does_not_change_exact_target_match(env):
+    """目標版本已逐字命中修剪後的原文時，其他版本帶空白的寫法不能取代它。"""
+    from translation_tool.translation_db.models import ScanItem
+    from translation_tool.translation_db.resolver import TranslationResolver
+    from translation_tool.translation_db.schema import KIND_LANG
+
+    db = TranslationDB(env.db_path)
+    db.ingest(VERSION, [ScanItem(KIND_LANG, "m", "gui.m.hi", "Hello Player")])
+    db.ingest("1.20.1", [ScanItem(KIND_LANG, "m", "gui.m.hi", "Hello Player ")])
+    db.ingest("1.20.1", [ScanItem(KIND_LANG, "m", "gui.m.to", " to")])
+    for version in (VERSION, "1.20.1"):
+        for row in db.list_entries(version)[0]:
+            db.save_manual(row.id, f"譯文 {row.key}", propagate=False)
+    spellings = ("Hello Player", "Hello Player ")
+    for cross in (True, False):
+        resolver = TranslationResolver(db, VERSION, cross_version=cross)
+        assert resolver.exact_spelling(KIND_LANG, "m", "gui.m.hi", spellings) == (
+            "Hello Player"
+        )
+    # 目標版本沒有逐字命中：跨版本沿用時才採用其他版本的寫法
+    to = ("to", " to")
+    assert (
+        TranslationResolver(db, VERSION).exact_spelling(KIND_LANG, "m", "gui.m.to", to)
+        == " to"
+    )
+    assert (
+        TranslationResolver(db, VERSION, cross_version=False).exact_spelling(
+            KIND_LANG, "m", "gui.m.to", to
+        )
+        is None
+    )
+    db.close()
+
+
+def test_rescan_upgrades_trimmed_legacy_source_and_keeps_translation(env):
+    """先前以修剪後原文匯入的條目，重新掃描時改存原樣寫法；譯文與審核狀態不動，輸出保留空白。"""
+    from translation_tool.translation_db.models import ScanItem
+    from translation_tool.translation_db.schema import KIND_LANG
+
+    db = TranslationDB(env.db_path)
+    db.ingest(VERSION, [ScanItem(KIND_LANG, "m", "gui.m.joiner", "to")])
+    row = db.list_entries(VERSION)[0][0]
+    db.save_manual(row.id, " 到", propagate=False)
+    before = db.list_entries(VERSION)[0][0]
+    db.close()
+
+    _scan_legacy_with_manual_rescan = env.tmp / "legacy.jar"
+    with zipfile.ZipFile(_scan_legacy_with_manual_rescan, "w") as zf:
+        zf.writestr("assets/m/lang/en_US.lang", LEGACY_EN)
+    db = TranslationDB(env.db_path)
+    db.ingest(
+        VERSION,
+        scan_jar(_scan_legacy_with_manual_rescan, ScanOptions(version=VERSION)).items,
+    )
+    after = {r.key: r for r in db.list_entries(VERSION)[0]}["gui.m.joiner"]
+    db.close()
+    assert after.id == before.id
+    assert after.en_us == " to"
+    assert (after.zh_tw, after.source, after.review_status) == (
+        before.zh_tw,
+        before.source,
+        before.review_status,
+    )
+
+    inp = env.tmp / "in" / "assets" / "m" / "lang"
+    inp.mkdir(parents=True)
+    (inp / "en_us.lang").write_text(LEGACY_EN, encoding="utf-8")
+    out = env.tmp / "out"
+    list(
+        merge_zhcn_to_zhtw_from_folder(
+            str(env.tmp / "in"), str(out), only_process_lang=True
+        )
+    )
+    target = next((out / "lang_output").rglob("zh_tw.*"))
+    text = target.read_text(encoding="utf-8")
+    tw = (
+        json.loads(text)
+        if target.suffix == ".json"
+        else dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
+    )
+    assert tw["gui.m.joiner"] == " 到"
+
+
+def test_stage2_padded_read_failure_stays_inside_the_mod(env, monkeypatch):
+    """第二次讀英文原樣值失敗時只影響該模組，其他模組照常輸出。"""
+    from translation_tool.core import lang_merge_extracted_assets as stage2
+
+    root = env.tmp / "lang_output"
+    for modid in ("a", "b"):
+        lang_dir = root / f"{modid}_extracted" / modid / "lang"
+        lang_dir.mkdir(parents=True)
+        (lang_dir / "en_us.lang").write_text(LEGACY_EN, encoding="utf-8")
+        (lang_dir / "zh_tw.lang").write_text("item.m.sword=鐵劍\n", encoding="utf-8")
+    original = stage2._merge_stage2_sources
+
+    def flaky(modid, lang_code, paths, *, keep_value_padding=False):
+        if keep_value_padding and modid == "a":
+            raise OSError("檔案已被移走")
+        return original(modid, lang_code, paths, keep_value_padding=keep_value_padding)
+
+    monkeypatch.setattr(stage2, "_merge_stage2_sources", flaky)
+    list(stage2.merge_extracted_to_assets(root, use_translation_db=False))
+    assert (root / "assets" / "b" / "lang" / "zh_tw.json").exists()
+    assert not (root / "assets" / "a" / "lang" / "zh_tw.json").exists()

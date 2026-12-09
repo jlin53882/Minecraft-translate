@@ -686,6 +686,12 @@ def _merge_extracted_to_assets(
                     continue
                 try:
                     data = _merge_stage2_sources(modid, lang_code, source_paths)
+                    if lang_code == "en_us" and any(
+                        path.suffix.lower() == ".lang" for path in source_paths
+                    ):
+                        raw_english = _merge_stage2_sources(
+                            modid, lang_code, source_paths, keep_value_padding=True
+                        )
                 except Exception as exc:  # noqa: BLE001 - 失敗已記錄，不中斷批次流程
                     mod_error = f"{modid}/{lang_code}: read failed ({len(source_paths)} sources): {exc}"
                     log_warning(f"[MergeExt→Assets] {mod_error}")
@@ -697,10 +703,6 @@ def _merge_extracted_to_assets(
                     tw_src_data = data
                 elif lang_code == "en_us":
                     en_data = data
-                    if any(path.suffix.lower() == ".lang" for path in source_paths):
-                        raw_english = _merge_stage2_sources(
-                            modid, lang_code, source_paths, keep_value_padding=True
-                        )
 
             if mod_error:
                 had_errors = True
