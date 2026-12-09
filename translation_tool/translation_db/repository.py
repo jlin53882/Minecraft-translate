@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any
 
 from translation_tool.core.lang_merge_dict import contains_cjk
+from translation_tool.core.lm_format_policy import KEY_CONTEXT_MAX_CHARS
 from translation_tool.core.source_locale import reviewed_locale_compatible
 from translation_tool.translation_db import (
     change_tracker,
@@ -165,6 +166,18 @@ from translation_tool.utils.text_matching import (
 _LOG = logging.getLogger(__name__)
 
 _ENTRY_COLS = "e.id, e.kind, e.mc_version, e.mod_id, e.key, e.en_us"
+# 同原文合併中依鍵分組的條目（lm_format_policy.needs_key_context 的 SQL 版本）：
+# 語言檔中去掉前後空白後 1～KEY_CONTEXT_MAX_CHARS 字、不含空白的原文
+_KEY_CONTEXT_CORE = "trim(e.en_us, ' ' || char(9, 10, 13))"
+_KEY_CONTEXT_GROUP_SQL = (
+    f"CASE WHEN e.kind = 'lang' AND length({_KEY_CONTEXT_CORE}) "
+    f"BETWEEN 1 AND {KEY_CONTEXT_MAX_CHARS} "
+    + "".join(
+        f"AND instr({_KEY_CONTEXT_CORE}, {ch}) = 0 "
+        for ch in ("' '", "char(9)", "char(10)", "char(13)")
+    )
+    + "THEN e.key END"
+)
 _CHUNK = 400  # SQLite 變數上限相容的批次大小
 # 條目最近一次人工活動的時間（逐筆彙總歷史；entry_activity 是它的觸發器維護版本）
 _VERSION_CONDITION = "e.mc_version = ?"  # _filter_sql 的第一個條件
@@ -5576,13 +5589,15 @@ class TranslationDB(
         """未翻譯條目依「類型、內容模組識別、原文」合併後的組數（範圍說明的快速估算）。
 
         與機翻的相同原文合併（``app/services_impl/moddb_translate_merge.py``）同一組欄位，
-        但不區分來源語系，也不扣除可沿用其他版本的條目，所以是估算值；精確筆數由預覽計算。
+        語言檔中很短的原文同樣另外依鍵分組（``needs_key_context``）；但不區分來源語系，
+        也不扣除可沿用其他版本的條目，所以是估算值；精確筆數由預覽計算。
         """
         where, extra = self._untranslated_where(mod_ids, kind)
         sql = (
             "SELECT COUNT(*) FROM (SELECT 1 FROM entry e "
             "LEFT JOIN effective f ON f.entry_id = e.id "
-            f"WHERE {where} GROUP BY e.kind, {content_mod_sql('e')}, e.en_us)"
+            f"WHERE {where} GROUP BY e.kind, {content_mod_sql('e')}, e.en_us, "
+            f"{_KEY_CONTEXT_GROUP_SQL})"
         )
         return self._cached_count(sql, [version, *extra])
 

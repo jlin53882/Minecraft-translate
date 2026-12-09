@@ -163,3 +163,38 @@ def test_rescan_keeps_manual_translation_and_review_state(env):
     assert after == before
     assert len(after_rows) == len(after)  # 沒有重複條目
     assert after["gui.m.and"][:2] == (" 和 ", SRC_MANUAL)
+
+
+LEGACY_EN = "item.m.sword=Iron Sword\ngui.m.joiner= to\n"
+
+
+def test_legacy_lang_padding_survives_scan_and_resource_pack(env):
+    """舊版 .lang 的拼句片段從掃描、人工譯文到輸出都保留前後空白。"""
+    jar = env.tmp / "legacy.jar"
+    with zipfile.ZipFile(jar, "w") as zf:
+        zf.writestr("assets/m/lang/en_US.lang", LEGACY_EN)
+    db = TranslationDB(env.db_path)
+    db.ingest(VERSION, scan_jar(jar, ScanOptions(version=VERSION)).items)
+    rows = {r.key: r for r in db.list_entries(VERSION)[0]}
+    assert rows["gui.m.joiner"].en_us == " to"
+    db.save_manual(rows["gui.m.joiner"].id, " 到", propagate=False)
+    db.save_manual(rows["item.m.sword"].id, "鐵劍", propagate=False)
+    db.close()
+
+    inp = env.tmp / "in" / "assets" / "m" / "lang"
+    inp.mkdir(parents=True)
+    (inp / "en_us.lang").write_text(LEGACY_EN, encoding="utf-8")
+    out = env.tmp / "out"
+    list(
+        merge_zhcn_to_zhtw_from_folder(
+            str(env.tmp / "in"), str(out), only_process_lang=True
+        )
+    )
+    target = next((out / "lang_output").rglob("zh_tw.*"))
+    text = target.read_text(encoding="utf-8")
+    if target.suffix == ".json":
+        tw = json.loads(text)
+    else:
+        tw = dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
+    assert tw["gui.m.joiner"] == " 到"
+    assert tw["item.m.sword"] == "鐵劍"

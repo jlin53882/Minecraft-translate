@@ -21,10 +21,7 @@ from enum import Enum
 from typing import Any
 
 from translation_tool.core.lang_merge_dict import contains_cjk
-from translation_tool.core.lm_config_rules import (
-    short_text_skip_len,
-    value_skip_reasons,
-)
+from translation_tool.core.lm_config_rules import value_skip_reasons
 from translation_tool.core.text_sniffer import (
     is_placeholder_text,
     lang_non_text_reason,
@@ -76,11 +73,6 @@ class Evidence(Enum):
     NONE = "none"  # 沒讀、沒有這個鍵、值無效，或只有非中文的不同值
 
 
-def short_text_limit() -> int:
-    """短字串規則的長度上限（設定 ``short_text_skip_len``）；超過就不可能是短字串。"""
-    return short_text_skip_len()
-
-
 def is_short_text_only(key: str, value: Any) -> bool:
     """值只因為短字串規則而不送翻譯，其他規則全部通過。"""
     if not isinstance(value, str):
@@ -93,6 +85,25 @@ def is_short_text_only(key: str, value: Any) -> bool:
         and value_shape_reason(value) is None
         and raw_english_fallback_allowed("lang", key, value)
     )
+
+
+def with_rescued_padding(
+    trimmed: Mapping[str, Any], padded: Mapping[str, Any]
+) -> dict[str, Any]:
+    """舊版 .lang 的值：短字串補回會用到的值保留前後空白，其他維持修剪後的值。
+
+    掃描匯入以保留空白的值判斷與補回（`` to``），合併輸出查資料庫時也要用同一個原文，
+    否則只能寬鬆命中，譯文的前後空白會被改成與修剪後的原文一致。
+    """
+    result = dict(trimmed)
+    for key, value in padded.items():
+        if (
+            isinstance(value, str)
+            and value != result.get(key)
+            and is_short_text_only(key, value)
+        ):
+            result[key] = value
+    return result
 
 
 def translation_evidence(

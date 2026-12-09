@@ -20,12 +20,9 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 
+from translation_tool.core.lm_format_policy import needs_key_context
 from translation_tool.core.source_locale import is_default_source_locale
 from translation_tool.translation_db.content_identity import content_mod_value
-from translation_tool.translation_db.lang_short_text_rescue import (
-    is_short_text_only,
-    short_text_limit,
-)
 
 # 資料庫未翻譯條目：(id, 類型, 模組, 鍵值, 原文)
 EntryRow = tuple[int, str, str, str, str]
@@ -58,31 +55,18 @@ class MergedSelection:
         return self.twins.get(entry_id, ()) if isinstance(entry_id, int) else ()
 
 
-def merge_key(
-    row: EntryRow, locale: str | None, *, short_limit: int | None = None
-) -> tuple[str, ...]:
+def merge_key(row: EntryRow, locale: str | None) -> tuple[str, ...]:
     """條目的同原文分組鍵：(類型, 內容模組識別, 來源語系批次身分, 原文[, 鍵])。
 
-    短字串補回的語言檔原文意思取決於鍵，分組鍵另外加上鍵，不與其他鍵合併。
-    ``short_limit`` 是短字串長度上限（批次分組時先取一次傳入，省略時讀目前設定）。
+    語言檔中很短的原文意思取決於鍵（``needs_key_context``），分組鍵另外加上鍵，
+    不與其他鍵合併；規則固定，不隨掃描設定變動。
     """
     _entry_id, kind, mod_id, key, en_us = row
     locale_part = "" if is_default_source_locale(locale) else str(locale)
     base = (str(kind), content_mod_value(kind, mod_id), locale_part, en_us)
-    limit = short_text_limit() if short_limit is None else short_limit
-    if _meaning_depends_on_key(str(kind), str(key), en_us, limit):
+    if needs_key_context(str(kind), en_us):
         return (*base, str(key))
     return base
-
-
-def _meaning_depends_on_key(kind: str, key: str, en_us: str, short_limit: int) -> bool:
-    """語言檔中只因過短才略過的原文；長度與中間空白先快速排除，其餘交給補回規則判斷。"""
-    if kind != "lang":
-        return False
-    core = en_us.strip()
-    if len(core) > short_limit or " " in core:
-        return False
-    return is_short_text_only(key, en_us)
 
 
 def select_merged_rows(
@@ -97,7 +81,6 @@ def select_merged_rows(
     原文只有空白的條目不納入（沒有可送 AI 的內容）。
     """
     groups: dict[tuple[str, ...], list[EntryRow]] = {}
-    short_limit = short_text_limit()
     for row in rows:
         if check is not None:
             check()
@@ -105,7 +88,7 @@ def select_merged_rows(
             # 只有空白的原文沒有可翻譯內容；資料庫只擋空字串，這裡擋空白字串，
             # 否則引擎會把整批濾空而中止任務。
             continue
-        key = merge_key(row, source_locales.get(int(row[0])), short_limit=short_limit)
+        key = merge_key(row, source_locales.get(int(row[0])))
         members = groups.get(key)
         if members is not None:
             members.append(row)

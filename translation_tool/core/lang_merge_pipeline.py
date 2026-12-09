@@ -113,6 +113,15 @@ def _process_single_mod(
                     bad_lines.append((line_no, raw, reason))
 
                 data = parse_lang_text(text, on_error=on_error)
+                if lang_key == "en_us":
+                    # 與掃描匯入相同：短字串補回的原文保留前後空白（Minecraft 1.12 不修剪值）
+                    from ..translation_db.lang_short_text_rescue import (
+                        with_rescued_padding,
+                    )
+
+                    data = with_rescued_padding(
+                        data, parse_lang_text(text, keep_value_padding=True)
+                    )
 
                 if bad_lines:
                     quarantine_copy(

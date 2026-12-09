@@ -732,8 +732,7 @@ _RULES_CACHE: dict = {"config": None, "rules": None}
 _SHORT_UI_WORD = re.compile(r"[A-Z][a-z]{1,2}|(?i:on|off|ok|no|yes)")
 
 
-def short_text_skip_len() -> int:
-    """短字串略過規則的長度上限（設定 ``short_text_skip_len``，0 表示不略過）。"""
+def _short_text_skip_len() -> int:
     return _translator_rules()[2]
 
 

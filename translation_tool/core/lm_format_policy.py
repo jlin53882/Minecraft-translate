@@ -21,6 +21,9 @@ KIND_FTB_QUEST_LANG = "ftb_quest_lang"
 STRUCTURED_KINDS = frozenset(
     {KIND_GUIDE, KIND_PATCHOULI, KIND_FTB_QUESTS, KIND_FTB_QUEST_LANG}
 )
+# 語言檔中去掉前後空白後不超過這個字數、且不含空白的原文（``min``、``N``、`` to``）
+# 意思取決於鍵：送 AI 時附上鍵，同原文合併也不跨鍵。固定值，不隨掃描設定變動。
+KEY_CONTEXT_MAX_CHARS = 3
 
 # These are the exact legacy lines emitted by the previous config schema.  The
 # normalizer is intentionally line-scoped so a user's larger custom paragraph
@@ -65,6 +68,11 @@ PATCHOULI_SEMANTIC_FORMAT_POLICY_PROMPT = r"""【Patchouli 語意換行契約】
 - 禁止出現「了解\n這個」、「護甲和\n武器」這類詞語或短語中間斷行。
 - 保留空白行、段落分隔、Markdown 結構、Patchouli 元件、<br> 與其他硬格式。
 - 不要為了湊足英文原文的行數新增換行。
+"""
+
+LANG_KEY_CONTEXT_PROMPT = r"""【lang 鍵值參考】
+- 項目帶有 key 欄位時，那是語言檔的鍵，只用來判斷很短的原文在介面中的意思（例如 gui.duration.min 的 min 是「分鐘」，gui.limit.min 的 min 是「最小值」）。
+- key 不是要翻譯的內容：不要翻譯、改寫或輸出 key，回傳格式不變。
 """
 
 LANG_SEMANTIC_FORMAT_POLICY_PROMPT = r"""【lang 語意換行契約】
@@ -129,7 +137,28 @@ def format_policy_for_items(
         sections.append(FTB_FORMAT_POLICY_PROMPT)
     if has_lang_route:
         sections.append(LANG_SEMANTIC_FORMAT_POLICY_PROMPT)
+    if any(_key_context(item) for item in values):
+        sections.append(LANG_KEY_CONTEXT_PROMPT)
     return "\n".join(sections)
+
+
+def needs_key_context(kind: str | None, text: object) -> bool:
+    """語言檔中很短、不含空白的原文意思取決於鍵（見 ``KEY_CONTEXT_MAX_CHARS``）。"""
+    if kind != KIND_LANG or not isinstance(text, str):
+        return False
+    core = text.strip()
+    return 0 < len(core) <= KEY_CONTEXT_MAX_CHARS and not any(
+        ch.isspace() for ch in core
+    )
+
+
+def _key_context(item: dict[str, Any]) -> str | None:
+    """需要附上語言檔鍵的項目回傳鍵，其他回傳 None。"""
+    key = item.get("path")
+    if not key:
+        return None
+    source = item.get("source_text") or item.get("text")
+    return str(key) if needs_key_context(kind_for_item(item), source) else None
 
 
 def kind_for_item(item: dict[str, Any]) -> str | None:
@@ -172,6 +201,9 @@ def build_payload_item(
         "id": str(item_id),
         "value": str(item.get("text") or ""),
     }
+    key = _key_context(item)
+    if key is not None:
+        payload["key"] = key
     spec = format_spec_for_item(item)
     if spec is not None:
         payload["format_spec"] = spec
@@ -217,8 +249,10 @@ def estimate_format_spec_tokens(item: dict[str, Any], estimate_text_tokens) -> f
 
 __all__ = [
     "FORMAT_POLICY_PROMPT",
+    "KEY_CONTEXT_MAX_CHARS",
     "KIND_KUBEJS_LANG",
     "KIND_LANG",
+    "LANG_KEY_CONTEXT_PROMPT",
     "LANG_SEMANTIC_FORMAT_POLICY_PROMPT",
     "PATCHOULI_SEMANTIC_FORMAT_POLICY_PROMPT",
     "STRUCTURED_FORMAT_POLICY_PROMPT",
@@ -229,6 +263,7 @@ __all__ = [
     "format_policy_for_items",
     "format_spec_for_item",
     "kind_for_item",
+    "needs_key_context",
     "normalize_legacy_prompt",
     "structured_kind",
 ]
