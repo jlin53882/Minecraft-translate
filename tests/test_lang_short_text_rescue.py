@@ -319,3 +319,41 @@ def test_rescued_rows_survive_rescan_and_cleanup(tmp_path):
         assert not {"gui.m.and", "gui.m.dir.north", "gui.m.code"} & {
             item["key"] for item in items
         }
+
+
+# ---------- 拼句片段的空白形狀 ----------
+
+
+@pytest.mark.parametrize(
+    ("value", "rule"),
+    [
+        (" and ", "conjunction_fragment"),  # 兩側一般空白
+        (" to", "conjunction_fragment"),  # 只有左側（ATM10 實際語料：AstralSorcery）
+        ("and ", "conjunction_fragment"),  # 只有右側
+        ("  or  ", "conjunction_fragment"),
+        ("\tand", None),
+        ("\nand", None),
+        ("and\r\n", None),
+        (" and\n", None),
+        ("\u3000and\u3000", None),  # 全形空白
+        ("   ", None),  # 純空白
+    ],
+)
+def test_conjunction_fragment_whitespace_shapes(value, rule):
+    assert semantic_rule("gui.m.joiner", value) == rule
+
+
+def test_conjunction_fragment_ignores_technical_key_shape_but_keeps_other_guards(
+    translator_cfg,
+):
+    # 技術鍵名本身不影響拼句片段判定，但其他排除原因（skip_terms）仍不會被推翻
+    assert semantic_rule("config.m.internal_id", " and ") == "conjunction_fragment"
+    translator_cfg(skip_terms=["and"], short_text_skip_len=3)
+    assert not is_short_text_only("gui.m.and", " and ")
+    got = rescued_lang_values(
+        mod_id="m",
+        english={"gui.m.and": " and "},
+        extracted={},
+        translations=(None, None),
+    )
+    assert got == {}

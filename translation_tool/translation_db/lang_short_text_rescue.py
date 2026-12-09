@@ -106,6 +106,16 @@ def translation_evidence(
     return Evidence.NONE
 
 
+def _is_space_padded(value: str) -> bool:
+    """拼句片段：前後至少一側有半形空白，且沒有 Tab、換行、全形空白等其他空白。
+
+    模組語言檔的連接詞片段只用一般空白（`` or ``、`` to``）；其他空白多半是排版殘留，
+    不當成拼句片段的證據。
+    """
+    core = value.strip(" ")
+    return core != value and core == core.strip()
+
+
 def semantic_rule(key: str, value: str) -> str | None:
     """沒有中文證據時，依鍵名語意判斷是否要翻；命中時回傳規則名稱。"""
     tokens = [token for token in _KEY_TOKEN_SPLIT.split(key.lower()) if token]
@@ -115,7 +125,7 @@ def semantic_rule(key: str, value: str) -> str | None:
     last_part = last.rsplit("_", 1)[-1]
     word = value.strip().lower()
 
-    if value != value.strip() and word in _CONJUNCTION_FRAGMENTS:
+    if _is_space_padded(value) and word in _CONJUNCTION_FRAGMENTS:
         return "conjunction_fragment"
     for direction in {last, last_part}:
         abbr = _DIRECTION_ABBR.get(direction)
