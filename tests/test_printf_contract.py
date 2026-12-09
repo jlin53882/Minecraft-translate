@@ -406,3 +406,46 @@ def test_round8_default_sample_fits_every_reference():
 def test_round8_java_rejected_flag_combinations_are_not_simulated(text):
     preview = simulate_printf(text, parse_printf(text), {})
     assert preview.text is None or not parse_printf(text).references
+
+
+# ---------- codex 審查第九輪 ----------
+
+
+@pytest.mark.parametrize(
+    ("source", "translated"),
+    [
+        ("Gain 50%(base chance)", "獲得 50% (基礎機率)"),
+        ("Bonus 10%+speed", "加成 10% +速度"),
+    ],
+)
+def test_round9_java_rejected_flag_patterns_are_plain_text(source, translated):
+    assert not translation_issues(source, translated, kind="lang")
+    assert not token_issues_for_kind(source, translated, kind="lang")
+
+
+@pytest.mark.parametrize(
+    "token", ["%(d", "%,d", "%+.2f", "%#x", "%05d", "%-5s", "%(,.2f"]
+)
+def test_round9_java_accepted_flags_stay_protected(token):
+    assert translation_issues(f"Value {token}", "數值", kind="lang")
+
+
+@pytest.mark.parametrize("token", ["%(b", "%+s", "%,x", "%0d", "%-05d", "%.2d", "%,e"])
+def test_round9_java_rejected_flags_are_not_tokens(token):
+    from translation_tool.core.format_tokens import format_token_spans
+
+    assert not [t for t, _s, _e in format_token_spans(token) if t.startswith("%")]
+
+
+def test_round9_url_multi_digit_literal_percent_is_protected():
+    from translation_tool.core.format_tokens import format_token_spans
+
+    assert [
+        t for t, _s, _e in format_token_spans("https://example.org/%10%/guide")
+    ] == ["%10%"]
+    assert not format_token_spans("https://example.org/%25%20files")
+    assert translation_issues(
+        "See https://example.org/%10%/guide",
+        "參見 https://example.org/guide",
+        kind="lang",
+    )

@@ -27,6 +27,7 @@ from translation_tool.core.format_tokens import (
     LITERAL_PERCENT,
     PRINTF_SPEC,
     format_token_spans,
+    java_accepts_spec,
     mask_url_percent_escapes,
 )
 
@@ -406,33 +407,13 @@ def _format_decimal(
     return f"+{text}" if "+" in flags and not text.startswith("-") else text
 
 
-# 各 conversion 在 Java Formatter 可用的旗標（``-`` 與 ``0`` 另外要求寬度）
-_ALLOWED_FLAGS = {
-    "s": "-",
-    "S": "-",
-    "b": "-",
-    "c": "-",
-    "d": "-+0,",
-    "x": "-0",
-    "X": "-0",
-    "f": "-+0,",
-    "e": "-+0",
-    "E": "-+0",
-}
-
-
 def _java_accepts(
     flags: str, width: str, precision: str | None, conversion: str
 ) -> bool:
-    """Java Formatter 是否接受這組旗標、寬度與精度（不接受的寫法不模擬）。"""
-    allowed = _ALLOWED_FLAGS.get(conversion)
-    if allowed is None or len(set(flags)) != len(flags):
-        return False  # 不支援的 conversion（%g 等）或重複旗標
-    if any(flag not in allowed for flag in flags):
+    """Java 接受、且預覽實作得出來的寫法（``#``、``(`` 旗標與 ``%g`` 不模擬）。"""
+    if "#" in flags or "(" in flags or conversion in "gG":
         return False
-    if ("0" in flags and ("-" in flags or not width)) or ("-" in flags and not width):
-        return False
-    return precision is None or conversion not in "dxXc"
+    return java_accepts_spec(flags, width or None, precision, conversion)
 
 
 def _format_one(spec: str, value: str | float | bool) -> str | None:

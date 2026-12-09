@@ -43,6 +43,53 @@ _SCAN_RE = re.compile(
     + _OPAQUE_NUMBERED
     + r"|\$\(|\{\d*\}|\\n|\n"
 )
+_PRINTF_RE = re.compile(PRINTF_SPEC)
+# Java Formatter 對各 conversion 接受的旗標（Integer／Double／String 參數）。
+# 不接受的組合（``%(b``、``%+s``、``%,x``）Java 會拋例外，也多半是一般文字
+# （「50%(base chance)」），不當成格式符號。
+JAVA_FLAGS_BY_CONVERSION = {
+    "s": "-",
+    "b": "-",
+    "c": "-",
+    "d": "-+0,(",
+    "x": "-#0",
+    "X": "-#0",
+    "f": "-#+0,(",
+    "e": "-#+0(",
+    "E": "-#+0(",
+    "g": "-+0,(",
+    "G": "-+0,(",
+}
+_SPEC_PARTS_RE = re.compile(
+    r"%(?:[0-9]+\$)?([-#+0,(]*)([1-9][0-9]*)?(?:\.([0-9]+))?([sdfxXeEgGcb])"
+)
+
+
+def java_accepts_spec(
+    flags: str, width: str | None, precision: str | None, conversion: str
+) -> bool:
+    """Java Formatter 是否接受這組旗標、寬度、精度與 conversion。
+
+    旗標必須屬於該 conversion、不可重複；``-`` 與 ``0`` 需要寬度且不能同時出現；
+    ``d x X c`` 不接受精度。
+    """
+    allowed = JAVA_FLAGS_BY_CONVERSION.get(conversion)
+    if allowed is None or len(set(flags)) != len(flags):
+        return False
+    if any(flag not in allowed for flag in flags):
+        return False
+    if ("-" in flags or "0" in flags) and not width:
+        return False
+    if "-" in flags and "0" in flags:
+        return False
+    return precision is None or conversion not in "dxXc"
+
+
+def _java_accepts_token(token: str) -> bool:
+    match = _SPEC_PARTS_RE.fullmatch(token)
+    return match is not None and java_accepts_spec(*match.groups())
+
+
 _TOOLTIP_PREFIX = "$(t:"
 _TOOLTIP_TOKEN = "$(t:…)"
 
@@ -102,13 +149,19 @@ def mask_url_percent_escapes(text: str) -> str:
 
 
 def _url_format_token_end(text: str, position: int, limit: int) -> int | None:
-    """網址內 ``position`` 的百分號：是編碼位元組時回傳 None，否則回傳下一個要看的位置。"""
+    """網址內 ``position`` 的百分號：是編碼位元組時回傳 None，否則回傳下一個要看的位置。
+
+    帶寬度的字面百分號（``%10%``）只要結尾的 ``%`` 不是另一個編碼位元組的開頭就優先；
+    ``%25%20`` 的結尾接著 ``20``，仍是兩個編碼位元組。
+    """
     indexed = _INDEXED_FORMAT_RE.match(text, position, limit)
     if indexed:
         return indexed.end()
+    literal = _URL_FORMAT_FIRST_RE.match(text, position, limit)
+    if literal and not _URL_ESCAPE_RE.match(text, literal.end() - 1, limit):
+        return literal.end()
     if _URL_ESCAPE_RE.match(text, position, limit):
         return None
-    literal = _URL_FORMAT_FIRST_RE.match(text, position, limit)
     return literal.end() if literal else position + 1
 
 
@@ -127,6 +180,10 @@ def _iter_token_spans(text: str):
                 continue
             yield text[match.start() : end], match.start(), end
             pos = end
+        elif _PRINTF_RE.fullmatch(match.group(0)) and not _java_accepts_token(
+            match.group(0)
+        ):
+            pos = match.start() + 1  # Java 不接受的旗標組合：當成一般文字
         else:
             yield match.group(0), match.start(), match.end()
             pos = match.end()
@@ -162,10 +219,12 @@ def token_category(token: str) -> str:
 
 
 __all__ = [
+    "JAVA_FLAGS_BY_CONVERSION",
     "LITERAL_PERCENT",
     "PRINTF_SPEC",
     "format_token_spans",
     "format_tokens",
+    "java_accepts_spec",
     "macro_end",
     "mask_url_percent_escapes",
     "token_category",

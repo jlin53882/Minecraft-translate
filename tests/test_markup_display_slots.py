@@ -109,3 +109,9 @@ def test_translated_command_name_restored_keeps_positional_slot_match():
     )
     translated = "傳送玩家\n/tbteleport player [entity] <targetEntity>"
     assert not analyze_format_diagnostics(source, translated, kind=KIND).has_issues
+
+
+def test_renamed_command_does_not_hide_slot_lost_by_unchanged_command():
+    source = "/give <recipient>\n/weather <duration>\n/help"
+    translated = "/give <目標>\n/other <時間>\n/weather"
+    assert analyze_format_diagnostics(source, translated, kind=KIND).has_issues

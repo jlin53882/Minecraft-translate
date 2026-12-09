@@ -549,18 +549,33 @@ def _slot_layout(text: str, *, source_side: bool) -> list[tuple[str | None, int]
 def _slot_layouts_match(source: str, translated: str) -> bool:
     """兩側每個指令的欄位數是否一致（欄位不能挪到別的指令或別行）。
 
-    兩側的指令名稱相同時依指令比對（``/give``、``/time`` 換了行序也要跟著自己的指令）；
-    指令名稱本身被改寫時（原文是翻譯過的指令名稱、譯文改回實際指令）依行序比對。
+    兩側都有的指令名稱依名稱比對（``/give``、``/time`` 換了行序也要跟著自己的指令）；
+    只有一側有的名稱（原文是翻譯過的指令名稱、譯文改回實際指令）依行序比對。
     """
     source_layout = _slot_layout(source, source_side=True)
     target_layout = _slot_layout(translated, source_side=False)
-    if Counter(name for name, _ in source_layout) == Counter(
+    shared = Counter(name for name, _ in source_layout) & Counter(
         name for name, _ in target_layout
-    ):
-        return Counter(source_layout) == Counter(target_layout)
-    return [count for _, count in source_layout] == [
-        count for _, count in target_layout
-    ]
+    )
+    source_named, source_rest = _split_layout(source_layout, shared)
+    target_named, target_rest = _split_layout(target_layout, shared)
+    return source_named == target_named and source_rest == target_rest
+
+
+def _split_layout(
+    layout: list[tuple[str | None, int]], shared: Counter[str | None]
+) -> tuple[Counter[tuple[str | None, int]], list[int]]:
+    """依名稱比對的部分（兩側都有的指令）與依行序比對的部分（其餘行的欄位數）。"""
+    budget = Counter(shared)
+    named: Counter[tuple[str | None, int]] = Counter()
+    rest: list[int] = []
+    for name, count in layout:
+        if budget[name] > 0:
+            budget[name] -= 1
+            named[(name, count)] += 1
+        else:
+            rest.append(count)
+    return named, rest
 
 
 def _protected_tags(text: str, slots: Counter[str]) -> Counter[str]:
