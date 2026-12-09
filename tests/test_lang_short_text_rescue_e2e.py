@@ -385,3 +385,73 @@ def test_rescan_keeps_trimmed_source_when_translation_edges_differ(env):
     db.close()
     assert after_row.en_us == "Distance:"
     assert before.zh_tw == after.zh_tw == "距離： "
+
+
+def test_rescan_checks_incoming_translation_edges_before_adopting(env):
+    """這次掃描接著要寫入的譯文前後空白與新寫法不同時，也不改存原樣寫法。"""
+    from translation_tool.translation_db.models import ScanItem
+    from translation_tool.translation_db.resolver import TranslationResolver
+    from translation_tool.translation_db.schema import KIND_LANG
+
+    db = TranslationDB(env.db_path)
+    db.ingest(VERSION, [ScanItem(KIND_LANG, "m", "gui.m.distance", "Distance:")])
+    db.ingest(
+        VERSION,
+        [ScanItem(KIND_LANG, "m", "gui.m.distance", "Distance: ", zh_tw="距離：")],
+    )
+    row = db.list_entries(VERSION)[0][0]
+    hit = TranslationResolver(db, VERSION).lookup(
+        KIND_LANG, "m", "gui.m.distance", "Distance: "
+    )
+    db.close()
+    assert row.en_us == "Distance:"
+    assert hit.zh_tw == "距離： "
+
+
+def _merge_legacy_joiner(env) -> str:
+    inp = env.tmp / "in" / "assets" / "m" / "lang"
+    inp.mkdir(parents=True)
+    (inp / "en_us.lang").write_text(LEGACY_EN, encoding="utf-8")
+    out = env.tmp / "out"
+    list(
+        merge_zhcn_to_zhtw_from_folder(
+            str(env.tmp / "in"), str(out), only_process_lang=True
+        )
+    )
+    target = next((out / "lang_output").rglob("zh_tw.*"))
+    text = target.read_text(encoding="utf-8")
+    tw = (
+        json.loads(text)
+        if target.suffix == ".json"
+        else dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
+    )
+    return tw["gui.m.joiner"]
+
+
+def test_trimmed_target_match_keeps_its_translation_verbatim(env):
+    """目標版本存的是修剪後的原文時逐字命中，譯文原樣輸出（不被寬鬆比對改寫前後空白）。"""
+    from translation_tool.translation_db.models import ScanItem
+    from translation_tool.translation_db.schema import KIND_LANG
+
+    db = TranslationDB(env.db_path)
+    db.ingest(VERSION, [ScanItem(KIND_LANG, "m", "gui.m.joiner", "to")])
+    row = db.list_entries(VERSION)[0][0]
+    db.save_manual(row.id, "到 ", propagate=False)
+    db.close()
+    assert _merge_legacy_joiner(env) == "到 "
+
+
+def test_longer_rescued_fragment_keeps_edges_with_raised_threshold(env, monkeypatch):
+    """短字串門檻調高後補回的較長片段（`` nand ``），AI 譯文寫回時也補回前後空白。"""
+    from translation_tool.core.lm_format_policy import with_fragment_edges
+
+    config = {
+        "lm_translator": {"translator": {"skip_terms": [], "short_text_skip_len": 4}}
+    }
+    monkeypatch.setattr(lm_config_rules, "load_config_shared", lambda: config)
+    lm_config_rules._RULES_CACHE.update(config=None, rules=None)
+    item = {"path": "logic.nand", "text": " nand ", "_kind": "lang"}
+    assert with_fragment_edges(item, "反及") == " 反及 "
+    # 一般長度的文字不動
+    plain = {"path": "gui.m.speed", "text": "Speed: ", "_kind": "lang"}
+    assert with_fragment_edges(plain, "速度：") == "速度："

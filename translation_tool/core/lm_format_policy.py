@@ -154,8 +154,23 @@ def needs_key_context(kind: str | None, text: object) -> bool:
     )
 
 
+def _padded_fragment(item: dict[str, Any], source: object) -> bool:
+    """語言檔中很短的片段：鍵值參考的長度規則，或只因短字串規則被略過、掃描時補回的值。"""
+    kind = kind_for_item(item)
+    if needs_key_context(kind, source):
+        return True
+    if kind != KIND_LANG or not isinstance(source, str) or source == source.strip():
+        return False
+    # 短字串門檻可以調高（例如 4 時 `` nand `` 也會被補回）；與掃描補回用同一個規則
+    from translation_tool.translation_db.lang_short_text_rescue import (
+        is_short_text_only,
+    )
+
+    return is_short_text_only(str(item.get("path") or ""), source)
+
+
 def with_fragment_edges(item: dict[str, Any], translated: object) -> object:
-    """很短的語言檔片段（見 ``needs_key_context``）譯文改用原文的前後空白。
+    """很短的語言檔片段（``needs_key_context``，或掃描時因短字串規則補回的值）譯文改用原文的前後空白。
 
     舊版 ``.lang`` 補回的 `` and ``、`` to `` 是串接在介面文字中間的片段，前後空白是分隔字元；
     模型常把它們去掉，寫回時依原文補回。原文沒有前後空白、或譯文不是字串時原樣回傳。
@@ -163,7 +178,7 @@ def with_fragment_edges(item: dict[str, Any], translated: object) -> object:
     source = item.get("source_text") or item.get("text")
     if not isinstance(translated, str) or not translated.strip(KEY_CONTEXT_SPACES):
         return translated
-    if not needs_key_context(kind_for_item(item), source):
+    if not _padded_fragment(item, source):
         return translated
     core = source.strip(KEY_CONTEXT_SPACES)
     start = source.index(core)

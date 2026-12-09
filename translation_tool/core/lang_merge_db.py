@@ -93,12 +93,15 @@ class MergeDbFill:
             if not mod_id or not isinstance(en, str):
                 return None
             raw = raw_english.get(key) if raw_english is not None else None
-            if isinstance(raw, str) and raw != en:
-                # 目標版本已逐字命中修剪後的原文時維持；只有保留空白的寫法逐字命中才改用
-                en = (
-                    self.resolver.exact_spelling(KIND_LANG, mod_id, key, (en, raw))
-                    or en
-                )
+            if isinstance(raw, str):
+                # 修剪後與保留空白的寫法都拿去查：目標版本已逐字命中修剪後的原文時維持，
+                # 只有保留空白的寫法逐字命中才改用（英文原文可能已經是保留空白的寫法）
+                spellings = tuple(dict.fromkeys((en.strip(), en, raw)))
+                if len(spellings) > 1:
+                    en = (
+                        self.resolver.exact_spelling(KIND_LANG, mod_id, key, spellings)
+                        or en
+                    )
             hit = self.resolver.lookup(KIND_LANG, mod_id, key, en)
             if not (hit and hit.zh_tw and value_fully_translated(hit.zh_tw)):
                 return None

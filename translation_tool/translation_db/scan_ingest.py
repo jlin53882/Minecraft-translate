@@ -204,7 +204,10 @@ def ingest_groups(
             else:
                 eid = cur[0]
                 # 這次沒有原文（item.en_us 為空）時，沿用既有原文，只補譯文
-                _refresh_source_spelling(target, known, kind, item, cur, stats)
+                incoming = [tw for _src, tw, _cn in scan_translations(item, convert)]
+                _refresh_source_spelling(
+                    target, known, kind, item, cur, stats, incoming
+                )
 
             target.record_origin(item, eid)
 
@@ -252,10 +255,12 @@ def _refresh_source_spelling(
     item: ScanItem,
     cur: tuple[int, str],
     stats: IngestStats,
+    incoming: Sequence[str] = (),
 ) -> None:
     """既有條目的原文寫法：原本未知或空白時補上；修剪過的舊版 .lang 片段改存原樣寫法。
 
-    兩種都只改原文寫法，譯文與審核狀態不動。
+    兩種都只改原文寫法，譯文與審核狀態不動。``incoming`` 是這個項目接著要寫入的繁中譯文，
+    與既有譯文一起判斷前後空白。
     """
     eid, existing = cur
     if not existing.strip() and item.en_us:
@@ -263,9 +268,15 @@ def _refresh_source_spelling(
         target.adopt_en(eid, item.en_us)
         known[item.key] = (eid, item.en_us)
         stats.adopted += 1
-    elif _adopts_padded_spelling(
-        kind, existing, item.en_us
-    ) and target.translations_keep_edges(eid, item.en_us):
+    elif (
+        _adopts_padded_spelling(kind, existing, item.en_us)
+        and all(
+            _edge_whitespace(tw) == _edge_whitespace(item.en_us)
+            for tw in incoming
+            if tw
+        )
+        and target.translations_keep_edges(eid, item.en_us)
+    ):
         # 舊版 .lang 補回的片段帶前後空白（" to"），既有條目存的是修剪後的寫法：
         # 改存原樣寫法，輸出時才能逐字命中。既有譯文的前後空白與新寫法不同時不改
         # （例如 "Distance:" 譯成 "距離："），輸出照舊由寬鬆比對補上空白
