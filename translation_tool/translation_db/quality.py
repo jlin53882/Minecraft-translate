@@ -13,6 +13,7 @@ from translation_tool.core.format_diagnostics import (
     format_kind_policy,
     has_format_structure_marks,
     printf_contract_diagnostics,
+    printf_contract_for_kind,
     relaxed_positional_identifiers,
     relaxed_reset_identifiers,
 )
@@ -22,7 +23,6 @@ from translation_tool.core.format_tokens import (
     token_category,
 )
 from translation_tool.core.guide_format import guide_issues
-from translation_tool.core.printf_contract import compare_printf_contract
 from translation_tool.translation_db.models import (
     QUALITY_ADVISORY_STATUSES,
     QUALITY_TOKEN_CATEGORIES,
@@ -72,11 +72,7 @@ def token_issues_for_kind(
     wanted = _token_counts_for_kind(source, kind)
     actual = _token_counts_for_kind(translated, kind)
     differing = {t for t in {*wanted, *actual} if wanted[t] != actual[t]}
-    contract = (
-        compare_printf_contract(source, translated)
-        if "%" in source or "%" in translated
-        else None
-    )
+    contract = printf_contract_for_kind(source, translated, kind)
     relaxed = relaxed_reset_identifiers(source, translated, differing, kind=kind)
     if contract is not None:
         relaxed |= relaxed_positional_identifiers(

@@ -20,10 +20,13 @@ from app.services_impl.moddb_format_diff_service import (
 )
 from app.ui import design, kit
 from app.ui.design import C
+from app.ui.update_scope import update_regions
 
 # 同一參數在原文、譯文、預覽都用同一顏色；另附編號文字，不只靠顏色辨識
 _ARG_COLORS = (C.EM, C.DIA, C.ENCH, C.GOLD)
 SIMULATION_NOTICE = "模擬參數，非遊戲實際傳入值；語意是否對應仍需人工判斷。"
+# 逐一列出對應列與模擬值輸入框的參數上限（其餘以預設值模擬）
+MAX_ARGUMENT_ROWS = 40
 _STATUS_TEXT = {
     "equivalent": "參數契約一致",
     "mismatch": "參數契約不一致（硬錯誤）",
@@ -119,17 +122,31 @@ class PrintfMappingPanel:
         self._values = {
             index: self._carried_value(contract, index) for index in indexes
         }
+        # 參數很多時只逐一列出前 MAX_ARGUMENT_ROWS 個（每個都要建對應列與輸入框）
+        listed = indexes[:MAX_ARGUMENT_ROWS]
+        hidden = len(indexes) - len(listed)
         self.body.controls = [
             self._status_line(result, contract),
             *self._grade_lines(result),
             kit.section_label("參數對應"),
-            *(self._argument_row(contract, index) for index in indexes),
+            *(self._argument_row(contract, index) for index in listed),
+            *(
+                [
+                    ft.Text(
+                        f"另有 {hidden} 個參數未逐一列出，模擬預覽使用預設值",
+                        size=11.5,
+                        color=C.DIM,
+                    )
+                ]
+                if hidden
+                else []
+            ),
             self._order_line("原文順序", contract.source),
             self._order_line("譯文順序", contract.target),
             kit.section_label("模擬預覽"),
             ft.Text(SIMULATION_NOTICE, size=11.5, color=C.DIM),
             ft.Row(
-                [self._value_field(contract, index) for index in indexes],
+                [self._value_field(contract, index) for index in listed],
                 wrap=True,
                 spacing=8,
             ),
@@ -240,9 +257,8 @@ class PrintfMappingPanel:
         def changed(event) -> None:
             self._values[index] = _parse_value(str(event.control.value or ""), sample)
             self._render_preview()
-            page = getattr(event, "page", None)
-            if page is not None:
-                page.update()
+            # 面板常位在隔離的編輯卡或對話框內，page.update() 走不到；直接更新預覽
+            update_regions(self.source_preview, self.target_preview)
 
         return kit.text_field(
             f"參數 {index}",
@@ -268,4 +284,4 @@ class PrintfMappingPanel:
                 control.color = C.TEXT
 
 
-__all__ = ["SIMULATION_NOTICE", "PrintfMappingPanel"]
+__all__ = ["MAX_ARGUMENT_ROWS", "SIMULATION_NOTICE", "PrintfMappingPanel"]

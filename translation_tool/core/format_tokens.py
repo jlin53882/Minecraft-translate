@@ -90,6 +90,17 @@ def _java_accepts_token(token: str) -> bool:
     return match is not None and java_accepts_spec(*match.groups())
 
 
+def _percentage_prose(text: str, start: int, token: str) -> bool:
+    """緊接在數字後、未編號且帶旗標或寬度的寫法是百分比文字（``100%+damage``）。
+
+    與字面百分號的規則一致（「10%-20%」不是 ``%-20%``）；帶編號的 ``%1$+d`` 照常辨識。
+    """
+    if start == 0 or not text[start - 1].isdigit() or "$" in token:
+        return False
+    match = _SPEC_PARTS_RE.fullmatch(token)
+    return match is not None and bool(match.group(1) or match.group(2))
+
+
 _TOOLTIP_PREFIX = "$(t:"
 _TOOLTIP_TOKEN = "$(t:…)"
 
@@ -191,10 +202,12 @@ def _iter_token_spans(text: str):
                 continue
             yield text[match.start() : end], match.start(), end
             pos = end
-        elif _PRINTF_RE.fullmatch(match.group(0)) and not _java_accepts_token(
-            match.group(0)
+        elif _PRINTF_RE.fullmatch(match.group(0)) and (
+            not _java_accepts_token(match.group(0))
+            or _percentage_prose(scan, match.start(), match.group(0))
         ):
-            pos = match.start() + 1  # Java 不接受的旗標組合：當成一般文字
+            # Java 不接受的旗標組合、或接在數字後的百分比文字：當成一般文字
+            pos = match.start() + 1
         else:
             yield match.group(0), match.start(), match.end()
             pos = match.end()

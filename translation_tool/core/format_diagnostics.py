@@ -482,6 +482,10 @@ _COMMAND_LINE_RE = re.compile(r"^\s*(?:\$\([^)]*\))*\s*/")
 _COMMAND_NAME_RE = re.compile(r"^\s*(?:\$\([^)]*\))*\s*(/[^\s<]*)")
 # 譯文中的一個尖括號欄位（內容可以是中文），不跨行、不含巢狀尖括號
 _BRACKET_SLOT_RE = re.compile(r"<(?=[^<>\n]*[^<>\n\s])[^<>\n/][^<>\n]*>")
+# 一行中成對的尖括號（不論內容）；其餘的 ``<``／``>`` 是落單的括號
+_ANGLE_PAIR_RE = re.compile(r"<[^<>\n]*>")
+# 一行的欄位形狀：（欄位數，落單的尖括號數）
+_LineShape = tuple[int, int]
 
 
 def _tag_name(tag: str) -> str:
@@ -529,12 +533,15 @@ def _display_slot_lines(text: str, *, source_side: bool) -> list[list[str]]:
     return lines
 
 
-def _slot_layout(text: str, *, source_side: bool) -> list[tuple[str | None, int]]:
-    """指令行（包含沒有欄位的）與其他有欄位的行，依序的「指令名稱、欄位數」。
+def _slot_layout(
+    text: str, *, source_side: bool
+) -> list[tuple[str | None, _LineShape]]:
+    """指令行（包含沒有欄位的）與其他有欄位的行，依序的「指令名稱、欄位形狀」。
 
     欄位跟著所屬指令比對：不能從 ``/give`` 挪到 ``/time``，也不能換行後交給別的指令。
+    落單的尖括號也要一致：``<<label>`` 的欄位從第二個 ``<`` 算起，多出的括號不能被忽略。
     """
-    layout: list[tuple[str | None, int]] = []
+    layout: list[tuple[str | None, _LineShape]] = []
     for line, slots in zip(
         text.split("\n"),
         _display_slot_lines(text, source_side=source_side),
@@ -542,7 +549,9 @@ def _slot_layout(text: str, *, source_side: bool) -> list[tuple[str | None, int]
     ):
         command = _COMMAND_NAME_RE.match(line)
         if slots or command:
-            layout.append((command.group(1) if command else None, len(slots)))
+            stray = line.count("<") + line.count(">")
+            stray -= 2 * len(_ANGLE_PAIR_RE.findall(line))
+            layout.append((command.group(1) if command else None, (len(slots), stray)))
     return layout
 
 
@@ -563,16 +572,16 @@ def _slot_layouts_match(source: str, translated: str) -> bool:
 
 
 def _split_layout(
-    layout: list[tuple[str | None, int]], shared: Counter[str | None]
-) -> tuple[dict[str | None, list[int]], list[int]]:
+    layout: list[tuple[str | None, _LineShape]], shared: Counter[str | None]
+) -> tuple[dict[str | None, list[_LineShape]], list[_LineShape]]:
     """依名稱比對的部分（兩側都有的指令，同名指令保留出現順序）與依行序比對的部分。
 
     同名的多行用法（``/team join <equipe>``、``/team leave``）依出現順序逐行比對，
     欄位不能從一行挪到另一行。
     """
     budget = Counter(shared)
-    named: dict[str | None, list[int]] = {}
-    rest: list[int] = []
+    named: dict[str | None, list[_LineShape]] = {}
+    rest: list[_LineShape] = []
     for name, count in layout:
         if budget[name] > 0:
             budget[name] -= 1
@@ -972,6 +981,31 @@ def _raw_spans(occurrences: tuple[FormatSpan, ...]) -> list[tuple[str, int, int]
     return [(item.token, item.start, item.end) for item in occurrences]
 
 
+# 手冊 Markdown 中原樣顯示的文字：行內程式碼與連結目標
+_MARKDOWN_LITERAL_RE = re.compile(r"`[^`\n]*`|\]\([^)\n]*\)")
+
+
+def _mask_markdown_literals(text: str) -> str:
+    """把行內程式碼與連結目標換成等長的 ``\0``，位置不變。"""
+    return _MARKDOWN_LITERAL_RE.sub(lambda m: "\0" * len(m.group(0)), text)
+
+
+def printf_contract_for_kind(
+    source: str, translated: str, kind: str | None
+) -> PrintfContract | None:
+    """依類型建立兩側的參數契約；沒有 ``%`` 時回傳 None。
+
+    手冊類型（``guide``、``patchouli`` 分析器）的行內程式碼（`` `%s` ``）與連結目標是原樣
+    顯示的範例文字，不參與參數比對；它們的 token 數量仍由手冊分析器檢查。
+    """
+    if "%" not in source and "%" not in translated:
+        return None
+    if format_kind_policy(kind).analyzer_name == "guide":
+        source = _mask_markdown_literals(source)
+        translated = _mask_markdown_literals(translated)
+    return compare_printf_contract(source, translated)
+
+
 def _printf_contract_for(
     policy: FormatKindPolicy, analysis: FormatAnalysis, source: str, translated: str
 ) -> PrintfContract | None:
@@ -982,7 +1016,7 @@ def _printf_contract_for(
     if "%" not in source and "%" not in translated:
         return None
     if policy.analyzer_name != "token":
-        return compare_printf_contract(source, translated)
+        return printf_contract_for_kind(source, translated, policy.kind)
     return compare_printf_contract(
         source,
         translated,

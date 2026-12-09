@@ -7,7 +7,11 @@ from types import SimpleNamespace
 import flet as ft
 
 from app.views.moddb.format_diff_viewer import FormatDiffViewer
-from app.views.moddb.printf_mapping_panel import SIMULATION_NOTICE, PrintfMappingPanel
+from app.views.moddb.printf_mapping_panel import (
+    MAX_ARGUMENT_ROWS,
+    SIMULATION_NOTICE,
+    PrintfMappingPanel,
+)
 from tests.test_minecraft_format_surfaces import _texts
 from translation_tool.core.format_diagnostics import analyze_format_diagnostics
 
@@ -144,3 +148,30 @@ def test_expanding_long_entry_stays_fast():
     start = time.perf_counter()
     review.printf._toggle()
     assert time.perf_counter() - start < 1.0
+    # 只逐一列出前 MAX_ARGUMENT_ROWS 個參數，其餘以預設值模擬並說明
+    fields = _fields(review.printf)
+    assert len(fields) == MAX_ARGUMENT_ROWS
+    texts = _texts(review.printf.box)
+    assert (
+        f"另有 {3000 - MAX_ARGUMENT_ROWS} 個參數未逐一列出，模擬預覽使用預設值" in texts
+    )
+    assert review.printf.target_preview.value.startswith("參數 1 參數 2")
+
+
+def test_sample_value_change_updates_preview_controls_directly(monkeypatch):
+    """面板在隔離的編輯卡或對話框內：直接更新預覽控制項，不呼叫 page.update()。"""
+    result = analyze_format_diagnostics("Crafted %s in %s", "已在 %2$s 內合成 %1$s")
+    panel = PrintfMappingPanel()
+    panel.update(result)
+    _open(panel)
+    updated: list[str] = []
+    monkeypatch.setattr(
+        type(panel.source_preview),
+        "update",
+        lambda control: updated.append(control.value),
+    )
+    page = SimpleNamespace(update=lambda: updated.append("page"))
+    first, _second = _fields(panel)
+    first.value = "物品 A"
+    first.on_change(SimpleNamespace(control=first, page=page))
+    assert updated == ["Crafted 物品 A in 參數 2", "已在 參數 2 內合成 物品 A"]

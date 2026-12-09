@@ -480,3 +480,43 @@ def test_round10_non_ascii_width_is_unparseable():
     result = analyze_format_diagnostics("%s", "%1$s %1$\u0661d", kind="lang")
     assert result.printf_contract.status == "uncertain"
     assert result.has_issues or result.has_advisory("format_uncertain")
+
+
+# ---- 第 11 輪：百分比文字、落單尖括號、手冊範例文字 ----------------------------------
+def _issues(source: str, translated: str, kind: str = "lang") -> list[str]:
+    result = analyze_format_diagnostics(source, translated, kind=kind)
+    return [item.identifier for item in result.diagnostics]
+
+
+def test_flagged_spec_after_a_number_is_percentage_prose():
+    from translation_tool.core.format_tokens import format_token_spans
+
+    assert _issues("100%+damage", "100% bonus damage") == []
+    assert format_token_spans("100%+damage") == ()
+    assert format_token_spans("x 50%,d") == ()
+    # 不接在數字後、或帶編號時照常是參數
+    assert _issues("Bonus %+d", "加成")
+    assert _issues("Bonus 5%1$+d", "加成")
+
+
+def test_unpaired_bracket_in_command_usage_is_reported():
+    assert _issues("/foo <label>", "/foo <<label_localized>")
+    assert _issues("/foo <label>", "/foo <標籤>>")
+    assert _issues("/foo <label>", "/foo <標籤>") == []
+    # 原文本來就有的落單括號（``->``）保留時照常通過
+    assert _issues("/foo <label> -> b", "/foo <標籤> -> 乙") == []
+
+
+def test_guide_inline_code_and_link_targets_are_not_argument_references():
+    source = "Use `%s` for text and `%d` for numbers"
+    target = "For numbers use `%d`; for text use `%s`"
+    for kind in ("guide", "patchouli"):
+        assert _issues(source, target, kind) == []
+        assert token_issues_for_kind(source, target, kind=kind) == []
+    # 一般文字中的參數仍要比對；語言檔的反引號不是 Markdown
+    assert _issues(
+        "See [x](page%s.md) and %s %d", "見 [x](page%s.md) 與 %d %s", "guide"
+    )
+    assert _issues(source, target, "lang")
+    # 範例文字本身被拿掉仍由手冊分析器回報
+    assert _issues(source, "文字用 `%s`", "guide")
