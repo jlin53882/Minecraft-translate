@@ -448,10 +448,17 @@ def relaxed_reset_identifiers(
 
 # printf 格式符號（含旗標、寬度與精度）；``%%`` 是跳脫的百分號，不是參數
 _PRINTF_ARG_RE = re.compile(PRINTF_SPEC)
-# 支援範圍外、但形狀像 Java Formatter 的寫法（``%S``、``%n``、``%tY``、``%<s``、
-# 不支援的 conversion）。出現時無法可靠解析參數，一律不放寬。不收空白旗標，
-# 一般文字的「50% de」不算。
-_UNSUPPORTED_FORMAT_RE = re.compile(r"%(?:\d+\$|<)?[-#+0,(]*\d*(?:\.\d+)?[tT]?[A-Za-z]")
+# 支援範圍外、但形狀像 Java Formatter 的寫法（``%S``、``%n``、``%tY``、相對參照
+# ``<``、空白旗標、非 ASCII 數字、不支援的 conversion）。出現時無法可靠解析參數，
+# 一律不放寬，維持逐一比對。這裡的 ``\d`` 刻意涵蓋非 ASCII 數字；寬度不以 0 開頭，
+# 避免一長串 0 反覆回溯。
+# 空白旗標只在帶參數編號（``%1$ d``）或後面接寬度／精度（``% 5d``）時才算格式，
+# 一般文字的「50% de」「5% off」不算。
+_UNSUPPORTED_FORMAT_RE = re.compile(
+    r"%(?:\d+\$)?[-#+0,(<]*(?:[1-9]\d*)?(?:\.\d+)?[tT]?[A-Za-z]"
+    r"|%\d+\$[-#+ 0,(<]*(?:[1-9]\d*)?(?:\.\d+)?[tT]?[A-Za-z]"
+    r"|%[-#+0,(<]* [-#+ 0,(<]*(?:[1-9]\d*(?:\.\d+)?|\.\d+)[tT]?[A-Za-z]"
+)
 # 參數編號上限：超過就視為無法解析（避免超長數字轉換失敗或被當成合法編號）
 _MAX_ARGUMENT_INDEX_DIGITS = 4
 
@@ -494,13 +501,12 @@ def printf_arguments(text: str) -> Counter[tuple[int, str]] | None:
     return found
 
 
-def _argument_specs(arguments: Counter[tuple[int, str]]) -> dict[int, str] | None:
-    """每個參數編號對應的唯一格式；同一編號用了不同格式時回傳 ``None``。"""
-    specs: dict[int, str] = {}
+def _argument_specs(arguments: Counter[tuple[int, str]]) -> dict[int, frozenset[str]]:
+    """每個參數編號用到的格式集合（同一參數可用不同格式顯示，例如 ``%1$d (%1$05d)``）。"""
+    specs: dict[int, set[str]] = {}
     for index, spec in arguments:
-        if specs.setdefault(index, spec) != spec:
-            return None
-    return specs
+        specs.setdefault(index, set()).add(spec)
+    return {index: frozenset(found) for index, found in specs.items()}
 
 
 def _positional_equivalence(
@@ -511,11 +517,10 @@ def _positional_equivalence(
     target_args = printf_arguments(translated)
     if source_args is None or target_args is None:
         return False, ()
-    source_specs = _argument_specs(source_args)
-    if source_specs is None or source_specs != _argument_specs(target_args):
+    if _argument_specs(source_args) != _argument_specs(target_args):
         return False, ()
     notes = []
-    for index, spec in sorted(source_specs.items()):
+    for index, spec in sorted(source_args):
         before = source_args[(index, spec)]
         after = target_args[(index, spec)]
         if before != after:

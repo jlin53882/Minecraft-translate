@@ -12,10 +12,18 @@ import re
 from collections import Counter
 
 # printf 格式符號：可選的參數編號、旗標、寬度與精度（``%5.2f``、``%1$-10s``）。
-# 不收空白旗標，避免把「50% de」這類一般文字誤認為 ``% d``。
-PRINTF_SPEC = r"%(?:(\d+)\$)?[-#+0,(]*\d*(?:\.\d+)?([sdfxXeEgGcb])"
+# - 只收 ASCII 數字（Java Formatter 不接受其他數字）。
+# - 寬度不以 0 開頭，``0`` 一律算旗標，避免一長串 0 在旗標與寬度之間反覆回溯。
+# - 不收空白旗標，避免把「50% de」這類一般文字誤認為 ``% d``。
+PRINTF_SPEC = r"%(?:([0-9]+)\$)?[-#+0,(]*(?:[1-9][0-9]*)?(?:\.[0-9]+)?([sdfxXeEgGcb])"
+# 字面百分號：``%%`` 與帶編號的 ``%1$%``（不消耗參數，但顯示的 % 仍須逐一保留）
+_LITERAL_PERCENT = r"%%|%[0-9]+\$%"
 _SCAN_RE = re.compile(
-    r"§[0-9a-fk-orA-FK-OR]|%%|" + PRINTF_SPEC + r"|\$\(|\{\d*\}|\\n|\n"
+    r"§[0-9a-fk-orA-FK-OR]|"
+    + _LITERAL_PERCENT
+    + "|"
+    + PRINTF_SPEC
+    + r"|\$\(|\{\d*\}|\\n|\n"
 )
 _TOOLTIP_PREFIX = "$(t:"
 _TOOLTIP_TOKEN = "$(t:…)"

@@ -165,3 +165,40 @@ def test_real_shielded_path_relaxes_rewrite_and_keeps_shield_checks():
     assert quality_issues(item, rewritten.replace("%1$s", "%2$s"))
     # 遮蔽的色碼遺失仍須觸發重試
     assert quality_issues(item, "用 %2$s 挖到 %1$s")
+
+
+# ---------- codex 審查第一輪的回歸案例 ----------
+
+
+@pytest.mark.parametrize(
+    ("source", "translated"),
+    [
+        ("%s %s %-<10s", "%2$s %1$s %-<10s"),  # 相對參照 + 旗標：無法可靠解析
+        ("% 5d %s", "% 5d %1$s"),  # 空白旗標：參數 1 是 % 5d
+        ("%s", "%١$s"),  # 非 ASCII 數字
+        ("%s %1$%", "%s"),  # 編號的字面百分號仍須逐一比對
+    ],
+)
+def test_round1_rewrites_that_must_stay_strict(source, translated):
+    assert translation_issues(source, translated, kind="lang")
+    item = {"text": source, "source_text": source, "kind": "lang"}
+    assert quality_issues(item, translated)
+
+
+def test_round1_same_argument_in_several_formats_is_equivalent():
+    source, translated = "%1$d (%05d)", "%1$d (%1$05d)"
+    assert translation_issues(source, translated, kind="lang") == []
+    item = {"text": source, "source_text": source, "kind": "lang"}
+    assert quality_issues(item, translated) == []
+
+
+def test_round1_long_zero_run_is_linear():
+    import time
+
+    from translation_tool.core.format_tokens import format_tokens
+
+    text = "%" + "0" * 20000 + "q"
+    start = time.perf_counter()
+    format_tokens(text)
+    printf_arguments(text)
+    assert time.perf_counter() - start < 0.5
