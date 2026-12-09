@@ -20,6 +20,7 @@ from collections.abc import Mapping
 from enum import Enum
 from typing import Any
 
+from translation_tool.core.lang_codec import parse_lang_text
 from translation_tool.core.lang_merge_dict import contains_cjk
 from translation_tool.core.lm_config_rules import value_skip_reasons
 from translation_tool.core.text_sniffer import (
@@ -104,6 +105,17 @@ def with_rescued_padding(
         ):
             result[key] = value
     return result
+
+
+def parse_english_lang(text: str, *, on_error: Any = None) -> dict[str, Any]:
+    """舊版英文 ``.lang``：其他值照常修剪，短字串補回的值保留前後空白。
+
+    語系合併的兩個階段都用它讀英文原文，查資料庫時與掃描匯入的原文一致。
+    """
+    return with_rescued_padding(
+        parse_lang_text(text, on_error=on_error),
+        parse_lang_text(text, keep_value_padding=True),
+    )
 
 
 def translation_evidence(

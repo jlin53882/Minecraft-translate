@@ -370,3 +370,23 @@ def test_short_lang_labels_are_grouped_by_key_in_selection_and_estimate(
     lm_config_rules._RULES_CACHE.update(config=None, rules=None)
     assert db.count_untranslated_merged("1.21.1") == 4
     db.close()
+
+
+def test_estimate_and_selection_agree_on_non_ascii_padding(db_path):
+    """NBSP 夾住的短字串兩邊都不依鍵分組（空白只認 ASCII 的同一個定義）。"""
+    db = TranslationDB(db_path)
+    db.ingest(
+        "1.21.1",
+        [
+            _known_lang_item("foo", "gui.foo.a", "\u00a0min\u00a0"),
+            _known_lang_item("foo", "gui.foo.b", "\u00a0min\u00a0"),
+        ],
+    )
+    rows = [
+        (row.id, row.kind, row.mod_id, row.key, row.en_us)
+        for row in db.list_entries("1.21.1")[0]
+    ]
+    assert select_merged_rows(rows, {}).ai_count == db.count_untranslated_merged(
+        "1.21.1"
+    )
+    db.close()

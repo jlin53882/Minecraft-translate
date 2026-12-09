@@ -184,11 +184,20 @@ def _scan_extracted_lang_files(
     return dict(result)
 
 
-def _load_stage2_lang_source(path: Path) -> dict[str, Any]:
-    """Read one extracted language source in JSON or legacy ``.lang`` form."""
+def _load_stage2_lang_source(path: Path, lang_code: str = "") -> dict[str, Any]:
+    """Read one extracted language source in JSON or legacy ``.lang`` form.
+
+    英文 ``.lang`` 與第一階段相同：短字串補回的原文保留前後空白。
+    """
 
     if path.suffix.lower() == ".lang":
-        data = parse_lang_text(path.read_text(encoding="utf-8-sig"))
+        text = path.read_text(encoding="utf-8-sig")
+        if lang_code.lower() == "en_us":
+            from ..translation_db.lang_short_text_rescue import parse_english_lang
+
+            data = parse_english_lang(text)
+        else:
+            data = parse_lang_text(text)
     else:
         data = load_json_auto_encoding(path)
     if not isinstance(data, dict):
@@ -212,7 +221,7 @@ def _merge_stage2_sources(
             f" 採第一個 ({ordered_paths[0].as_posix()})"
         )
     for source_path in ordered_paths:
-        data = _load_stage2_lang_source(source_path)
+        data = _load_stage2_lang_source(source_path, lang_code)
         for key, value in data.items():
             if key in merged:
                 if merged[key] != value:

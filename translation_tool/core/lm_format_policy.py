@@ -24,6 +24,8 @@ STRUCTURED_KINDS = frozenset(
 # 語言檔中去掉前後空白後不超過這個字數、且不含空白的原文（``min``、``N``、`` to``）
 # 意思取決於鍵：送 AI 時附上鍵，同原文合併也不跨鍵。固定值，不隨掃描設定變動。
 KEY_CONTEXT_MAX_CHARS = 3
+# 判斷時視為空白的字元；SQL 版本（範圍估算）也只認這幾個，兩邊分組才會一致
+KEY_CONTEXT_SPACES = " \t\n\r"
 
 # These are the exact legacy lines emitted by the previous config schema.  The
 # normalizer is intentionally line-scoped so a user's larger custom paragraph
@@ -146,9 +148,9 @@ def needs_key_context(kind: str | None, text: object) -> bool:
     """語言檔中很短、不含空白的原文意思取決於鍵（見 ``KEY_CONTEXT_MAX_CHARS``）。"""
     if kind != KIND_LANG or not isinstance(text, str):
         return False
-    core = text.strip()
+    core = text.strip(KEY_CONTEXT_SPACES)
     return 0 < len(core) <= KEY_CONTEXT_MAX_CHARS and not any(
-        ch.isspace() for ch in core
+        ch in KEY_CONTEXT_SPACES for ch in core
     )
 
 
@@ -239,6 +241,14 @@ def build_translation_payload(
     }
 
 
+def estimate_key_context_tokens(item: dict[str, Any], estimate_text_tokens) -> float:
+    """估算附上語言檔鍵（``key`` 欄位）額外加入的輸入 Token 數量。"""
+    key = _key_context(item)
+    if key is None:
+        return 0.0
+    return estimate_text_tokens(json.dumps({"key": key}, ensure_ascii=False))
+
+
 def estimate_format_spec_tokens(item: dict[str, Any], estimate_text_tokens) -> float:
     """估算格式規格額外加入的輸入 Token 數量。"""
     spec = format_spec_for_item(item)
@@ -250,6 +260,7 @@ def estimate_format_spec_tokens(item: dict[str, Any], estimate_text_tokens) -> f
 __all__ = [
     "FORMAT_POLICY_PROMPT",
     "KEY_CONTEXT_MAX_CHARS",
+    "KEY_CONTEXT_SPACES",
     "KIND_KUBEJS_LANG",
     "KIND_LANG",
     "LANG_KEY_CONTEXT_PROMPT",
@@ -260,6 +271,7 @@ __all__ = [
     "build_payload_item",
     "build_translation_payload",
     "estimate_format_spec_tokens",
+    "estimate_key_context_tokens",
     "format_policy_for_items",
     "format_spec_for_item",
     "kind_for_item",

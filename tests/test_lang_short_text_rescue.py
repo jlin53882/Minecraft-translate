@@ -389,3 +389,69 @@ def test_short_labels_with_different_keys_are_not_merged():
     assert [row[0] for row in selection.rows] == [1, 2, 3]
     assert selection.twins_of(3) == (rows[3],)
     assert not selection.twins_of(1)
+
+
+def test_legacy_lang_rescue_keeps_jar_translation_padding(tmp_path):
+    """補回的鍵採用保留前後空白的 jar 譯文；其他鍵維持修剪後的譯文。"""
+    path = tmp_path / "legacy.jar"
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr(
+            "assets/m/lang/en_US.lang", "item.m.sword=Iron Sword\ngui.m.joiner= and \n"
+        )
+        zf.writestr(
+            "assets/m/lang/zh_TW.lang", "item.m.sword= 鐵劍 \ngui.m.joiner= 與 \n"
+        )
+    rows = _scan(path)
+    assert rows["gui.m.joiner"].en_us == " and "
+    assert rows["gui.m.joiner"].zh_tw == " 與 "
+    assert rows["item.m.sword"].zh_tw == "鐵劍"
+
+
+def test_stage2_english_lang_keeps_rescued_padding(tmp_path):
+    from translation_tool.core.lang_merge_extracted_assets import (
+        _load_stage2_lang_source,
+    )
+
+    path = tmp_path / "en_us.lang"
+    path.write_text("item.m.sword= Iron Sword \ngui.m.joiner= and \n", encoding="utf-8")
+    english = _load_stage2_lang_source(path, "en_us")
+    assert english == {"item.m.sword": "Iron Sword", "gui.m.joiner": " and "}
+    # 其他語系照常修剪
+    assert _load_stage2_lang_source(path, "zh_tw")["gui.m.joiner"] == "and"
+
+
+def test_key_context_is_counted_in_character_token_estimate():
+    from translation_tool.core.lm_batch_budget import (
+        TokenEstimatorConfig,
+        estimate_input_item_tokens,
+    )
+
+    estimator = TokenEstimatorConfig(algorithm="character")
+    base = {"text": "min", "source_text": "min", "cache_type": "lang"}
+    short_key = estimate_input_item_tokens(
+        {**base, "path": "a.min"}, estimator=estimator
+    )
+    long_key = estimate_input_item_tokens(
+        {**base, "path": "gui.some.very.long.namespace.duration.min"},
+        estimator=estimator,
+    )
+    no_key = estimate_input_item_tokens(
+        {**base, "text": "Iron Sword", "source_text": "Iron Sword", "path": "x"},
+        estimator=estimator,
+    )
+    assert long_key > short_key > 0
+    assert no_key == estimate_input_item_tokens(
+        {**base, "text": "Iron Sword", "source_text": "Iron Sword", "path": "y.long"},
+        estimator=estimator,
+    )
+
+
+def test_key_context_whitespace_matches_sql_definition():
+    from translation_tool.core.lm_format_policy import needs_key_context
+
+    assert needs_key_context("lang", " to")
+    assert needs_key_context("lang", "min\t")
+    # 只認 ASCII 空白（SQL 估算同一個定義）：NBSP 夾住的不算短字串
+    assert not needs_key_context("lang", "\u00a0min\u00a0")
+    assert not needs_key_context("lang", "a b")
+    assert not needs_key_context("kubejs_lang", "min")

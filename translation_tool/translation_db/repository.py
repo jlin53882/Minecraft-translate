@@ -31,7 +31,10 @@ from pathlib import Path
 from typing import Any
 
 from translation_tool.core.lang_merge_dict import contains_cjk
-from translation_tool.core.lm_format_policy import KEY_CONTEXT_MAX_CHARS
+from translation_tool.core.lm_format_policy import (
+    KEY_CONTEXT_MAX_CHARS,
+    KEY_CONTEXT_SPACES,
+)
 from translation_tool.core.source_locale import reviewed_locale_compatible
 from translation_tool.translation_db import (
     change_tracker,
@@ -167,14 +170,15 @@ _LOG = logging.getLogger(__name__)
 
 _ENTRY_COLS = "e.id, e.kind, e.mc_version, e.mod_id, e.key, e.en_us"
 # 同原文合併中依鍵分組的條目（lm_format_policy.needs_key_context 的 SQL 版本）：
-# 語言檔中去掉前後空白後 1～KEY_CONTEXT_MAX_CHARS 字、不含空白的原文
-_KEY_CONTEXT_CORE = "trim(e.en_us, ' ' || char(9, 10, 13))"
+# 語言檔中去掉前後空白後 1～KEY_CONTEXT_MAX_CHARS 字、不含空白的原文（空白字元同 KEY_CONTEXT_SPACES）
+_KEY_CONTEXT_SPACE_SQL = " || ".join(f"char({ord(ch)})" for ch in KEY_CONTEXT_SPACES)
+_KEY_CONTEXT_CORE = f"trim(e.en_us, {_KEY_CONTEXT_SPACE_SQL})"
 _KEY_CONTEXT_GROUP_SQL = (
     f"CASE WHEN e.kind = 'lang' AND length({_KEY_CONTEXT_CORE}) "
     f"BETWEEN 1 AND {KEY_CONTEXT_MAX_CHARS} "
     + "".join(
-        f"AND instr({_KEY_CONTEXT_CORE}, {ch}) = 0 "
-        for ch in ("' '", "char(9)", "char(10)", "char(13)")
+        f"AND instr({_KEY_CONTEXT_CORE}, char({ord(ch)})) = 0 "
+        for ch in KEY_CONTEXT_SPACES
     )
     + "THEN e.key END"
 )
