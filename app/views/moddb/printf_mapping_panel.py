@@ -102,6 +102,14 @@ class PrintfMappingPanel:
 
     # ---------- 內容 ----------
 
+    def _carried_value(
+        self, contract: PrintfContract, index: int
+    ) -> str | int | float | bool:
+        """同一編號、型別相同時沿用使用者輸入的模擬值；型別改變（``%s`` → ``%d``）時換成新預設值。"""
+        default = self._default(contract, index)
+        previous = self._values.get(index)
+        return previous if type(previous) is type(default) else default
+
     def _build(self) -> None:
         result, contract = self._result, self.contract
         if result is None or contract is None or self._built_for is result:
@@ -111,10 +119,8 @@ class PrintfMappingPanel:
             {item.index for item in contract.source.references}
             | {item.index for item in contract.target.references}
         )
-        # 參數編號沿用時保留使用者輸入的模擬值；新的編號給預設值
         self._values = {
-            index: self._values.get(index, self._default(contract, index))
-            for index in indexes
+            index: self._carried_value(contract, index) for index in indexes
         }
         self.body.controls = [
             self._status_line(result, contract),

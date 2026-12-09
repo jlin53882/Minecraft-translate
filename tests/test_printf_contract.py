@@ -199,3 +199,39 @@ def test_round3_preview_bounds_width_and_precision():
     for text in ("%999999s", "%.999999f", "%999999%", "%-999999%"):
         preview = simulate_printf(text, parse_printf(text), {})
         assert preview.text is None, text
+
+
+# ---------- codex 審查第四輪 ----------
+
+
+def test_round4_swapped_types_in_long_text_stay_linear():
+    import time
+
+    source, translated = "%s %d " * 2500, "%d %s " * 2500
+    start = time.perf_counter()
+    result = analyze_format_diagnostics(source, translated, kind="lang")
+    assert result.has_issues
+    assert time.perf_counter() - start < 1.0
+
+
+def test_round4_overflowing_preview_value_is_reported_not_raised():
+    preview = simulate_printf("%d", parse_printf("%d"), {1: float("inf")})
+    assert preview.text is None
+
+
+@pytest.mark.parametrize("text", ["Mode: %o", "Hash %h", "%B"])
+def test_round4_standalone_java_conversions_are_uncertain(text):
+    result = analyze_format_diagnostics(text, text, kind="lang")
+    assert [item.category for item in result.advisory_items] == ["format_uncertain"]
+
+
+@pytest.mark.parametrize("text", ["5% off", "50% de chance", "100%"])
+def test_round4_percent_prose_has_no_advisory(text):
+    assert not analyze_format_diagnostics(text, text, kind="lang").advisory_items
+
+
+@pytest.mark.parametrize(
+    "text", ["50%HP", "w/N%C3%ADvel", "%COST%: Awakening", "50%of max"]
+)
+def test_round4_letters_after_percent_in_prose_are_not_conversions(text):
+    assert not analyze_format_diagnostics(text, text, kind="lang").advisory_items

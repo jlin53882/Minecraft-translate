@@ -118,3 +118,15 @@ def test_review_component_used_by_entry_screens_hosts_the_panel():
     review.printf.row.value = True
     review.printf._toggle()  # 未掛上頁面時切換不拋例外
     assert review.printf.source_preview.value == "Crafted 參數 1 in 參數 2"
+
+
+def test_simulated_value_resets_when_argument_type_changes():
+    from app.views.moddb.format_diff_review import FormatDiffReview
+
+    review = FormatDiffReview(context_label="條目校對")
+    review.render("Name: %s", "名稱：%s")
+    review.printf.row.value = True
+    review.printf._toggle()
+    review.render("Count: %d", "數量：%d")
+    review.printf._toggle()
+    assert review.printf.source_preview.value == "Count: 42"

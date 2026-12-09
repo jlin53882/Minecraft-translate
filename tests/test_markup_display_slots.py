@@ -56,3 +56,9 @@ def test_paired_tags_with_spacing_are_not_command_slots():
     assert analyze_format_diagnostics(
         "/cmd <slot/>", "/cmd <欄位/>", kind=KIND
     ).has_issues
+
+
+def test_command_slot_cannot_mask_lost_protected_tag():
+    source = "/cmd <dest>\nValue: <widget>"
+    translated = "/cmd <widget>\nValue: new"
+    assert analyze_format_diagnostics(source, translated, kind=KIND).has_issues

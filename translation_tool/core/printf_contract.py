@@ -95,9 +95,12 @@ class PrintfParse:
         return {index: frozenset(items) for index, items in found.items()}
 
 
-# 明確的格式寫法（不會是一般百分比文字）：大寫字串、換行、日期時間、相對參照、帶編號
+# 明確的格式寫法（不會是一般百分比文字）：大寫字串、換行、日期時間、相對參照、帶編號，
+# 以及後面不接英數字的其他 Java conversion（``%o``、``%h``）；「50%HP」「%C3」不算
 _UNMISTAKABLE_RE = re.compile(
-    r"%<|%\d+\$|%[-#+0,(]*(?:[1-9]\d*)?(?:\.\d+)?(?:[tT][A-Za-z]|[Sn])"
+    r"%<|%\d+\$"
+    r"|%[-#+0,(]*(?:[1-9]\d*)?(?:\.\d+)?"
+    r"(?:[tT][A-Za-z]|[Sn]|[oaAhHBC](?![A-Za-z0-9]))"
 )
 _LITERAL_PERCENT_RE = re.compile(LITERAL_PERCENT)
 
@@ -347,8 +350,8 @@ def _format_one(spec: str, value: str | float | bool) -> str | None:
             align = "<" if "-" in flags else ">"
             return _format_text(conversion, value, align, width, precision)
         return _format_number(conversion, value, flags, width, precision)
-    except (TypeError, ValueError):
-        return None
+    except (TypeError, ValueError, OverflowError):
+        return None  # 包含 inf、nan 轉整數
 
 
 @dataclass(frozen=True)

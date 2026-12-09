@@ -516,6 +516,11 @@ def _display_slots(text: str, *, source_side: bool) -> list[str]:
     return slots
 
 
+def _protected_tags(text: str, slots: Counter[str]) -> Counter[str]:
+    """不是顯示欄位的標記（``<br>``、``<player>``、成對標記等），必須原樣保留。"""
+    return Counter(m.group(0) for m in _MARKUP_TAG_RE.finditer(text)) - slots
+
+
 def _markup_tag_diagnostics(
     source: str, translated: str
 ) -> tuple[FormatDiagnostic, ...]:
@@ -525,6 +530,11 @@ def _markup_tag_diagnostics(
         return diagnostics
     source_slots = Counter(_display_slots(source, source_side=True))
     target_slots = Counter(_display_slots(translated, source_side=False))
+    # 欄位以外的標記各自比對：指令欄位不能補上其他位置遺失的受保護標記
+    if _protected_tags(source, source_slots) != _protected_tags(
+        translated, target_slots
+    ):
+        return diagnostics
     # 兩側原樣保留的欄位（例如 ``<show|set>``）不參與比對，只看被改寫的欄位
     kept = source_slots & target_slots
     source_slots -= kept
@@ -605,12 +615,17 @@ def printf_contract_diagnostics(
     source_newlines = _newline_positions(source)
     target_newlines = _newline_positions(translated)
 
-    def spans(parsed, descriptor, newlines):
-        return tuple(
-            _span(item.token, item.start, item.end, newlines)
-            for item in parsed.references
-            if item.descriptor == descriptor
-        )
+    def index_spans(parsed, newlines) -> dict[tuple[int, str], list[FormatSpan]]:
+        # 依 (編號, 格式) 一次分組，長文字也不會對每個不一致描述重掃全部引用
+        grouped: dict[tuple[int, str], list[FormatSpan]] = {}
+        for item in parsed.references:
+            grouped.setdefault(item.descriptor, []).append(
+                _span(item.token, item.start, item.end, newlines)
+            )
+        return grouped
+
+    source_spans = index_spans(contract.source, source_newlines)
+    target_spans = index_spans(contract.target, target_newlines)
 
     diagnostics: list[FormatDiagnostic] = []
     for direction, items in (("missing", contract.missing), ("extra", contract.extra)):
@@ -626,12 +641,8 @@ def printf_contract_diagnostics(
                     target_count=target_count,
                     delta=target_count - source_count,
                     location_confidence="exact",
-                    source_occurrences=spans(
-                        contract.source, (index, spec), source_newlines
-                    ),
-                    target_occurrences=spans(
-                        contract.target, (index, spec), target_newlines
-                    ),
+                    source_occurrences=tuple(source_spans.get((index, spec), ())),
+                    target_occurrences=tuple(target_spans.get((index, spec), ())),
                     display_label=f"參數 {index} 的 %{spec}",
                 )
             )
