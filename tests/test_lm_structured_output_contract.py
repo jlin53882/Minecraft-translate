@@ -192,3 +192,24 @@ def test_optional_retry_contract_failure_does_not_change_batch_budget(
     assert merged is None and rejected is True
     runtime.budget_tracker.on_truncated.assert_not_called()
     warning.assert_not_called()
+
+
+def test_short_lang_fragment_keeps_source_edge_spaces():
+    """舊版 .lang 補回的拼句片段（`` and ``）譯文寫回時補回原文的前後空白。"""
+    items = {
+        "0": {"path": "gui.m.and", "text": " and ", "_kind": "lang"},
+        "1": {"path": "gui.m.to", "text": " to", "_kind": "lang"},
+        "2": {"path": "gui.m.min", "text": "min", "_kind": "lang"},
+        "3": {"path": "gui.m.title", "text": "Speed: ", "_kind": "lang"},
+    }
+    runtime = SimpleNamespace(budget_tracker=Mock())
+    merged, rejected = _merge_batch_response(
+        runtime,
+        SimpleNamespace(id_to_item=items),
+        '{"items":[{"id":"0","value":"與"},{"id":"1","value":"到 "},'
+        '{"id":"2","value":"分鐘"},{"id":"3","value":"速度："}]}',
+        {},
+    )
+    assert rejected is False
+    # 很短的片段依原文補回前後空白；一般文字（Speed: → 速度：）不動
+    assert [item["text"] for item in merged] == [" 與 ", " 到", "分鐘", "速度："]

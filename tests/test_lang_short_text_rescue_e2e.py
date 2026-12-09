@@ -362,3 +362,26 @@ def test_stage2_padded_read_failure_stays_inside_the_mod(env, monkeypatch):
     list(stage2.merge_extracted_to_assets(root, use_translation_db=False))
     assert (root / "assets" / "b" / "lang" / "zh_tw.json").exists()
     assert not (root / "assets" / "a" / "lang" / "zh_tw.json").exists()
+
+
+def test_rescan_keeps_trimmed_source_when_translation_edges_differ(env):
+    """既有譯文的前後空白與新寫法不同時不改存原樣寫法，輸出照舊由寬鬆比對補上空白。"""
+    from translation_tool.translation_db.models import ScanItem
+    from translation_tool.translation_db.resolver import TranslationResolver
+    from translation_tool.translation_db.schema import KIND_LANG
+
+    db = TranslationDB(env.db_path)
+    db.ingest(VERSION, [ScanItem(KIND_LANG, "m", "gui.m.distance", "Distance:")])
+    row = db.list_entries(VERSION)[0][0]
+    db.save_manual(row.id, "距離：", propagate=False)
+    before = TranslationResolver(db, VERSION).lookup(
+        KIND_LANG, "m", "gui.m.distance", "Distance: "
+    )
+    db.ingest(VERSION, [ScanItem(KIND_LANG, "m", "gui.m.distance", "Distance: ")])
+    after_row = db.list_entries(VERSION)[0][0]
+    after = TranslationResolver(db, VERSION).lookup(
+        KIND_LANG, "m", "gui.m.distance", "Distance: "
+    )
+    db.close()
+    assert after_row.en_us == "Distance:"
+    assert before.zh_tw == after.zh_tw == "距離： "

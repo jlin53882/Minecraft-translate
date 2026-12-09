@@ -44,7 +44,10 @@ from translation_tool.core.lm_config_schema import (
     chatgpt_model_reasoning_effort,
     model_output_token_cap,
 )
-from translation_tool.core.lm_format_policy import build_translation_payload
+from translation_tool.core.lm_format_policy import (
+    build_translation_payload,
+    with_fragment_edges,
+)
 from translation_tool.core.lm_format_retry import (
     QUALITY_RETRY_INSTRUCTION,
     QUALITY_RETRY_MAX_ROUNDS,
@@ -1906,7 +1909,9 @@ def _merge_batch_response(
     _note_contract_resolved(runtime, round_data)
     merged: list[dict] = []
     for temp_id, original_item in round_data.id_to_item.items():
-        translated_text = normalized.get(temp_id, original_item["text"])
+        translated_text = with_fragment_edges(
+            original_item, normalized.get(temp_id, original_item["text"])
+        )
         if not translated_text or not str(translated_text).strip():
             log_warning("[⚠️ 空翻譯] path=%s", original_item["path"])
         if len(original_item["text"]) > 0 and (
@@ -2374,7 +2379,9 @@ def _accept_clean_quality_retries(
     ):
         source_item = round_data.current_batch[position]
         source_text = source_item.get("text")
-        translated_text = retry_item.get("text")
+        translated_text = with_fragment_edges(source_item, retry_item.get("text"))
+        if translated_text is not retry_item.get("text"):
+            retry_item = {**retry_item, "text": translated_text}
         if (
             not isinstance(translated_text, str)
             or not translated_text.strip()

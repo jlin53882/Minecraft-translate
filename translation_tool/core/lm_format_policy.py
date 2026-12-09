@@ -154,6 +154,25 @@ def needs_key_context(kind: str | None, text: object) -> bool:
     )
 
 
+def with_fragment_edges(item: dict[str, Any], translated: object) -> object:
+    """很短的語言檔片段（見 ``needs_key_context``）譯文改用原文的前後空白。
+
+    舊版 ``.lang`` 補回的 `` and ``、`` to `` 是串接在介面文字中間的片段，前後空白是分隔字元；
+    模型常把它們去掉，寫回時依原文補回。原文沒有前後空白、或譯文不是字串時原樣回傳。
+    """
+    source = item.get("source_text") or item.get("text")
+    if not isinstance(translated, str) or not translated.strip(KEY_CONTEXT_SPACES):
+        return translated
+    if not needs_key_context(kind_for_item(item), source):
+        return translated
+    core = source.strip(KEY_CONTEXT_SPACES)
+    start = source.index(core)
+    lead, trail = source[:start], source[start + len(core) :]
+    if not lead and not trail:
+        return translated
+    return f"{lead}{translated.strip(KEY_CONTEXT_SPACES)}{trail}"
+
+
 def _key_context(item: dict[str, Any]) -> str | None:
     """需要附上語言檔鍵的項目回傳鍵，其他回傳 None。"""
     key = item.get("path")
@@ -278,4 +297,5 @@ __all__ = [
     "needs_key_context",
     "normalize_legacy_prompt",
     "structured_kind",
+    "with_fragment_edges",
 ]

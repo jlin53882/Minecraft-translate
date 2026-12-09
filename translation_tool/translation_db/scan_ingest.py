@@ -98,6 +98,8 @@ class IngestTarget(Protocol):
 
     def adopt_en(self, entry_id: int, en_us: str) -> None: ...
 
+    def translations_keep_edges(self, entry_id: int, en_us: str) -> bool: ...
+
     def add_translation(
         self, entry_id: int, source: int, zh_tw: str, zh_cn: str
     ) -> None: ...
@@ -261,11 +263,33 @@ def _refresh_source_spelling(
         target.adopt_en(eid, item.en_us)
         known[item.key] = (eid, item.en_us)
         stats.adopted += 1
-    elif _adopts_padded_spelling(kind, existing, item.en_us):
+    elif _adopts_padded_spelling(
+        kind, existing, item.en_us
+    ) and target.translations_keep_edges(eid, item.en_us):
         # 舊版 .lang 補回的片段帶前後空白（" to"），既有條目存的是修剪後的寫法：
-        # 改存原樣寫法，輸出時才能逐字命中
+        # 改存原樣寫法，輸出時才能逐字命中。既有譯文的前後空白與新寫法不同時不改
+        # （例如 "Distance:" 譯成 "距離："），輸出照舊由寬鬆比對補上空白
         target.adopt_en(eid, item.en_us)
         known[item.key] = (eid, item.en_us)
+
+
+def _edge_whitespace(text: str) -> tuple[str, str]:
+    return text[: len(text) - len(text.lstrip())], text[len(text.rstrip()) :]
+
+
+def _translations_keep_edges(query: Query | None, entry_id: int, en_us: str) -> bool:
+    """條目既有的繁中譯文前後空白是否都與 ``en_us`` 相同（沒有譯文也算）。
+
+    改存原樣寫法後輸出會逐字命中、直接使用譯文；譯文的前後空白要已經與原文一致，
+    輸出結果才與改存前（寬鬆命中、補上原文的前後空白）相同。
+    """
+    if query is None or entry_id < 0:
+        return True
+    wanted = _edge_whitespace(en_us)
+    rows = query(
+        "SELECT zh_tw FROM translation WHERE entry_id=? AND zh_tw<>''", (entry_id,)
+    )
+    return all(_edge_whitespace(row[0]) == wanted for row in rows)
 
 
 def _adopts_padded_spelling(kind: str, existing: str, incoming: str) -> bool:
@@ -403,6 +427,9 @@ class DbIngestTarget:
 
     def adopt_en(self, entry_id: int, en_us: str) -> None:
         self.conn.execute("UPDATE entry SET en_us=? WHERE id=?", (en_us, entry_id))
+
+    def translations_keep_edges(self, entry_id: int, en_us: str) -> bool:
+        return _translations_keep_edges(self.conn.execute, entry_id, en_us)
 
     def add_translation(
         self, entry_id: int, source: int, zh_tw: str, zh_cn: str
@@ -597,6 +624,9 @@ class PreviewIngestTarget:
 
     def adopt_en(self, entry_id: int, en_us: str) -> None:
         return None
+
+    def translations_keep_edges(self, entry_id: int, en_us: str) -> bool:
+        return _translations_keep_edges(self.query, entry_id, en_us)
 
     def add_translation(
         self, entry_id: int, source: int, zh_tw: str, zh_cn: str
