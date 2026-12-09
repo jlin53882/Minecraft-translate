@@ -567,33 +567,30 @@ def _slot_layout(
 def _slot_layouts_match(source: str, translated: str) -> bool:
     """兩側每個指令的欄位數是否一致（欄位不能挪到別的指令或別行）。
 
-    兩側都有的指令名稱依名稱比對（``/give``、``/time`` 換了行序也要跟著自己的指令）；
-    只有一側有的名稱（原文是翻譯過的指令名稱、譯文改回實際指令）依行序比對。
+    兩側都有的指令名稱，每次出現都依名稱比對（``/give``、``/time`` 換了行序也要跟著自己的
+    指令；出現次數不同時就是不一致，不能把多出來的一行當成改名）；只有一側有的名稱
+    （原文是翻譯過的指令名稱、譯文改回實際指令）依行序比對。
     """
     source_layout = _slot_layout(source, source_side=True)
     target_layout = _slot_layout(translated, source_side=False)
-    shared = Counter(name for name, _ in source_layout) & Counter(
-        name for name, _ in target_layout
-    )
+    shared = {name for name, _ in source_layout} & {name for name, _ in target_layout}
     source_named, source_rest = _split_layout(source_layout, shared)
     target_named, target_rest = _split_layout(target_layout, shared)
     return source_named == target_named and source_rest == target_rest
 
 
 def _split_layout(
-    layout: list[tuple[str | None, _LineShape]], shared: Counter[str | None]
+    layout: list[tuple[str | None, _LineShape]], shared: set[str | None]
 ) -> tuple[dict[str | None, list[_LineShape]], list[_LineShape]]:
     """依名稱比對的部分（兩側都有的指令，同名指令保留出現順序）與依行序比對的部分。
 
     同名的多行用法（``/team join <equipe>``、``/team leave``）依出現順序逐行比對，
     欄位不能從一行挪到另一行。
     """
-    budget = Counter(shared)
     named: dict[str | None, list[_LineShape]] = {}
     rest: list[_LineShape] = []
     for name, count in layout:
-        if budget[name] > 0:
-            budget[name] -= 1
+        if name in shared:
             named.setdefault(name, []).append(count)
         else:
             rest.append(count)
@@ -1036,7 +1033,37 @@ def _raw_spans(occurrences: tuple[FormatSpan, ...]) -> list[tuple[str, int, int]
 
 # 手冊 Markdown 中原樣顯示的文字：行內程式碼（開闔的反引號數量相同，````%s````）與連結目標
 _BACKTICK_RUN_RE = re.compile(r"`+")
-_LINK_TARGET_RE = re.compile(r"\]\([^)\n]*\)")
+
+
+def _link_target_regions(text: str) -> list[tuple[int, int]]:
+    """連結目標 ``](...)`` 的範圍：目標內成對的括號與跳脫的括號不結束目標，不跨行。"""
+    regions: list[tuple[int, int]] = []
+    start = text.find("](")
+    while start >= 0:
+        depth, position, end = 0, start + 2, None
+        while position < len(text):
+            char = text[position]
+            if char == "\\":
+                position += 2
+                continue
+            if char == "\n":
+                break
+            if char == "(":
+                depth += 1
+            elif char == ")":
+                if depth == 0:
+                    end = position + 1
+                    break
+                depth -= 1
+            position += 1
+        if end is None:
+            start = text.find("](", start + 2)
+            continue
+        regions.append((start, end))
+        start = text.find("](", end)
+    return regions
+
+
 _BLANK_LINE_RE = re.compile(r"\n[ \t]*\n")
 
 
@@ -1085,7 +1112,8 @@ def _code_span_regions(text: str) -> list[tuple[int, int]]:
 def _markdown_literal_regions(text: str) -> list[tuple[int, int]]:
     """手冊中原樣顯示的範圍（行內程式碼與連結目標），依起點排序並合併重疊。"""
     regions = _code_span_regions(text) if "`" in text else []
-    regions += [match.span() for match in _LINK_TARGET_RE.finditer(text)]
+    if "](" in text:
+        regions += _link_target_regions(text)
     merged: list[tuple[int, int]] = []
     for start, end in sorted(regions):
         if merged and start < merged[-1][1]:

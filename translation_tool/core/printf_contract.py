@@ -343,6 +343,9 @@ def _character(value: str | float | bool) -> str:
         return value
     if isinstance(value, bool) or not isinstance(value, int):
         raise TypeError("%c 只接受字元或整數碼位")
+    if 0xD800 <= value <= 0xDFFF:
+        # 單獨的代理碼位不是完整字元（Java 拋 IllegalFormatCodePointException），也無法傳給介面
+        raise ValueError("%c 不接受代理碼位")
     return chr(value)  # 超出碼位範圍時 chr 拋 ValueError／OverflowError
 
 

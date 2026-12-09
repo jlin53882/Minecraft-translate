@@ -379,11 +379,21 @@ def printf_advisory_categories(
     if not source or not translated or ("%" not in source and "%" not in translated):
         return frozenset()
     result = analyze_format_diagnostics(source, translated, kind=kind or "lang")
-    return frozenset(
-        item.category
-        for item in result.advisory_items
-        if item.category in QUALITY_ADVISORY_STATUSES
-    )
+    return _contract_advisory_categories(result.printf_contract)
+
+
+def _contract_advisory_categories(contract) -> frozenset[str]:
+    """參數契約的提示類別（與 ``advisory_items`` 的參數部分相同），不計算 reset 提示。"""
+    if contract is None:
+        return frozenset()
+    categories = set()
+    if contract.count_changes:
+        categories.add("argument_count")
+    if contract.reordered:
+        categories.add("argument_order")
+    if contract.status == "uncertain":
+        categories.add("format_uncertain")
+    return frozenset(categories & set(QUALITY_ADVISORY_STATUSES))
 
 
 def format_flag_statuses(
@@ -404,11 +414,7 @@ def format_flag_statuses(
         return frozenset({"consistent"})
     result = analyze_format_diagnostics(source, translated, kind=kind or "lang")
     mismatch = marked and bool(result.diagnostics or result.guide_issues)
-    advisories = {
-        item.category
-        for item in result.advisory_items
-        if item.category in QUALITY_ADVISORY_STATUSES
-    }
+    advisories = _contract_advisory_categories(result.printf_contract)
     return frozenset({"mismatch" if mismatch else "consistent", *advisories})
 
 

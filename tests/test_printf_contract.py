@@ -656,3 +656,44 @@ def test_escaped_backticks_do_not_open_code():
     assert _issues(source, "Value: \\`%s\\` then %d", "guide") == []
     # 沒有跳脫的反引號照常是程式碼
     assert "%s" in _issues("Use `%s` then %d", "用 %d", "guide")
+
+
+# ---- 第 16 輪：同名指令次數不同、括號的連結目標、%c 代理碼位、品質旗標不算 reset 提示 ----
+def test_repeated_command_slot_cannot_move_to_another_command():
+    source = "/give\n/time\n/give <amount>"
+    assert _issues(source, "/give\n/time\n/time <數量>")
+    assert _issues(source, "/give\n/time\n/give <數量>") == []
+
+
+def test_link_destination_with_balanced_parentheses_is_an_example():
+    source = "[A](folder(foo)/%s) [B](other/(bar)/%d)"
+    assert _issues(source, "[B](other/(bar)/%d) [A](folder(foo)/%s)", "guide") == []
+    escaped = "[A](x\\)%s) %d"
+    assert _issues(escaped, "%d [A](x\\)%s)", "guide") == []
+    # 連結目標外的參數照常比對
+    assert _issues("[A](a/(b)) %s %d", "[A](a/(b)) %d %s", "guide")
+
+
+def test_character_preview_rejects_surrogate_code_points():
+    from translation_tool.core.printf_contract import _character
+
+    with pytest.raises(ValueError, match="代理碼位"):
+        _character(0xD800)
+    assert _character(0x1F600) == "\U0001f600"
+
+
+def test_quality_flags_use_contract_advisories_only(monkeypatch):
+    from translation_tool.core import format_diagnostics
+    from translation_tool.translation_db.quality import format_flag_statuses
+
+    def fail(self):
+        raise AssertionError("品質旗標不需要 reset 提示")
+
+    monkeypatch.setattr(
+        format_diagnostics.FormatDiagnosticsResult, "_reset_advisories", fail
+    )
+    assert format_flag_statuses("%s %d", "%2$d %1$s") == {
+        "consistent",
+        "argument_order",
+    }
+    assert format_flag_statuses("§ca§r %s", "§c甲§r %s") == {"consistent"}
