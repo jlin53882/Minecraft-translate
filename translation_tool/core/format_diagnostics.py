@@ -18,6 +18,7 @@ from functools import cached_property
 from typing import Literal
 
 from translation_tool.core.format_tokens import (
+    PRINTF_SPEC,
     format_token_spans,
     token_category,
 )
@@ -440,8 +441,8 @@ def relaxed_reset_identifiers(
     return frozenset() if assessment.violations else frozenset(candidates)
 
 
-# printf 格式符號：``%s``、``%d``、``%1$s`` 等；``%%`` 是跳脫的百分號，不是參數
-_PRINTF_ARG_RE = re.compile(r"%(?:(\d+)\$)?([sdfxXeEgGcb])")
+# printf 格式符號（含旗標、寬度與精度）；``%%`` 是跳脫的百分號，不是參數
+_PRINTF_ARG_RE = re.compile(PRINTF_SPEC)
 
 
 def _printf_arguments(text: str) -> frozenset[tuple[int, str]] | None:

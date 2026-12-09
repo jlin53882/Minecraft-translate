@@ -11,8 +11,11 @@ from __future__ import annotations
 import re
 from collections import Counter
 
+# printf 格式符號：可選的參數編號、旗標、寬度與精度（``%5.2f``、``%1$-10s``）。
+# 不收空白旗標，避免把「50% de」這類一般文字誤認為 ``% d``。
+PRINTF_SPEC = r"%(?:(\d+)\$)?[-#+0,(]*\d*(?:\.\d+)?([sdfxXeEgGcb])"
 _SCAN_RE = re.compile(
-    r"§[0-9a-fk-orA-FK-OR]|%(?:\d+\$)?[sdfxXeEgGcb%]|\$\(|\{\d*\}|\\n|\n"
+    r"§[0-9a-fk-orA-FK-OR]|%%|" + PRINTF_SPEC + r"|\$\(|\{\d*\}|\\n|\n"
 )
 _TOOLTIP_PREFIX = "$(t:"
 _TOOLTIP_TOKEN = "$(t:…)"
@@ -85,4 +88,10 @@ def token_category(token: str) -> str:
     return "other"
 
 
-__all__ = ["format_token_spans", "format_tokens", "macro_end", "token_category"]
+__all__ = [
+    "PRINTF_SPEC",
+    "format_token_spans",
+    "format_tokens",
+    "macro_end",
+    "token_category",
+]

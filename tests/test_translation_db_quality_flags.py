@@ -942,6 +942,7 @@ _RULE_SNAPSHOT_CASES = (
     ("%s items", "%s 個物品", "lang", False),
     ("Crafted %s in %s", "已在 %2$s 內合成 %1$s", "lang", False),
     ("%s connector", "%1$s%2$s連接器", "lang", True),
+    ("%5.2f%% of %s", "%2$s 的 %1$5.2f%%", "lang", False),
     (
         "Use <link;chemicals;Nitrate Dust> now",
         "用<link;chemicals;硝酸鹽粉>",

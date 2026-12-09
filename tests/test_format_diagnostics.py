@@ -366,3 +366,24 @@ def test_positional_rewrite_with_different_arguments_is_still_reported(
 ):
     result = analyze_format_diagnostics(source, translated, kind="lang")
     assert [d for d in result.diagnostics if d.category == "placeholder"]
+
+
+def test_width_and_precision_printf_specifiers_are_tokens():
+    assert core_format_tokens("%5.2f %1$-10s %,d %%") == {
+        "%5.2f": 1,
+        "%1$-10s": 1,
+        "%,d": 1,
+        "%%": 1,
+    }
+    # 不收空白旗標：一般文字的百分比不是格式符號
+    assert not core_format_tokens("50% de chance, 5% off, 100%")
+
+
+def test_positional_rewrite_with_width_specifiers_is_not_a_format_issue():
+    source = "%5.2f%% chance of extra %s per degree below %d°C (cap x%5.2f)"
+    translated = "低於 %3$d°C 時每度有 %1$5.2f%% 機率額外獲得 %2$s（上限 x%4$5.2f）"
+    result = analyze_format_diagnostics(source, translated, kind="lang")
+    assert not [d for d in result.diagnostics if d.category == "placeholder"]
+    wrong_type = translated.replace("%4$5.2f", "%4$s")
+    result = analyze_format_diagnostics(source, wrong_type, kind="lang")
+    assert [d for d in result.diagnostics if d.category == "placeholder"]
