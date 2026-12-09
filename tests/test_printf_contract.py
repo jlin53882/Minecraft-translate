@@ -493,7 +493,7 @@ def test_flagged_spec_after_a_number_is_percentage_prose():
 
     assert _issues("100%+damage", "100% bonus damage") == []
     assert format_token_spans("100%+damage") == ()
-    assert format_token_spans("x 50%,d") == ()
+    assert format_token_spans("x 50%,dmg") == ()
     # 不接在數字後、或帶編號時照常是參數
     assert _issues("Bonus %+d", "加成")
     assert _issues("Bonus 5%1$+d", "加成")
@@ -520,3 +520,38 @@ def test_guide_inline_code_and_link_targets_are_not_argument_references():
     assert _issues(source, target, "lang")
     # 範例文字本身被拿掉仍由手冊分析器回報
     assert _issues(source, "文字用 `%s`", "guide")
+
+
+# ---- 第 12 輪：範例文字不被放寬、百分比文字不讓契約失準、預覽保留範例 ----------------
+def test_guide_literal_tokens_are_not_relaxed_by_runtime_equivalence():
+    source = "Value %s; example: `%d`"
+    target = "Value %1$s; example: `number`"
+    assert _issues(source, target, "guide") == ["%d"]
+    assert token_issues_for_kind(source, target, kind="guide")
+    # 範例文字原樣保留、只改執行期參數的編號寫法時仍放寬
+    assert _issues(source, "值 %1$s；範例：`%d`", "guide") == []
+
+
+def test_percentage_prose_does_not_make_the_contract_uncertain():
+    source = "100%+damage %s %d"
+    assert _issues(source, "100% 傷害 %d %s")  # 型別對調仍是硬錯誤
+    assert _issues(source, "100% 傷害 %2$d %1$s") == []  # 合法的換序
+    assert parse_printf(source).reliable
+
+
+def test_complete_spec_after_a_digit_without_continuation_is_an_argument():
+    assert _issues("Build 0%05d", "Build 0") == ["%05d"]
+    assert _issues("Build 0%05d items", "Build 0 個") == ["%05d"]
+    assert _issues("100%+damage", "100% bonus damage") == []
+
+
+def test_preview_keeps_guide_literal_percent_examples():
+    from translation_tool.core.format_diagnostics import printf_contract_for_kind
+
+    target = "值 %s；範例：`%%`"
+    contract = printf_contract_for_kind("Value %s; example: `%%`", target, "guide")
+    preview = simulate_printf(target, contract.target, {1: "A"})
+    assert preview.text == "值 A；範例：`%%`"
+    # 一般文字中的字面百分號照常顯示成 %
+    plain = parse_printf("%s 100%%")
+    assert simulate_printf("%s 100%%", plain, {1: "A"}).text == "A 100%"

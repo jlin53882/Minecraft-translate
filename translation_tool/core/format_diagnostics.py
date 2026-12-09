@@ -744,6 +744,8 @@ def relaxed_positional_identifiers(
     translated: str,
     differing: set[str],
     contract: PrintfContract | None = None,
+    *,
+    kind: str | None = None,
 ) -> frozenset[str]:
     """``differing`` 中只是編號寫法或語序不同、參數契約完全相同的 printf 格式符號。
 
@@ -753,11 +755,18 @@ def relaxed_positional_identifiers(
     提示人工確認。字面百分號與其他類別的差異不受影響；無法可靠解析時不放寬。
     """
     candidates = frozenset(item for item in differing if PRINTF_ARG_RE.fullmatch(item))
+    if candidates and format_kind_policy(kind).analyzer_name == "guide":
+        # 手冊的範例文字不參與契約，數量差異不能被執行期參數的等價抵銷
+        source_literal = _markdown_literal_tokens(source)
+        target_literal = _markdown_literal_tokens(translated)
+        candidates = frozenset(
+            item for item in candidates if source_literal[item] == target_literal[item]
+        )
     if not candidates:
         return frozenset()
     if contract is None:
-        contract = compare_printf_contract(source, translated)
-    return candidates if contract.equivalent else frozenset()
+        contract = printf_contract_for_kind(source, translated, kind)
+    return candidates if contract is not None and contract.equivalent else frozenset()
 
 
 def _analyze_guide_format(
@@ -990,6 +999,20 @@ def _mask_markdown_literals(text: str) -> str:
     return _MARKDOWN_LITERAL_RE.sub(lambda m: "\0" * len(m.group(0)), text)
 
 
+def _markdown_literal_tokens(text: str) -> Counter[str]:
+    """位在行內程式碼或連結目標內的格式 token（手冊範例文字）。"""
+    regions = [match.span() for match in _MARKDOWN_LITERAL_RE.finditer(text)]
+    if not regions:
+        return Counter()
+    starts = [start for start, _end in regions]
+    found: Counter[str] = Counter()
+    for token, start, end in format_token_spans(text):
+        slot = bisect_left(starts, start + 1) - 1
+        if slot >= 0 and end <= regions[slot][1]:
+            found[token] += 1
+    return found
+
+
 def printf_contract_for_kind(
     source: str, translated: str, kind: str | None
 ) -> PrintfContract | None:
@@ -1057,7 +1080,11 @@ def analyze_format_diagnostics(
     contract = _printf_contract_for(policy, analysis, source, translated)
     positional = (
         relaxed_positional_identifiers(
-            source, translated, {item.identifier for item in diagnostics}, contract
+            source,
+            translated,
+            {item.identifier for item in diagnostics},
+            contract,
+            kind=policy.kind,
         )
         if contract is not None
         else frozenset()

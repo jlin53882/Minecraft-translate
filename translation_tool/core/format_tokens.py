@@ -91,14 +91,28 @@ def _java_accepts_token(token: str) -> bool:
 
 
 def _percentage_prose(text: str, start: int, token: str) -> bool:
-    """緊接在數字後、未編號且帶旗標或寬度的寫法是百分比文字（``100%+damage``）。
+    """緊接在數字後、未編號且帶旗標或寬度、後面還接著字母或數字的寫法是百分比文字。
 
-    與字面百分號的規則一致（「10%-20%」不是 ``%-20%``）；帶編號的 ``%1$+d`` 照常辨識。
+    ``100%+damage`` 的 ``%+d`` 後面接著 ``amage``，是文字；``Build 0%05d`` 的 ``%05d``
+    在結尾（或後面是空白、標點）時仍是參數。與字面百分號的規則一致（「10%-20%」
+    不是 ``%-20%``）；帶編號的 ``%1$+d`` 照常辨識。
     """
     if start == 0 or not text[start - 1].isdigit() or "$" in token:
         return False
+    end = start + len(token)
+    if end >= len(text) or not text[end].isalnum():
+        return False
     match = _SPEC_PARTS_RE.fullmatch(token)
     return match is not None and bool(match.group(1) or match.group(2))
+
+
+def percentage_prose_at(text: str, start: int) -> bool:
+    """``text[start]`` 開始的 ``%`` 寫法是否被掃描器當成百分比文字（``100%+damage``）。
+
+    參數契約檢查無法解析的寫法時用它略過掃描器已判定為文字的部分。
+    """
+    match = _PRINTF_RE.match(text, start)
+    return match is not None and _percentage_prose(text, start, match.group(0))
 
 
 _TOOLTIP_PREFIX = "$(t:"
@@ -251,5 +265,6 @@ __all__ = [
     "java_accepts_spec",
     "macro_end",
     "mask_url_percent_escapes",
+    "percentage_prose_at",
     "token_category",
 ]

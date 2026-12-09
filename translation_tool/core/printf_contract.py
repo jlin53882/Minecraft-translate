@@ -29,6 +29,7 @@ from translation_tool.core.format_tokens import (
     format_token_spans,
     java_accepts_spec,
     mask_url_percent_escapes,
+    percentage_prose_at,
 )
 
 # printf 格式符號（含旗標、寬度與精度）；字面百分號 ``%%`` 不是參數
@@ -85,6 +86,8 @@ class PrintfParse:
     references: tuple[PrintfReference, ...]
     reliable: bool
     unmistakable: bool = False
+    # 解析時採用的字面百分號 ``(token, start, end)``；預覽只換這些位置，不重新掃描全文
+    literals: tuple[tuple[str, int, int], ...] = ()
 
     @cached_property
     def counts(self) -> Counter[tuple[int, str]]:
@@ -135,6 +138,7 @@ def parse_printf(
     text = text or ""
     scan = mask_url_percent_escapes(text)  # 網址的 %20、%C3 不算格式寫法
     references: list[PrintfReference] = []
+    literals: list[tuple[str, int, int]] = []
     reliable = True
     unmistakable = False
     sequential = 0
@@ -143,17 +147,22 @@ def parse_printf(
     def check_gap(start: int, end: int | None = None) -> None:
         nonlocal reliable, unmistakable
         gap = (start, len(text) if end is None else end)
-        if _UNSUPPORTED_FORMAT_RE.search(scan, *gap):
+        for found in _UNSUPPORTED_FORMAT_RE.finditer(scan, *gap):
+            if percentage_prose_at(scan, found.start()):
+                continue  # 掃描器已判定為百分比文字（``100%+damage``）
             reliable = False
             if not unmistakable and _UNMISTAKABLE_RE.search(scan, *gap):
                 unmistakable = True
+            return
 
     for token, start, end in format_token_spans(text) if spans is None else spans:
         check_gap(position, start)
         position = end
         match = PRINTF_ARG_RE.fullmatch(token)
         if match is None:
-            if token.startswith("%") and not _LITERAL_PERCENT_RE.fullmatch(token):
+            if _LITERAL_PERCENT_RE.fullmatch(token):
+                literals.append((token, start, end))
+            elif token.startswith("%"):
                 reliable = False  # 非 ASCII 數字編號等不透明 token
                 unmistakable = True
             continue
@@ -171,7 +180,7 @@ def parse_printf(
             spec = token[1:]
         references.append(PrintfReference(index, spec, token, start, end))
     check_gap(position)
-    return PrintfParse(tuple(references), reliable, unmistakable)
+    return PrintfParse(tuple(references), reliable, unmistakable, tuple(literals))
 
 
 def printf_arguments(text: str) -> Counter[tuple[int, str]] | None:
@@ -457,7 +466,13 @@ def simulate_printf(
     pieces: list[str] = []
     position = 0
     references = {item.start: item for item in parsed.references}
-    for token, start, end in format_token_spans(text):
+    # 只換解析時採用的位置（手冊行內程式碼等被排除的範例文字原樣保留）
+    spans = sorted(
+        [(item.token, item.start, item.end) for item in parsed.references]
+        + list(parsed.literals),
+        key=lambda span: span[1],
+    )
+    for token, start, end in spans:
         reference = references.get(start)
         if reference is not None:
             value = values.get(reference.index)

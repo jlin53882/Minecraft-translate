@@ -76,7 +76,7 @@ def token_issues_for_kind(
     relaxed = relaxed_reset_identifiers(source, translated, differing, kind=kind)
     if contract is not None:
         relaxed |= relaxed_positional_identifiers(
-            source, translated, differing, contract
+            source, translated, differing, contract, kind=kind
         )
     for token in relaxed:
         wanted.pop(token, None)
