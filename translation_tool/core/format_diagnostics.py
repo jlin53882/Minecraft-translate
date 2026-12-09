@@ -358,21 +358,47 @@ def _token_diagnostics(
 
 
 def _structure_diagnostics(
-    source: str, translated: str
+    source: str, translated: str, *, display_slots: bool = False
 ) -> tuple[FormatDiagnostic, ...]:
     """Markup tags, tag order and color codes.  Empty source has no structure to compare."""
     if not source:
         return ()
-    return (
-        *_markup_tag_diagnostics(source, translated),
-        *_color_code_diagnostics(source, translated),
+    markup = (
+        _markup_tag_diagnostics(source, translated)
+        if display_slots
+        else _marker_diagnostics(_MARKUP_TAG_RE, "markup", source, translated)
     )
+    return (*markup, *_color_code_diagnostics(source, translated))
 
 
 def _analyze_token_format(
     source: str,
     translated: str,
     newline_policy: NewlinePolicy,
+) -> FormatAnalysis:
+    """一般 token 格式：自訂標記逐字比對。"""
+    return _token_format_analysis(
+        source, translated, newline_policy, display_slots=False
+    )
+
+
+def _analyze_display_slot_format(
+    source: str,
+    translated: str,
+    newline_policy: NewlinePolicy,
+) -> FormatAnalysis:
+    """KubeJS／FTB 文字：可證明是顯示文字的尖括號欄位可以翻譯（見 ``_markup_tag_diagnostics``）。"""
+    return _token_format_analysis(
+        source, translated, newline_policy, display_slots=True
+    )
+
+
+def _token_format_analysis(
+    source: str,
+    translated: str,
+    newline_policy: NewlinePolicy,
+    *,
+    display_slots: bool,
 ) -> FormatAnalysis:
     source_occurrences = _token_occurrences(source)
     target_occurrences = _token_occurrences(translated)
@@ -387,7 +413,7 @@ def _analyze_token_format(
                 target_occurrences,
                 newline_policy=newline_policy,
             ),
-            *_structure_diagnostics(source, translated),
+            *_structure_diagnostics(source, translated, display_slots=display_slots),
         ),
     )
 
@@ -605,7 +631,31 @@ def _protected_tags(text: str, slots: Counter[str]) -> Counter[str]:
 def _markup_tag_diagnostics(
     source: str, translated: str
 ) -> tuple[FormatDiagnostic, ...]:
-    """自訂標記的數量差異；可證明是顯示文字的尖括號欄位可以翻譯，外部尖括號仍須保留。"""
+    """自訂標記的數量差異；可證明是顯示文字的尖括號欄位可以翻譯，外部尖括號仍須保留。
+
+    原文以 ``|`` 分隔、每個選項都是英數識別字的字面選項（``<show|set>``）是要照打的子指令，
+    譯文必須原樣保留；選項本身已是在地化文字（``<показать|установить>``）時照一般欄位處理。
+    """
+    alternatives = tuple(
+        item
+        for item in _marker_diagnostics(
+            _LITERAL_ALTERNATIVES_RE, "markup", source, translated
+        )
+        if item.direction == "missing"
+    )
+    return (*_display_slot_tag_diagnostics(source, translated), *alternatives)
+
+
+# 每個選項都是英數識別字、以 ``|`` 分隔的字面選項（``<show|set>``、``<on | off>``）
+_LITERAL_ALTERNATIVES_RE = re.compile(
+    r"<\s*[A-Za-z0-9_.:-]+(?:\s*\|\s*[A-Za-z0-9_.:-]+)+\s*>"
+)
+
+
+def _display_slot_tag_diagnostics(
+    source: str, translated: str
+) -> tuple[FormatDiagnostic, ...]:
+    """自訂標記的數量差異，扣除被翻譯的顯示欄位。"""
     diagnostics = _marker_diagnostics(_MARKUP_TAG_RE, "markup", source, translated)
     if not diagnostics:
         return diagnostics
@@ -618,7 +668,7 @@ def _markup_tag_diagnostics(
         return diagnostics
     if not _slot_layouts_match(source, translated):
         return diagnostics
-    # 兩側原樣保留的欄位（例如 ``<show|set>``）不參與比對，只看被改寫的欄位
+    # 兩側原樣保留的欄位不參與比對，只看被改寫的欄位
     kept = source_slots & target_slots
     source_slots -= kept
     target_slots -= kept
@@ -953,7 +1003,7 @@ _POLICIES: dict[str, FormatKindPolicy] = {
             "kubejs_script",
             "kubejs",
             "kubejs",
-            _analyze_token_format,
+            _analyze_display_slot_format,
             "hard",
             analyzer_name="token",
         )
@@ -963,7 +1013,7 @@ _POLICIES: dict[str, FormatKindPolicy] = {
             "kubejs_lang",
             "kubejs",
             "kubejs",
-            _analyze_token_format,
+            _analyze_display_slot_format,
             "hard",
             analyzer_name="token",
         )
@@ -973,7 +1023,7 @@ _POLICIES: dict[str, FormatKindPolicy] = {
             "ftb_quests",
             "ftbquests",
             "ftbquests",
-            _analyze_token_format,
+            _analyze_display_slot_format,
             "hard",
             analyzer_name="token",
         )
@@ -983,7 +1033,7 @@ _POLICIES: dict[str, FormatKindPolicy] = {
             "ftb_quest_lang",
             "ftbquests",
             "ftbquests",
-            _analyze_token_format,
+            _analyze_display_slot_format,
             "hard",
             analyzer_name="token",
         )

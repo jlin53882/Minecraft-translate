@@ -91,7 +91,7 @@ def _java_accepts_token(token: str) -> bool:
 
 
 def _percentage_prose(text: str, start: int, token: str) -> bool:
-    """緊接在數字後、未編號且帶旗標或寬度、後面還接著字母或數字的寫法是百分比文字。
+    """緊接在數字後、未編號且只帶旗標、後面還接著英文字母或數字的寫法是百分比文字。
 
     ``100%+damage`` 的 ``%+d`` 後面接著 ``amage``，是文字；``Build 0%05d`` 的 ``%05d``
     在結尾（或後面是空白、標點、非 ASCII 字元）時仍是參數。與字面百分號的規則一致（「10%-20%」
@@ -104,7 +104,14 @@ def _percentage_prose(text: str, start: int, token: str) -> bool:
         # 後面接中文單位（「0%02d秒」）時仍是補零的參數
         return False
     match = _SPEC_PARTS_RE.fullmatch(token)
-    return match is not None and bool(match.group(1) or match.group(2))
+    # 只有旗標、沒有寬度與精度（``%+d``、``%,d``）才可能是文字；``1%02dA`` 的 ``%02d``
+    # 帶寬度，是補零的參數
+    return (
+        match is not None
+        and bool(match.group(1))
+        and match.group(2) is None
+        and match.group(3) is None
+    )
 
 
 def percentage_prose_at(text: str, start: int) -> bool:

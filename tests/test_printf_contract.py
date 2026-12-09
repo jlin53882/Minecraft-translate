@@ -500,11 +500,11 @@ def test_flagged_spec_after_a_number_is_percentage_prose():
 
 
 def test_unpaired_bracket_in_command_usage_is_reported():
-    assert _issues("/foo <label>", "/foo <<label_localized>")
-    assert _issues("/foo <label>", "/foo <標籤>>")
-    assert _issues("/foo <label>", "/foo <標籤>") == []
+    assert _issues("/foo <label>", "/foo <<label_localized>", "kubejs_lang")
+    assert _issues("/foo <label>", "/foo <標籤>>", "kubejs_lang")
+    assert _issues("/foo <label>", "/foo <標籤>", "kubejs_lang") == []
     # 原文本來就有的落單括號（``->``）保留時照常通過
-    assert _issues("/foo <label> -> b", "/foo <標籤> -> 乙") == []
+    assert _issues("/foo <label> -> b", "/foo <標籤> -> 乙", "kubejs_lang") == []
 
 
 def test_guide_inline_code_and_link_targets_are_not_argument_references():
@@ -567,8 +567,8 @@ def test_double_backtick_code_span_is_not_an_argument():
 @pytest.mark.parametrize("brk", ["\\n", "\r", "\r\n", "\n"])
 def test_command_slots_stay_on_their_lines_across_break_forms(brk):
     source = f"/give <recipient>{brk}/time set day"
-    assert _issues(source, f"/give{brk}/time set day <destination>")
-    assert _issues(source, f"/give <收件人>{brk}/time set day") == []
+    assert _issues(source, f"/give{brk}/time set day <destination>", "kubejs_lang")
+    assert _issues(source, f"/give <收件人>{brk}/time set day", "kubejs_lang") == []
 
 
 def test_percentage_range_after_non_ascii_digits_is_prose():
@@ -593,8 +593,8 @@ def test_preview_uses_java_utf16_lengths():
 # ---- 第 14 輪：子指令、跨行程式碼、網址內的 conversion、反引號掃描成本 ----------------
 def test_slots_follow_their_subcommand():
     source = "/time set <value>\n/time query daytime"
-    assert _issues(source, "/time query <數值>\n/time set")
-    assert _issues(source, "/time set <數值>\n/time query daytime") == []
+    assert _issues(source, "/time query <數值>\n/time set", "kubejs_lang")
+    assert _issues(source, "/time set <數值>\n/time query daytime", "kubejs_lang") == []
 
 
 def test_multiline_code_span_is_a_guide_example():
@@ -661,8 +661,8 @@ def test_escaped_backticks_do_not_open_code():
 # ---- 第 16 輪：同名指令次數不同、括號的連結目標、%c 代理碼位、品質旗標不算 reset 提示 ----
 def test_repeated_command_slot_cannot_move_to_another_command():
     source = "/give\n/time\n/give <amount>"
-    assert _issues(source, "/give\n/time\n/time <數量>")
-    assert _issues(source, "/give\n/time\n/give <數量>") == []
+    assert _issues(source, "/give\n/time\n/time <數量>", "kubejs_lang")
+    assert _issues(source, "/give\n/time\n/give <數量>", "kubejs_lang") == []
 
 
 def test_link_destination_with_balanced_parentheses_is_an_example():
@@ -697,3 +697,36 @@ def test_quality_flags_use_contract_advisories_only(monkeypatch):
         "argument_order",
     }
     assert format_flag_statuses("§ca§r %s", "§c甲§r %s") == {"consistent"}
+
+
+# ---- 第 17 輪：帶寬度的參數、字面選項、顯示欄位只限 KubeJS／FTB --------------------------
+def test_width_bearing_argument_after_digit_is_not_prose():
+    assert _issues("Stage 1%02dA: %s", "Stage 1%02dA: %2$s") == []
+    assert _issues("Stage 1%02dA: %s", "Stage 1A: %s")
+    assert _issues("Deal 100%+damage %s", "造成 100%+damage %s") == []
+
+
+def test_command_alternatives_are_protected_syntax():
+    source = "/tbalignment <jogador> <show|set> <quantidade>"
+    assert _issues(source, "/tbalignment <玩家> <動作> <數值>", "kubejs_lang")
+    assert _issues(source, "/tbalignment <玩家> <show|set> <數值>", "kubejs_lang") == []
+    assert _issues(
+        "/tbalignment <jogador> <show|set>", "/tbalignment <玩家>", "kubejs_lang"
+    )
+
+
+def test_display_slots_are_translatable_only_in_kubejs_and_ftb_text():
+    assert _issues("Hit <TargetName>", "攻擊 <目標>") == ["<TargetName>"]
+    assert _issues("/teach <alvo>", "/teach <目標>") == ["<alvo>"]
+    for kind in ("kubejs_lang", "kubejs_script", "ftb_quests", "ftb_quest_lang"):
+        assert _issues("<Desligado>", "<關閉>", kind) == []
+        assert _issues("/teach <alvo>", "/teach <目標>", kind) == []
+
+
+def test_localized_alternatives_in_source_stay_translatable():
+    # 模組包的在地化原文：選項本身是顯示文字，不是要照打的子指令
+    source = "Настраивает\n/tbalignment <игрок> <показать|установить> <значение>"
+    target = "設定\n/tbalignment <玩家> <show|set> <數值>"
+    assert _issues(source, target, "kubejs_lang") == []
+    pt = "/%s <informações | reativar | centro>"
+    assert _issues(pt, "/%s <資訊 | 重新啟用 | 中心>", "kubejs_lang") == []
