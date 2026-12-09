@@ -171,3 +171,31 @@ def test_simulate_formats_supported_specs():
 def test_simulate_refuses_unparseable_text():
     preview = simulate_printf("%S %s", parse_printf("%S %s"), {})
     assert preview.text is None and preview.reason
+
+
+# ---------- codex 審查第三輪 ----------
+
+
+@pytest.mark.parametrize(
+    ("source", "translated"),
+    [
+        ("%١$s", "文字"),  # 非 ASCII 數字編號仍逐一比對
+        ("50%١$% off", "九五折"),
+    ],
+)
+def test_round3_opaque_numbered_tokens_stay_protected(source, translated):
+    assert translation_issues(source, translated, kind="lang")
+    assert token_issues_for_kind(source, translated, kind="lang")
+
+
+@pytest.mark.parametrize("text", ["%S", "Line%nBreak", "%<s", "%tY"])
+def test_round3_unsupported_only_text_is_flagged_uncertain(text):
+    result = analyze_format_diagnostics(text, text, kind="lang")
+    assert not result.has_issues
+    assert [item.category for item in result.advisory_items] == ["format_uncertain"]
+
+
+def test_round3_preview_bounds_width_and_precision():
+    for text in ("%999999s", "%.999999f", "%999999%", "%-999999%"):
+        preview = simulate_printf(text, parse_printf(text), {})
+        assert preview.text is None, text

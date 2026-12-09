@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import flet as ft
 
 from app.services_impl.moddb_format_diff_service import (
@@ -53,7 +55,8 @@ def _parse_value(raw: str, sample: str | float | bool) -> str | int | float | bo
 class PrintfMappingPanel:
     """顯示兩側參數編號、格式描述、引用次數與順序，並以模擬值預覽顯示結果。"""
 
-    def __init__(self) -> None:
+    def __init__(self, on_change: Callable[[], None] | None = None) -> None:
+        self._on_change = on_change
         self._result: FormatDiagnosticsResult | None = None
         self._values: dict[int, str | int | float | bool] = {}
         self._built_for: FormatDiagnosticsResult | None = None
@@ -94,6 +97,8 @@ class PrintfMappingPanel:
         self.box.visible = bool(self.row.value) and self.control.visible
         if self.box.visible:
             self._build()
+        if self._on_change is not None:
+            self._on_change()
 
     # ---------- 內容 ----------
 

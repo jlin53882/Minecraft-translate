@@ -105,3 +105,16 @@ def test_shared_viewer_hosts_the_panel():
     assert viewer.printf.control in viewer.control.controls
     assert viewer.printf.control.visible
     assert "【參數順序調換】" in viewer.summary.value
+
+
+def test_review_component_used_by_entry_screens_hosts_the_panel():
+    from app.views.moddb.format_diff_review import FormatDiffReview
+
+    review = FormatDiffReview(context_label="條目校對")
+    review.render("Crafted %s in %s", "已在 %2$s 內合成 %1$s")
+    controls = review.control.content.controls
+    assert review.printf.control in controls
+    assert review.printf.control.visible
+    review.printf.row.value = True
+    review.printf._toggle()  # 未掛上頁面時切換不拋例外
+    assert review.printf.source_preview.value == "Crafted 參數 1 in 參數 2"

@@ -26,6 +26,7 @@ from app.views.moddb.format_issue_rendering import (
     diagnostic_tone,
     highlight_targets,
 )
+from app.views.moddb.printf_mapping_panel import PrintfMappingPanel
 from app.views.moddb.source_text_label import ENGLISH_SOURCE_LABEL
 
 
@@ -146,6 +147,8 @@ class FormatDiffReview:
             on_change=self._toggle_highlight,
         )
         self.body = ft.Column(spacing=10)
+        # printf 參數對應與模擬預覽：有參數時才出現，展開時才建立內容
+        self.printf = PrintfMappingPanel(on_change=self._push)
         self._edit_column = ft.Column(
             spacing=12, horizontal_alignment=ft.CrossAxisAlignment.STRETCH
         )
@@ -367,9 +370,11 @@ class FormatDiffReview:
         comparison_panels = [target_panel]
         if self.show_source:
             comparison_panels.insert(0, source_panel)
+        self.printf.update(result)
         return [
             issue_summary,
             *_advisory_rows(result),
+            self.printf.control,
             ft.Row(
                 comparison_panels,
                 spacing=10,

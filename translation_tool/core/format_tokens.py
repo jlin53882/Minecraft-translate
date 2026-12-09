@@ -24,12 +24,17 @@ PRINTF_SPEC = (
 )
 # 字面百分號：``%%``、帶編號的 ``%1$%`` 與帶寬度的 ``%5%``／``%-5%``
 # （不消耗參數，但顯示的 % 仍須逐一保留）
-_LITERAL_PERCENT = r"%(?:[0-9]+\$)?(?:-?[1-9][0-9]*)?%"
+LITERAL_PERCENT = r"%(?:[0-9]+\$)?(?:-?[1-9][0-9]*)?%"
+# 非 ASCII 數字編號（``%١$s``、``%١$%``）：不是可解析的參數，但仍當成不透明 token
+# 逐一比對，譯文拿掉或改寫時照樣回報
+_OPAQUE_NUMBERED = r"%\d+\$[sdfxXeEgGcb%]"
 _SCAN_RE = re.compile(
     r"§[0-9a-fk-orA-FK-OR]|"
-    + _LITERAL_PERCENT
+    + LITERAL_PERCENT
     + "|"
     + PRINTF_SPEC
+    + "|"
+    + _OPAQUE_NUMBERED
     + r"|\$\(|\{\d*\}|\\n|\n"
 )
 _TOOLTIP_PREFIX = "$(t:"
@@ -104,6 +109,7 @@ def token_category(token: str) -> str:
 
 
 __all__ = [
+    "LITERAL_PERCENT",
     "PRINTF_SPEC",
     "format_token_spans",
     "format_tokens",

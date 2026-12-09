@@ -161,7 +161,7 @@ View 不自行判斷格式，一律透過 `app/services_impl/moddb_format_diff_s
 格式碼語意與 reset 政策見 [Minecraft 格式碼文件](../minecraft-format.md)。畫面端的分工：
 
 - `format_issue_rendering`：`highlight_targets` 依缺少／多出選出要標示的一側，`editor_hint_notes` 產生編輯框下方提示（阻擋問題、可重排換行、需人工確認；提示文字取自 `FormatAdvisory.display`，帶類別標籤）。
-- `printf_mapping_panel`：`PrintfMappingPanel` 附在 `FormatDiffViewer` 下方，資料只取自 `FormatDiagnosticsResult.printf_contract`（不掃描全文、不計算參數編號）。收合時不建立內容，同一份診斷結果只建立一次；修改模擬值只呼叫 `simulate_printf` 重畫兩側預覽，不重新分析、不寫入資料庫、不發 AI 請求。
+- `printf_mapping_panel`：`PrintfMappingPanel` 附在 `FormatDiffReview`（條目校對、AI 修復審查、其他原文編輯）與 `FormatDiffViewer` 的差異預覽中，資料只取自 `FormatDiagnosticsResult.printf_contract`（不掃描全文、不計算參數編號）。收合時不建立內容，同一份診斷結果只建立一次；修改模擬值只呼叫 `simulate_printf` 重畫兩側預覽，不重新分析、不寫入資料庫、不發 AI 請求。
 - 條目校對與其他原文編輯區的 `MinecraftTextPreview.render` 以該列的 `kind` 與原文呼叫 `ampersand_formatting`（`app/services_impl/minecraft_format_service.py`），再交給 `mc_text_spans`。
 - `editor_drafts`：`EditorDraftStore` 保存未寫入的編輯框內容，`mark_saved` 讓剛寫入但未生效（來源優先序）的文字不被當成草稿；`editor_target_label` 決定譯文面板標題。
 - `EntriesPanel.apply_refresh_snapshot` 在目前條目的資料列改變時重建編輯區，讓輸入框、診斷、高亮與預覽對應同一份資料。

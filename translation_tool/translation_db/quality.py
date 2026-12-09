@@ -359,14 +359,53 @@ def quality_state(
     return ("whitespace" if note else "consistent"), issues, note
 
 
+def printf_advisory_categories(
+    source: str, translated: str, *, kind: str | None = None
+) -> frozenset[str]:
+    """參數相關的非阻擋提示類別（次數變動、順序調換、無法可靠解析），一次分析取得全部。
+
+    沒有 ``%`` 時直接回傳空集合，不做完整分析。
+    """
+    if not source or not translated or ("%" not in source and "%" not in translated):
+        return frozenset()
+    result = analyze_format_diagnostics(source, translated, kind=kind or "lang")
+    return frozenset(
+        item.category
+        for item in result.advisory_items
+        if item.category in QUALITY_ADVISORY_STATUSES
+    )
+
+
+def format_flag_statuses(
+    source: str, translated: str, *, kind: str | None = None
+) -> frozenset[str]:
+    """品質旗標重算用：``mismatch`` 或 ``consistent``，加上參數提示類別，一次分析取得。
+
+    與 ``matches_quality`` 對這些狀態的判斷相同（含沒有任何格式標記時的快速路徑），
+    只是不必為每個狀態各分析一次。
+    """
+    if not source or not translated:
+        return frozenset()
+    policy = format_kind_policy(kind)
+    marked = policy.has_structured_marks or (
+        has_format_structure_marks(source) or has_format_structure_marks(translated)
+    )
+    if not marked and "%" not in source and "%" not in translated:
+        return frozenset({"consistent"})
+    result = analyze_format_diagnostics(source, translated, kind=kind or "lang")
+    mismatch = marked and bool(result.diagnostics or result.guide_issues)
+    advisories = {
+        item.category
+        for item in result.advisory_items
+        if item.category in QUALITY_ADVISORY_STATUSES
+    }
+    return frozenset({"mismatch" if mismatch else "consistent", *advisories})
+
+
 def has_printf_advisory(
     source: str, translated: str, category: str, *, kind: str | None = None
 ) -> bool:
-    """參數相關的非阻擋提示（次數變動、順序調換、無法可靠解析）；沒有 ``%`` 時直接略過。"""
-    if not source or not translated or ("%" not in source and "%" not in translated):
-        return False
-    result = analyze_format_diagnostics(source, translated, kind=kind or "lang")
-    return result.has_advisory(category)
+    return category in printf_advisory_categories(source, translated, kind=kind)
 
 
 def matches_quality(

@@ -22,7 +22,10 @@ import sqlite3
 from collections.abc import Iterable
 
 from translation_tool.translation_db.models import QualityFilter
-from translation_tool.translation_db.quality import matches_quality
+from translation_tool.translation_db.quality import (
+    format_flag_statuses,
+    matches_quality,
+)
 
 # 旗標定義版本；``quality.py``／``guide_format.py`` 的判斷結果改變時遞增
 # （``tests/test_translation_db_quality_flags.py`` 的規則快照會在規則改變時失敗提醒）。
@@ -68,7 +71,6 @@ BITS = {
     "argument_order": 256,
     "format_uncertain": 512,
 }
-_ADVISORY_STATUSES = ("argument_count", "argument_order", "format_uncertain")
 # 生效譯文與非空原文逐字相同（「同原文」狀態與 AI 同原文重翻）；不是品質狀態，不在 BITS
 SAME_AS_SOURCE = 64
 # 每批重算的條目數：初次安裝 70 萬條目時分批提交，中斷後下次開啟從剩下的待重算條目接續
@@ -139,17 +141,13 @@ def compute(
     for status in ("missing_translation", "whitespace"):
         if matches_quality(source, translated, _FILTERS[status], key, kind=kind):
             flags |= BITS[status]
-    # 兩者都要求原文與譯文非空，且 token 計數不同即不一致、相同即一致：互斥
-    if matches_quality(source, translated, _FILTERS["mismatch"], key, kind=kind):
-        flags |= BITS["mismatch"]
-    elif matches_quality(source, translated, _FILTERS["consistent"], key, kind=kind):
-        flags |= BITS["consistent"]
+    # 「不一致／一致」互斥，與三個參數提示共用一次格式分析
+    # （結果與逐狀態呼叫 ``matches_quality`` 相同，見 ``_reference`` 與 ``verify``）
+    statuses = format_flag_statuses(source, translated, kind=kind)
+    for status in statuses:
+        flags |= BITS[status]
     if source:
         for status in ("species_name", "species_format"):
-            if matches_quality(source, translated, _FILTERS[status], key, kind=kind):
-                flags |= BITS[status]
-    if "%" in source or "%" in translated:
-        for status in _ADVISORY_STATUSES:
             if matches_quality(source, translated, _FILTERS[status], key, kind=kind):
                 flags |= BITS[status]
     return flags

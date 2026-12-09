@@ -59,7 +59,7 @@ class FormatDiffViewer:
             visible=False,
         )
         # printf 參數對應與模擬預覽：有參數時才出現，展開時才建立內容
-        self.printf = PrintfMappingPanel()
+        self.printf = PrintfMappingPanel(on_change=on_toggle)
         self.control = ft.Column(
             [self.summary, self.row, self.box, self.printf.control], spacing=6
         )

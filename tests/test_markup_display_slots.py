@@ -47,3 +47,12 @@ def test_display_slots_can_be_translated(source, translated):
 def test_control_tags_and_broken_structure_are_still_reported(source, translated):
     result = analyze_format_diagnostics(source, translated, kind=KIND)
     assert result.has_issues
+
+
+def test_paired_tags_with_spacing_are_not_command_slots():
+    source = "/cmd <widget>text</widget >"
+    translated = "/cmd <other>text</widget >"
+    assert analyze_format_diagnostics(source, translated, kind=KIND).has_issues
+    assert analyze_format_diagnostics(
+        "/cmd <slot/>", "/cmd <欄位/>", kind=KIND
+    ).has_issues

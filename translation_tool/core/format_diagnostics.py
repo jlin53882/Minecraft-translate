@@ -493,17 +493,23 @@ def _display_slots(text: str, *, source_side: bool) -> list[str]:
     或欄位位在指令用法行（``/teach <alvo>``）。已知控制標記與成對的開闔標記一律排除。
     """
     stripped = text.strip()
+    # 成對標記的名稱以標記掃描器判斷（``</widget >`` 這類寫法也算結尾標記）
+    closing = {
+        _tag_name(m.group(0)).lower()
+        for m in _MARKUP_TAG_RE.finditer(text)
+        if m.group(0).startswith("</")
+    }
     slots: list[str] = []
     for line in text.split("\n"):
         command = _COMMAND_LINE_RE.match(line) is not None
         for match in _BRACKET_SLOT_RE.finditer(line):
             slot = match.group(0)
-            name = _tag_name(slot)
-            if name.lower() in _CONTROL_TAG_NAMES or f"</{name}>" in text:
+            name = _tag_name(slot).lower()
+            if slot.endswith("/>") or name in _CONTROL_TAG_NAMES or name in closing:
                 continue
             if command:
                 slots.append(slot)
-            elif slot == stripped and (not source_side or name[:1].isupper()):
+            elif slot == stripped and (not source_side or slot[1:2].isupper()):
                 # 原文的單一標籤只在以大寫開頭時（顯示用的字詞，不是 ``<player>`` 這類
                 # 小寫識別字或執行期佔位符）才算；譯文端只要保留外部尖括號
                 slots.append(slot)
@@ -870,6 +876,29 @@ def format_kind_policy(kind: str | None) -> FormatKindPolicy:
     )
 
 
+def _raw_spans(occurrences: tuple[FormatSpan, ...]) -> list[tuple[str, int, int]]:
+    return [(item.token, item.start, item.end) for item in occurrences]
+
+
+def _printf_contract_for(
+    policy: FormatKindPolicy, analysis: FormatAnalysis, source: str, translated: str
+) -> PrintfContract | None:
+    """有 ``%`` 時建立兩側的參數契約（即使 token 數量相同也要比對，``%s %d`` → ``%d %s``）。
+
+    一般 token 分析器的出現位置就是共用掃描結果，直接沿用、不再掃描一次。
+    """
+    if "%" not in source and "%" not in translated:
+        return None
+    if policy.analyzer_name != "token":
+        return compare_printf_contract(source, translated)
+    return compare_printf_contract(
+        source,
+        translated,
+        source_spans=_raw_spans(analysis.source_occurrences),
+        target_spans=_raw_spans(analysis.target_occurrences),
+    )
+
+
 def analyze_format_diagnostics(
     source: str,
     translated: str,
@@ -899,11 +928,7 @@ def analyze_format_diagnostics(
         kind=policy.kind,
     )
     # 有 % 才可能有參數：即使 token 數量完全相同也要比對契約（``%s %d`` → ``%d %s``）
-    contract = (
-        compare_printf_contract(source, translated)
-        if "%" in source or "%" in translated
-        else None
-    )
+    contract = _printf_contract_for(policy, analysis, source, translated)
     positional = (
         relaxed_positional_identifiers(
             source, translated, {item.identifier for item in diagnostics}, contract

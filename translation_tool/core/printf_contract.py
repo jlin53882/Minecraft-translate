@@ -17,12 +17,16 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from functools import cached_property
 from typing import Literal
 
-from translation_tool.core.format_tokens import PRINTF_SPEC, format_token_spans
+from translation_tool.core.format_tokens import (
+    LITERAL_PERCENT,
+    PRINTF_SPEC,
+    format_token_spans,
+)
 
 # printf 格式符號（含旗標、寬度與精度）；字面百分號 ``%%`` 不是參數
 PRINTF_ARG_RE = re.compile(PRINTF_SPEC)
@@ -67,10 +71,16 @@ class PrintfReference:
 
 @dataclass(frozen=True)
 class PrintfParse:
-    """一段文字的解析結果；``reliable`` 為 False 時 ``references`` 只是辨識得出的部分。"""
+    """一段文字的解析結果；``reliable`` 為 False 時 ``references`` 只是辨識得出的部分。
+
+    ``unmistakable`` 表示文字含有明確的格式寫法、只是不在支援範圍（``%S``、``%n``、
+    ``%tY``、``%<s``、帶編號的不支援 conversion、非 ASCII 數字編號）；只有「50% de」
+    這類可能是一般百分比文字的寫法時為 False。
+    """
 
     references: tuple[PrintfReference, ...]
     reliable: bool
+    unmistakable: bool = False
 
     @cached_property
     def counts(self) -> Counter[tuple[int, str]]:
@@ -85,8 +95,20 @@ class PrintfParse:
         return {index: frozenset(items) for index, items in found.items()}
 
 
-def parse_printf(text: str) -> PrintfParse:
+# 明確的格式寫法（不會是一般百分比文字）：大寫字串、換行、日期時間、相對參照、帶編號
+_UNMISTAKABLE_RE = re.compile(
+    r"%<|%\d+\$|%[-#+0,(]*(?:[1-9]\d*)?(?:\.\d+)?(?:[tT][A-Za-z]|[Sn])"
+)
+_LITERAL_PERCENT_RE = re.compile(LITERAL_PERCENT)
+
+
+def parse_printf(
+    text: str, spans: Iterable[tuple[str, int, int]] | None = None
+) -> PrintfParse:
     """依共用 token 掃描結果解析參數引用。
+
+    ``spans`` 是同一段文字已掃描好的 ``(token, start, end)``（格式診斷傳入分析器的結果，
+    避免重複掃描）；省略時自行呼叫 ``format_token_spans``。
 
     - ``%%`` 與 Patchouli 巨集已被掃描器整段消耗，``%%s`` 的後半與巨集內文字不是參數。
     - 未編號的符號依出現順序編號，明確編號不推進順序計數（與 Java Formatter、
@@ -96,19 +118,32 @@ def parse_printf(text: str) -> PrintfParse:
     text = text or ""
     references: list[PrintfReference] = []
     reliable = True
+    unmistakable = False
     sequential = 0
     position = 0
-    for token, start, end in format_token_spans(text):
-        if reliable and _UNSUPPORTED_FORMAT_RE.search(text, position, start):
+
+    def check_gap(start: int, end: int | None = None) -> None:
+        nonlocal reliable, unmistakable
+        gap = (start, len(text) if end is None else end)
+        if _UNSUPPORTED_FORMAT_RE.search(text, *gap):
             reliable = False
+            if not unmistakable and _UNMISTAKABLE_RE.search(text, *gap):
+                unmistakable = True
+
+    for token, start, end in format_token_spans(text) if spans is None else spans:
+        check_gap(position, start)
         position = end
         match = PRINTF_ARG_RE.fullmatch(token)
         if match is None:
+            if token.startswith("%") and not _LITERAL_PERCENT_RE.fullmatch(token):
+                reliable = False  # 非 ASCII 數字編號等不透明 token
+                unmistakable = True
             continue
         explicit = match.group(1)
         if explicit:
             if len(explicit) > _MAX_ARGUMENT_INDEX_DIGITS or int(explicit) < 1:
                 reliable = False
+                unmistakable = True
                 continue
             index = int(explicit)
             spec = token[len(explicit) + 2 :]
@@ -117,9 +152,8 @@ def parse_printf(text: str) -> PrintfParse:
             index = sequential
             spec = token[1:]
         references.append(PrintfReference(index, spec, token, start, end))
-    if reliable and _UNSUPPORTED_FORMAT_RE.search(text, position):
-        reliable = False
-    return PrintfParse(tuple(references), reliable)
+    check_gap(position)
+    return PrintfParse(tuple(references), reliable, unmistakable)
 
 
 def printf_arguments(text: str) -> Counter[tuple[int, str]] | None:
@@ -156,7 +190,9 @@ class PrintfContract:
     def status(self) -> ContractStatus:
         has_references = bool(self.source.references or self.target.references)
         if not (self.source.reliable and self.target.reliable):
-            return "uncertain" if has_references else "none"
+            # 只有「50% de」這類可能是一般文字的寫法、又沒有任何參數時不提示
+            unmistakable = self.source.unmistakable or self.target.unmistakable
+            return "uncertain" if has_references or unmistakable else "none"
         if not has_references:
             return "none"
         return "equivalent" if self.source.specs == self.target.specs else "mismatch"
@@ -225,13 +261,23 @@ class PrintfContract:
         return "含無法可靠解析的格式寫法（例如 %S、%n、% d、%<s），參數編號與順序未核對"
 
 
-def compare_printf_contract(source: str, translated: str) -> PrintfContract:
-    return PrintfContract(parse_printf(source), parse_printf(translated))
+def compare_printf_contract(
+    source: str,
+    translated: str,
+    *,
+    source_spans: Iterable[tuple[str, int, int]] | None = None,
+    target_spans: Iterable[tuple[str, int, int]] | None = None,
+) -> PrintfContract:
+    return PrintfContract(
+        parse_printf(source, source_spans), parse_printf(translated, target_spans)
+    )
 
 
 # ---------- 校對畫面用的模擬預覽（不執行任何文字，只做有限的格式化） ----------
 
 _PREVIEW_SPEC = re.compile(r"([-#+0,(]*)([0-9]*)(?:\.([0-9]+))?([sdfxXeEgGcb])")
+# 預覽的寬度與精度上限：來自語系檔的數字可能很大，超過就不模擬、顯示原 token
+_PREVIEW_MAX_WIDTH = 200
 
 
 def default_sample_value(conversion: str, index: int) -> str | int | float:
@@ -245,40 +291,62 @@ def default_sample_value(conversion: str, index: int) -> str | int | float:
     return f"參數 {index}"
 
 
+def _format_text(
+    conversion: str,
+    value: str | float | bool,
+    align: str,
+    width: str,
+    precision: str | None,
+) -> str:
+    """字串類 conversion（``s``、``b``、``c``）：依寬度對齊、精度截斷。"""
+    if conversion == "b":
+        text = "true" if value else "false"
+    elif conversion == "c":
+        text = str(value)[:1]
+    else:
+        text = str(value)
+        if precision:
+            text = text[: int(precision)]
+    return format(text, f"{align}{width}")
+
+
+def _format_number(
+    conversion: str,
+    value: str | float | bool,
+    flags: str,
+    width: str,
+    precision: str | None,
+) -> str:
+    """數值類 conversion（``d x X f e E g G``）：處理 ``+``、``,``、``0``、``-`` 旗標。"""
+    sign = "+" if "+" in flags else ""
+    group = "," if "," in flags else ""
+    if conversion in "dxX":
+        body = f"{width}{group}{conversion}"
+        number: int | float = int(value)
+    else:
+        digits = precision if precision is not None else "6"
+        body = f"{width}{group}.{digits}{conversion}"
+        number = float(value)
+    if "0" in flags and "-" not in flags:
+        return format(number, f"{sign}0{body}")
+    return format(number, f"{'<' if '-' in flags else '>'}{sign}{body}")
+
+
 def _format_one(spec: str, value: str | float | bool) -> str | None:
+    """以 Python 格式化模擬一個 printf 參數；不支援或超出上限時回傳 None。"""
     match = _PREVIEW_SPEC.fullmatch(spec)
     if match is None:
         return None
     flags, width, precision, conversion = match.groups()
+    if int(width or 0) > _PREVIEW_MAX_WIDTH or int(precision or 0) > _PREVIEW_MAX_WIDTH:
+        return None
     if "(" in flags or "#" in flags:
         return None  # 不常見的旗標不模擬，顯示原 token
-    align = "<" if "-" in flags else ">"
-    sign = "+" if "+" in flags else ""
-    group = "," if "," in flags else ""
-    zero = "0" if "0" in flags and "-" not in flags else ""
     try:
-        if conversion in "sS":
-            text = str(value)
-            if precision:
-                text = text[: int(precision)]
-            return format(text, f"{align}{width}")
-        if conversion == "b":
-            text = "true" if value else "false"
-            return format(text, f"{align}{width}")
-        if conversion == "c":
-            return format(str(value)[:1], f"{align}{width}")
-        if conversion in "dxX":
-            number = int(value)
-            kind = {"d": "d", "x": "x", "X": "X"}[conversion]
-            if zero:
-                return format(number, f"{sign}0{width}{group}{kind}")
-            return format(number, f"{align}{sign}{width}{group}{kind}")
-        number = float(value)
-        digits = precision if precision is not None else "6"
-        kind = {"f": "f", "e": "e", "E": "E", "g": "g", "G": "G"}[conversion]
-        if zero:
-            return format(number, f"{sign}0{width}{group}.{digits}{kind}")
-        return format(number, f"{align}{sign}{width}{group}.{digits}{kind}")
+        if conversion in "sSbc":
+            align = "<" if "-" in flags else ">"
+            return _format_text(conversion, value, align, width, precision)
+        return _format_number(conversion, value, flags, width, precision)
     except (TypeError, ValueError):
         return None
 
@@ -315,12 +383,12 @@ def simulate_printf(
                 return PrintfPreview(None, f"{token} 的格式無法模擬")
             pieces += [text[position:start], rendered]
             position = end
-        elif token.startswith("%") and token.endswith("%"):
+        elif _LITERAL_PERCENT_RE.fullmatch(token):
             width = re.sub(r"^%(?:[0-9]+\$)?|%$", "", token)
-            pieces += [
-                text[position:start],
-                format("%", f"<{width[1:]}" if width.startswith("-") else f">{width}"),
-            ]
+            if int(width.lstrip("-") or 0) > _PREVIEW_MAX_WIDTH:
+                return PrintfPreview(None, f"{token} 的寬度過大，不模擬")
+            align = "<" if width.startswith("-") else ">"
+            pieces += [text[position:start], format("%", f"{align}{width.lstrip('-')}")]
             position = end
     pieces.append(text[position:])
     return PrintfPreview("".join(pieces))
