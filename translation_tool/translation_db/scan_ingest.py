@@ -188,6 +188,7 @@ def ingest_groups(
                         cur[0], new_en, scan_translations(item, convert)
                     )
                     continue
+            translations = scan_translations(item, convert)
             if cur is None:
                 eid = target.add_entry(kind, mod_id, item.key, item.en_us)
                 known[item.key] = (eid, item.en_us)
@@ -196,15 +197,13 @@ def ingest_groups(
                 target.record_src_change(kind, mod_id, item.key, cur[1], item.en_us)
                 # 新原文登記成條目的其他原文；這個項目隨附的譯文是照新原文翻的，
                 # 掛在變體上（不掛到舊的主原文）。主原文與既有譯文不動。
-                target.record_variant(
-                    cur[0], item.en_us, scan_translations(item, convert)
-                )
+                target.record_variant(cur[0], item.en_us, translations)
                 stats.en_changed += 1
                 continue
             else:
                 eid = cur[0]
                 # 這次沒有原文（item.en_us 為空）時，沿用既有原文，只補譯文
-                incoming = [tw for _src, tw, _cn in scan_translations(item, convert)]
+                incoming = [tw for _src, tw, _cn in translations]
                 _refresh_source_spelling(
                     target, known, kind, item, cur, stats, incoming
                 )
@@ -212,7 +211,7 @@ def ingest_groups(
             target.record_origin(item, eid)
 
             added = False
-            for src, tw, cn in scan_translations(item, convert):
+            for src, tw, cn in translations:
                 if (eid, src) in have:
                     continue
                 target.add_translation(eid, src, tw, cn)

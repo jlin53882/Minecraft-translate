@@ -154,38 +154,35 @@ def needs_key_context(kind: str | None, text: object) -> bool:
     )
 
 
-def _padded_fragment(item: dict[str, Any], source: object) -> bool:
-    """語言檔中很短的片段：鍵值參考的長度規則，或只因短字串規則被略過、掃描時補回的值。"""
-    kind = kind_for_item(item)
-    if needs_key_context(kind, source):
-        return True
-    if kind != KIND_LANG or not isinstance(source, str) or source == source.strip():
-        return False
-    # 短字串門檻可以調高（例如 4 時 `` nand `` 也會被補回）；與掃描補回用同一個規則
-    from translation_tool.translation_db.lang_short_text_rescue import (
-        is_short_text_only,
-    )
+def _fragment_edges(item: dict[str, Any], source: object) -> tuple[str, str] | None:
+    """語言檔中帶前後空白的單字片段（`` and ``、`` nand ``、``\u00a0N\u00a0``）的前後空白。
 
-    return is_short_text_only(str(item.get("path") or ""), source)
+    只看條目本身的原文，不看目前的短字串設定：掃描時補回、資料庫存的是保留空白的寫法，
+    之後調整設定也一樣補回。前後空白以 Unicode 空白判斷（與掃描匯入、資料庫查詢一致）；
+    中間沒有空白、且很短（``needs_key_context``）或整段是字母數字的才算片段。
+    """
+    if kind_for_item(item) != KIND_LANG or not isinstance(source, str):
+        return None
+    core = source.strip()
+    if not core or core == source or any(ch.isspace() for ch in core):
+        return None
+    if len(core) > KEY_CONTEXT_MAX_CHARS and not core.isalnum():
+        return None
+    return source[: len(source) - len(source.lstrip())], source[len(source.rstrip()) :]
 
 
 def with_fragment_edges(item: dict[str, Any], translated: object) -> object:
-    """很短的語言檔片段（``needs_key_context``，或掃描時因短字串規則補回的值）譯文改用原文的前後空白。
+    """語言檔中帶前後空白的單字片段（見 ``_fragment_edges``）譯文改用原文的前後空白。
 
     舊版 ``.lang`` 補回的 `` and ``、`` to `` 是串接在介面文字中間的片段，前後空白是分隔字元；
-    模型常把它們去掉，寫回時依原文補回。原文沒有前後空白、或譯文不是字串時原樣回傳。
+    模型常把它們去掉，寫回時依原文補回。不是片段、或譯文不是字串時原樣回傳。
     """
-    source = item.get("source_text") or item.get("text")
-    if not isinstance(translated, str) or not translated.strip(KEY_CONTEXT_SPACES):
+    if not isinstance(translated, str) or not translated.strip():
         return translated
-    if not _padded_fragment(item, source):
+    edges = _fragment_edges(item, item.get("source_text") or item.get("text"))
+    if edges is None:
         return translated
-    core = source.strip(KEY_CONTEXT_SPACES)
-    start = source.index(core)
-    lead, trail = source[:start], source[start + len(core) :]
-    if not lead and not trail:
-        return translated
-    return f"{lead}{translated.strip(KEY_CONTEXT_SPACES)}{trail}"
+    return f"{edges[0]}{translated.strip()}{edges[1]}"
 
 
 def _key_context(item: dict[str, Any]) -> str | None:

@@ -455,3 +455,43 @@ def test_longer_rescued_fragment_keeps_edges_with_raised_threshold(env, monkeypa
     # 一般長度的文字不動
     plain = {"path": "gui.m.speed", "text": "Speed: ", "_kind": "lang"}
     assert with_fragment_edges(plain, "速度：") == "速度："
+
+
+def test_fragment_edges_do_not_depend_on_current_threshold():
+    """補回的片段不論目前的短字串門檻都補回前後空白；Unicode 空白也照原文。"""
+    from translation_tool.core.lm_format_policy import with_fragment_edges
+
+    nand = {"path": "logic.nand", "text": " nand ", "_kind": "lang"}
+    assert with_fragment_edges(nand, "反及") == " 反及 "
+    north = {"path": "gui.m.north", "text": "\u00a0N\u00a0", "_kind": "lang"}
+    assert with_fragment_edges(north, "北") == "\u00a0北\u00a0"
+    # 多個字的文字、帶標點的較長文字、非語言檔都不動
+    for text in (" Iron Sword ", "Speed: "):
+        item = {"path": "gui.m.x", "text": text, "_kind": "lang"}
+        assert with_fragment_edges(item, "譯文") == "譯文"
+    guide = {"path": "p", "text": " and ", "_kind": "patchouli"}
+    assert with_fragment_edges(guide, "與") == "與"
+
+
+def test_rescan_converts_each_simplified_translation_once(env):
+    """重新掃描時每個只有簡中的項目只轉繁一次（原文寫法判斷與寫入共用結果）。"""
+    from translation_tool.translation_db.models import ScanItem
+    from translation_tool.translation_db.scan_ingest import (
+        PreviewIngestTarget,
+        group_scan_items,
+        ingest_groups,
+    )
+    from translation_tool.translation_db.schema import KIND_LANG
+
+    calls = []
+
+    def convert(text):
+        calls.append(text)
+        return text
+
+    items = [ScanItem(KIND_LANG, "m", "gui.m.a", "Apple", zh_cn="苹果")]
+    target = PreviewIngestTarget(None, VERSION)
+    ingest_groups(target, group_scan_items(items), convert)
+    calls.clear()
+    ingest_groups(target, group_scan_items(items), convert)
+    assert calls == ["苹果"]
