@@ -10,7 +10,7 @@ token-only compatibility policy.
 from __future__ import annotations
 
 import re
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from collections import Counter
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
@@ -479,7 +479,8 @@ _CONTROL_TAG_NAMES = frozenset(
 # 指令用法行：去掉行首空白與 Patchouli 巨集後以 ``/`` 開頭（``$(c)/teach <alvo>``）
 _COMMAND_LINE_RE = re.compile(r"^\s*(?:\$\([^)]*\))*\s*/")
 # 指令行的指令名稱（``/give``）：欄位要跟著所屬指令比對
-_COMMAND_NAME_RE = re.compile(r"^\s*(?:\$\([^)]*\))*\s*(/[^\s<]*)")
+# 指令行的指令與子指令（第一個尖括號欄位之前的文字，``/time set``、``/time query daytime``）
+_COMMAND_NAME_RE = re.compile(r"^\s*(?:\$\([^)]*\))*\s*(/[^<]*)")
 # 譯文中的一個尖括號欄位（內容可以是中文），不跨行、不含巢狀尖括號
 _BRACKET_SLOT_RE = re.compile(r"<(?=[^<>\n]*[^<>\n\s])[^<>\n/][^<>\n]*>")
 # 指令說明的換行：實際換行、單獨的 CR 與字面 ``\n``（只用來分行比對，不改寫文字）
@@ -558,7 +559,8 @@ def _slot_layout(
         if slots or command:
             stray = line.count("<") + line.count(">")
             stray -= 2 * len(_ANGLE_PAIR_RE.findall(line))
-            layout.append((command.group(1) if command else None, (len(slots), stray)))
+            name = " ".join(command.group(1).split()) if command else None
+            layout.append((name, (len(slots), stray)))
     return layout
 
 
@@ -998,19 +1000,66 @@ def _raw_spans(occurrences: tuple[FormatSpan, ...]) -> list[tuple[str, int, int]
 
 
 # 手冊 Markdown 中原樣顯示的文字：行內程式碼（開闔的反引號數量相同，````%s````）與連結目標
-_MARKDOWN_LITERAL_RE = re.compile(
-    r"(?P<ticks>`+)(?!`)[^\n]*?(?<!`)(?P=ticks)(?!`)|\]\([^)\n]*\)"
-)
+_BACKTICK_RUN_RE = re.compile(r"`+")
+_LINK_TARGET_RE = re.compile(r"\]\([^)\n]*\)")
+_BLANK_LINE_RE = re.compile(r"\n[ \t]*\n")
+
+
+def _code_span_regions(text: str) -> list[tuple[int, int]]:
+    """行內程式碼的範圍：開闔反引號數量相同，可以跨行但不跨空白行（段落）。
+
+    每段反引號只看一次（依長度建索引找下一段同長度的反引號），長串沒有配對的反引號
+    也是線性時間。
+    """
+    runs = [match.span() for match in _BACKTICK_RUN_RE.finditer(text)]
+    by_length: dict[int, list[int]] = {}
+    for number, (start, end) in enumerate(runs):
+        by_length.setdefault(end - start, []).append(number)
+    blanks = [match.start() for match in _BLANK_LINE_RE.finditer(text)]
+    regions: list[tuple[int, int]] = []
+    number = 0
+    while number < len(runs):
+        start, end = runs[number]
+        same = by_length[end - start]
+        following = bisect_right(same, number)
+        if following < len(same):
+            close = same[following]
+            blank = bisect_left(blanks, end)
+            if blank >= len(blanks) or blanks[blank] >= runs[close][0]:
+                regions.append((start, runs[close][1]))
+                number = close + 1
+                continue
+        number += 1
+    return regions
+
+
+def _markdown_literal_regions(text: str) -> list[tuple[int, int]]:
+    """手冊中原樣顯示的範圍（行內程式碼與連結目標），依起點排序並合併重疊。"""
+    regions = _code_span_regions(text) if "`" in text else []
+    regions += [match.span() for match in _LINK_TARGET_RE.finditer(text)]
+    merged: list[tuple[int, int]] = []
+    for start, end in sorted(regions):
+        if merged and start < merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return merged
 
 
 def _mask_markdown_literals(text: str) -> str:
     """把行內程式碼與連結目標換成等長的 ``\0``，位置不變。"""
-    return _MARKDOWN_LITERAL_RE.sub(lambda m: "\0" * len(m.group(0)), text)
+    regions = _markdown_literal_regions(text)
+    if not regions:
+        return text
+    chars = list(text)
+    for start, end in regions:
+        chars[start:end] = "\0" * (end - start)
+    return "".join(chars)
 
 
 def _markdown_literal_tokens(text: str) -> Counter[str]:
     """位在行內程式碼或連結目標內的格式 token（手冊範例文字）。"""
-    regions = [match.span() for match in _MARKDOWN_LITERAL_RE.finditer(text)]
+    regions = _markdown_literal_regions(text)
     if not regions:
         return Counter()
     starts = [start for start, _end in regions]

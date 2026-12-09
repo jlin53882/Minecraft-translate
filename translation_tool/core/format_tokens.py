@@ -173,6 +173,10 @@ def mask_url_percent_escapes(text: str) -> str:
     return text if chars is None else "".join(chars)
 
 
+# 只有 conversion 字母的格式寫法（``%d``、``%E``）
+_BARE_CONVERSION_RE = re.compile(r"%[sdfxXeEgGcb]")
+
+
 def _url_format_token_end(text: str, position: int, limit: int) -> int | None:
     """網址內 ``position`` 的百分號：是編碼位元組時回傳 None，否則回傳下一個要看的位置。
 
@@ -182,7 +186,12 @@ def _url_format_token_end(text: str, position: int, limit: int) -> int | None:
       （``%10%/guide``）。
     """
     token = _SCAN_RE.match(text, position, limit)
-    if token and _INDEXED_FORMAT_RE.match(token.group(0)):
+    if token and (
+        _INDEXED_FORMAT_RE.match(token.group(0))
+        or _BARE_CONVERSION_RE.fullmatch(token.group(0))
+    ):
+        # 帶編號的格式寫法，以及 ``%d0``、``%E3`` 這類同時是 conversion 與編碼位元組的寫法：
+        # 無法確定是編碼位元組，照既有規則當格式 token 比對（譯文拿掉 %d 仍會回報）
         return token.end()
     literal = _URL_FORMAT_FIRST_RE.match(text, position, limit)
     if literal and not _ambiguous_url_literal(text, literal, limit):

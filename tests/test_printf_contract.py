@@ -588,3 +588,37 @@ def test_preview_uses_java_utf16_lengths():
         assert simulate_printf(spec, parse_printf(spec), {1: value}).text == expected
     # 精度會切開補充平面字元時不模擬
     assert simulate_printf("%.1s", parse_printf("%.1s"), {1: emoji + "X"}).text is None
+
+
+# ---- 第 14 輪：子指令、跨行程式碼、網址內的 conversion、反引號掃描成本 ----------------
+def test_slots_follow_their_subcommand():
+    source = "/time set <value>\n/time query daytime"
+    assert _issues(source, "/time query <數值>\n/time set")
+    assert _issues(source, "/time set <數值>\n/time query daytime") == []
+
+
+def test_multiline_code_span_is_a_guide_example():
+    source = "Use `format(%d,\n%s)` to print %s."
+    assert _issues(source, "用 %s 印出；範例 `format(%d,\n%s)`。", "guide") == []
+    # 空白行（段落）不屬於同一段程式碼
+    assert _issues("A `%d\n\n%s` %s", "A %s `%d\n\n%s`", "guide")
+
+
+def test_url_escape_that_is_also_a_conversion_stays_a_token():
+    assert _issues("https://example.org/v%d0", "https://example.org/v0") == ["%d"]
+    assert (
+        _issues("https://example.org/mod%20files", "見 https://example.org/mod%20files")
+        == []
+    )
+    assert (
+        _issues("https://example.org/%E3%81%82", "https://example.org/%E3%81%82") == []
+    )
+
+
+def test_long_unmatched_backtick_run_is_linear():
+    import time
+
+    text = "%s " + "`" * 20000
+    start = time.perf_counter()
+    analyze_format_diagnostics(text, text, kind="guide")
+    assert time.perf_counter() - start < 0.5
