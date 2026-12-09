@@ -416,8 +416,9 @@ def test_stage2_english_lang_keeps_rescued_padding(tmp_path):
     path.write_text("item.m.sword= Iron Sword \ngui.m.joiner= and \n", encoding="utf-8")
     english = _load_stage2_lang_source(path, "en_us")
     assert english == {"item.m.sword": "Iron Sword", "gui.m.joiner": " and "}
-    # 其他語系照常修剪
-    assert _load_stage2_lang_source(path, "zh_tw")["gui.m.joiner"] == "and"
+    # 簡中照常修剪；繁中是第一階段寫出的譯文，前後空白原樣保留
+    assert _load_stage2_lang_source(path, "zh_cn")["gui.m.joiner"] == "and"
+    assert _load_stage2_lang_source(path, "zh_tw")["gui.m.joiner"] == " and "
 
 
 def test_key_context_is_counted_in_character_token_estimate():

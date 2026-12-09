@@ -184,15 +184,21 @@ def _scan_extracted_lang_files(
     return dict(result)
 
 
-def _load_stage2_lang_source(path: Path, lang_code: str = "") -> dict[str, Any]:
+def _load_stage2_lang_source(
+    path: Path, lang_code: str = "", *, keep_value_padding: bool = False
+) -> dict[str, Any]:
     """Read one extracted language source in JSON or legacy ``.lang`` form.
 
-    英文 ``.lang`` 與第一階段相同：短字串補回的原文保留前後空白。
+    英文 ``.lang`` 與第一階段相同：短字串補回的原文保留前後空白。繁中 ``.lang`` 是第一階段
+    寫出的譯文（或模組自帶的譯文），值的前後空白原樣保留（Minecraft 1.12 不修剪值）；
+    ``keep_value_padding`` 讀出全部值的前後空白（英文原文查資料庫用）。
     """
 
     if path.suffix.lower() == ".lang":
         text = path.read_text(encoding="utf-8-sig")
-        if lang_code.lower() == "en_us":
+        if keep_value_padding or lang_code.lower() == "zh_tw":
+            data = parse_lang_text(text, keep_value_padding=True)
+        elif lang_code.lower() == "en_us":
             from ..translation_db.lang_short_text_rescue import parse_english_lang
 
             data = parse_english_lang(text)
@@ -209,22 +215,30 @@ def _merge_stage2_sources(
     modid: str,
     lang_code: str,
     source_paths: Iterable[Path],
+    *,
+    keep_value_padding: bool = False,
 ) -> dict[str, Any]:
-    """Union all sources while keeping the deterministic first conflict winner."""
+    """Union all sources while keeping the deterministic first conflict winner.
+
+    ``keep_value_padding`` 用於第二次讀英文的原始值，衝突已在第一次讀取時記錄，不再重複。
+    """
 
     merged: dict[str, Any] = {}
     first_sources: dict[str, Path] = {}
     ordered_paths = sorted(source_paths, key=lambda path: path.as_posix().casefold())
-    if len(ordered_paths) > 1:
+    log_conflicts = not keep_value_padding
+    if len(ordered_paths) > 1 and log_conflicts:
         log_warning(
             f"[MergeExt→Assets] {modid}/{lang_code}: 多個來源 {len(ordered_paths)} 個,"
             f" 採第一個 ({ordered_paths[0].as_posix()})"
         )
     for source_path in ordered_paths:
-        data = _load_stage2_lang_source(source_path, lang_code)
+        data = _load_stage2_lang_source(
+            source_path, lang_code, keep_value_padding=keep_value_padding
+        )
         for key, value in data.items():
             if key in merged:
-                if merged[key] != value:
+                if merged[key] != value and log_conflicts:
                     log_warning(
                         f"[MergeExt→Assets] {modid}/{lang_code}: key {key!r} "
                         f"衝突，保留先出現來源 {first_sources[key].as_posix()}"
@@ -663,6 +677,7 @@ def _merge_extracted_to_assets(
             cn_data: dict = {}
             tw_src_data: dict = {}
             en_data: dict = {}
+            raw_english: dict = {}
             mod_error = None
 
             # 多 source 時保留所有不重複 key；同 key 衝突時採穩定排序後的第一個。
@@ -682,6 +697,10 @@ def _merge_extracted_to_assets(
                     tw_src_data = data
                 elif lang_code == "en_us":
                     en_data = data
+                    if any(path.suffix.lower() == ".lang" for path in source_paths):
+                        raw_english = _merge_stage2_sources(
+                            modid, lang_code, source_paths, keep_value_padding=True
+                        )
 
             if mod_error:
                 had_errors = True
@@ -703,7 +722,9 @@ def _merge_extracted_to_assets(
 
             try:
                 db_lookup = (
-                    db_fill.merge_lookup(modid, source_provenance_by_key)
+                    db_fill.merge_lookup(
+                        modid, source_provenance_by_key, raw_english=raw_english
+                    )
                     if db_fill is not None
                     else None
                 )

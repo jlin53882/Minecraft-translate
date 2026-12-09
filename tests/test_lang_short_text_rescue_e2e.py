@@ -198,3 +198,61 @@ def test_legacy_lang_padding_survives_scan_and_resource_pack(env):
         tw = dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
     assert tw["gui.m.joiner"] == " 到"
     assert tw["item.m.sword"] == "鐵劍"
+
+
+def _scan_legacy_with_manual(env) -> None:
+    jar = env.tmp / "legacy.jar"
+    with zipfile.ZipFile(jar, "w") as zf:
+        zf.writestr("assets/m/lang/en_US.lang", LEGACY_EN)
+    db = TranslationDB(env.db_path)
+    db.ingest(VERSION, scan_jar(jar, ScanOptions(version=VERSION)).items)
+    rows = {r.key: r for r in db.list_entries(VERSION)[0]}
+    db.save_manual(rows["gui.m.joiner"].id, " 到", propagate=False)
+    db.close()
+
+
+def test_saved_padding_survives_export_after_scan_settings_change(env, monkeypatch):
+    """匯入後改了短字串設定：資料庫逐字存有保留空白的原文，輸出仍保留譯文的空白。"""
+    _scan_legacy_with_manual(env)
+    config = {
+        "lm_translator": {"translator": {"skip_terms": [], "short_text_skip_len": 0}}
+    }
+    monkeypatch.setattr(lm_config_rules, "load_config_shared", lambda: config)
+    lm_config_rules._RULES_CACHE.update(config=None, rules=None)
+
+    inp = env.tmp / "in" / "assets" / "m" / "lang"
+    inp.mkdir(parents=True)
+    (inp / "en_us.lang").write_text(LEGACY_EN, encoding="utf-8")
+    out = env.tmp / "out"
+    list(
+        merge_zhcn_to_zhtw_from_folder(
+            str(env.tmp / "in"), str(out), only_process_lang=True
+        )
+    )
+    target = next((out / "lang_output").rglob("zh_tw.*"))
+    text = target.read_text(encoding="utf-8")
+    tw = (
+        json.loads(text)
+        if target.suffix == ".json"
+        else dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
+    )
+    assert tw["gui.m.joiner"] == " 到"
+
+
+def test_stage2_keeps_padding_of_stage1_translation(env):
+    """第一階段寫出的 zh_tw.lang（`` 到``）經第二階段輸出到 assets 後仍保留空白。"""
+    from translation_tool.core.lang_merge_extracted_assets import (
+        merge_extracted_to_assets,
+    )
+
+    lang_dir = env.tmp / "lang_output" / "m_extracted" / "m" / "lang"
+    lang_dir.mkdir(parents=True)
+    (lang_dir / "en_us.lang").write_text(LEGACY_EN, encoding="utf-8")
+    (lang_dir / "zh_tw.lang").write_text(
+        "item.m.sword=鐵劍\ngui.m.joiner= 到\n", encoding="utf-8"
+    )
+    list(merge_extracted_to_assets(env.tmp / "lang_output", use_translation_db=False))
+    target = env.tmp / "lang_output" / "assets" / "m" / "lang" / "zh_tw.json"
+    tw = json.loads(target.read_text(encoding="utf-8"))
+    assert tw["gui.m.joiner"] == " 到"
+    assert tw["item.m.sword"] == "鐵劍"

@@ -12,7 +12,7 @@
 from __future__ import annotations
 
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from typing import Any
 
@@ -76,6 +76,7 @@ class MergeDbFill:
         self,
         mod_id: str | None,
         source_provenance_by_key: dict[str, dict[str, Any]] | None = None,
+        raw_english: Mapping[str, Any] | None = None,
     ) -> Callable[[str, Any], str | None]:
         """回傳 ``lookup(key, en_us) -> 譯文 | None``：英文原文相同、譯文已翻完、有變化且特殊字元與原文一致才命中。
 
@@ -84,11 +85,20 @@ class MergeDbFill:
         特殊字元（色碼、``%s``、``{0}`` 等）與原文不一致的譯文同樣不採用，也留在待翻譯輸出，
         與目錄翻譯讀取資料庫譯文時的把關相同。
         命中時把來源標記寫進 ``source_provenance_by_key``；沒有 ``mod_id`` 永遠不命中。
+        ``raw_english`` 是舊版 ``.lang`` 保留前後空白的原文：資料庫逐字存有這個原文時
+        （掃描匯入時補回的 `` to``）改用它查詢，譯文的前後空白原樣保留，不受目前設定影響。
         """
 
         def lookup(key: str, en: Any) -> str | None:
             if not mod_id or not isinstance(en, str):
                 return None
+            raw = raw_english.get(key) if raw_english is not None else None
+            if (
+                isinstance(raw, str)
+                and raw != en
+                and self.resolver.has_exact_source(KIND_LANG, mod_id, key, raw)
+            ):
+                en = raw
             hit = self.resolver.lookup(KIND_LANG, mod_id, key, en)
             if not (hit and hit.zh_tw and value_fully_translated(hit.zh_tw)):
                 return None

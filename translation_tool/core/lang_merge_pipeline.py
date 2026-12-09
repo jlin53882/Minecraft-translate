@@ -96,6 +96,9 @@ def _process_single_mod(
     # 跟 Stage 2 共用同一個實作避免重複維護。
     # 在這裡只 import 別名,不重新定義 nested function。
 
+    # 舊版英文 .lang 保留前後空白的值：資料庫逐字存有時改用它查詢（merge_lookup）
+    raw_english: dict[str, Any] = {}
+
     def _safe_read_lang_json(lang_key: str) -> dict[str, Any]:
         """ """  # noqa: D419
         path = paths.get(lang_key)
@@ -119,6 +122,7 @@ def _process_single_mod(
                     )
 
                     data = parse_english_lang(text, on_error=on_error)
+                    raw_english.update(parse_lang_text(text, keep_value_padding=True))
                 else:
                     data = parse_lang_text(text, on_error=on_error)
 
@@ -229,7 +233,9 @@ def _process_single_mod(
 
             ident = classify_member(base_path_hint)
             db_lookup = db_fill.merge_lookup(
-                ident.mod_id if ident else None, source_provenance_by_key
+                ident.mod_id if ident else None,
+                source_provenance_by_key,
+                raw_english=raw_english,
             )
 
         final_tw, pending = merge_lang_dicts(

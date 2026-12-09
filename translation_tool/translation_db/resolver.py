@@ -151,6 +151,13 @@ class TranslationResolver:
         with self._stats_lock:
             setattr(self.stats, field, getattr(self.stats, field) + 1)
 
+    def has_exact_source(self, kind: str, mod_id: str, key: str, en_us: str) -> bool:
+        """資料庫是否有這個鍵、原文逐字相同（含前後空白）的條目（任何版本）。"""
+        if not en_us:
+            return False
+        cands = self._mod_table(mod_id).get((kind, key)) or ()
+        return any(c[0] == en_us for c in cands)
+
     def lookup(self, kind: str, mod_id: str, key: str, en_us: str) -> Hit | None:
         """依目標版本優先查譯文：目標逐字 → 目標寬鬆 → 其他版本逐字 → 其他版本寬鬆。
 
