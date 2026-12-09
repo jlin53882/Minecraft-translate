@@ -482,10 +482,17 @@ _COMMAND_LINE_RE = re.compile(r"^\s*(?:\$\([^)]*\))*\s*/")
 _COMMAND_NAME_RE = re.compile(r"^\s*(?:\$\([^)]*\))*\s*(/[^\s<]*)")
 # 譯文中的一個尖括號欄位（內容可以是中文），不跨行、不含巢狀尖括號
 _BRACKET_SLOT_RE = re.compile(r"<(?=[^<>\n]*[^<>\n\s])[^<>\n/][^<>\n]*>")
+# 指令說明的換行：實際換行、單獨的 CR 與字面 ``\n``（只用來分行比對，不改寫文字）
+_COMMAND_BREAK_RE = re.compile(r"\r\n|\r|\n|\\n")
 # 一行中成對的尖括號（不論內容）；其餘的 ``<``／``>`` 是落單的括號
 _ANGLE_PAIR_RE = re.compile(r"<[^<>\n]*>")
 # 一行的欄位形狀：（欄位數，落單的尖括號數）
 _LineShape = tuple[int, int]
+
+
+def _command_lines(text: str) -> list[str]:
+    """欄位與指令佈局逐行比對用的分行（各種換行寫法都算，``/give`` 與 ``/time`` 不會併成一行）。"""
+    return _COMMAND_BREAK_RE.split(text)
 
 
 def _tag_name(tag: str) -> str:
@@ -515,7 +522,7 @@ def _display_slot_lines(text: str, *, source_side: bool) -> list[list[str]]:
         if m.group(0).startswith("</")
     }
     lines: list[list[str]] = []
-    for line in text.split("\n"):
+    for line in _command_lines(text):
         slots: list[str] = []
         lines.append(slots)
         command = _COMMAND_LINE_RE.match(line) is not None
@@ -543,7 +550,7 @@ def _slot_layout(
     """
     layout: list[tuple[str | None, _LineShape]] = []
     for line, slots in zip(
-        text.split("\n"),
+        _command_lines(text),
         _display_slot_lines(text, source_side=source_side),
         strict=True,
     ):
@@ -990,8 +997,10 @@ def _raw_spans(occurrences: tuple[FormatSpan, ...]) -> list[tuple[str, int, int]
     return [(item.token, item.start, item.end) for item in occurrences]
 
 
-# 手冊 Markdown 中原樣顯示的文字：行內程式碼與連結目標
-_MARKDOWN_LITERAL_RE = re.compile(r"`[^`\n]*`|\]\([^)\n]*\)")
+# 手冊 Markdown 中原樣顯示的文字：行內程式碼（開闔的反引號數量相同，````%s````）與連結目標
+_MARKDOWN_LITERAL_RE = re.compile(
+    r"(?P<ticks>`+)(?!`)[^\n]*?(?<!`)(?P=ticks)(?!`)|\]\([^)\n]*\)"
+)
 
 
 def _mask_markdown_literals(text: str) -> str:

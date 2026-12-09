@@ -362,21 +362,39 @@ def _format_text(
     else:
         text = str(value).lower() if isinstance(value, bool) else str(value)
     if precision is not None:
-        text = text[: int(precision)]  # Java 對 %s、%b 先截斷再補寬度
+        text = _java_prefix(text, int(precision))  # Java 對 %s、%b 先截斷再補寬度
     return _pad(text, width, flags)
 
 
+def _java_length(text: str) -> int:
+    """Java 字串長度（UTF-16 code unit；表情符號等補充平面字元算 2）。"""
+    return len(text) + sum(1 for ch in text if ord(ch) > 0xFFFF)
+
+
+def _java_prefix(text: str, units: int) -> str:
+    """Java ``substring(0, units)``；會把補充平面字元切成半個時不模擬（ValueError）。"""
+    taken = 0
+    for position, ch in enumerate(text):
+        size = 2 if ord(ch) > 0xFFFF else 1
+        if taken + size > units:
+            if taken < units:
+                raise ValueError("精度會切開補充平面字元")
+            return text[:position]
+        taken += size
+    return text
+
+
 def _pad(text: str, width: str, flags: str) -> str:
-    """Java 的寬度規則：``-`` 靠左；``0`` 在正負號之後補 0（補位不加千分位）。"""
-    size = int(width or 0)
-    if len(text) >= size:
+    """Java 的寬度規則（依 UTF-16 長度）：``-`` 靠左；``0`` 在正負號之後補 0（補位不加千分位）。"""
+    missing = int(width or 0) - _java_length(text)
+    if missing <= 0:
         return text
     if "-" in flags:
-        return text.ljust(size)
+        return text + " " * missing
     if "0" in flags:
         sign = text[:1] if text[:1] in "+-" else ""
-        return sign + text[len(sign) :].rjust(size - len(sign), "0")
-    return text.rjust(size)
+        return sign + "0" * missing + text[len(sign) :]
+    return " " * missing + text
 
 
 def _format_integer(conversion: str, value: str | float | bool, flags: str) -> str:

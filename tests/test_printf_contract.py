@@ -555,3 +555,36 @@ def test_preview_keeps_guide_literal_percent_examples():
     # 一般文字中的字面百分號照常顯示成 %
     plain = parse_printf("%s 100%%")
     assert simulate_printf("%s 100%%", plain, {1: "A"}).text == "A 100%"
+
+
+# ---- 第 13 輪：雙反引號、各種換行、非 ASCII 數字的百分比範圍、UTF-16 長度 --------------
+def test_double_backtick_code_span_is_not_an_argument():
+    source = "Use ``%s``; value: %d"
+    assert _issues(source, "值：%d；用 ``%s``", "guide") == []
+    assert _issues(source, "值：%s；用 ``%d``", "guide")
+
+
+@pytest.mark.parametrize("brk", ["\\n", "\r", "\r\n", "\n"])
+def test_command_slots_stay_on_their_lines_across_break_forms(brk):
+    source = f"/give <recipient>{brk}/time set day"
+    assert _issues(source, f"/give{brk}/time set day <destination>")
+    assert _issues(source, f"/give <收件人>{brk}/time set day") == []
+
+
+def test_percentage_range_after_non_ascii_digits_is_prose():
+    assert _issues("10%-20%", "１０%-20%") == []
+    assert _issues("Bonus %-20%", "加成") == ["%-20%"]
+
+
+def test_preview_uses_java_utf16_lengths():
+    emoji = "\U0001f600"
+    cases = [
+        ("%4s", emoji, "  " + emoji),
+        ("%-4s|", emoji, emoji + "  |"),
+        ("%.2s", emoji + "X", emoji),
+        ("%3c", 0x1F600, " " + emoji),
+    ]
+    for spec, value, expected in cases:
+        assert simulate_printf(spec, parse_printf(spec), {1: value}).text == expected
+    # 精度會切開補充平面字元時不模擬
+    assert simulate_printf("%.1s", parse_printf("%.1s"), {1: emoji + "X"}).text is None
