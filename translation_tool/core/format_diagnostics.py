@@ -748,6 +748,41 @@ def printf_contract_diagnostics(
     return tuple(diagnostics)
 
 
+def guide_literal_diagnostics(
+    source: str, translated: str, kind: str | None, reported: Iterable[str] = ()
+) -> tuple[FormatDiagnostic, ...]:
+    """手冊範例文字（行內程式碼、連結目標）內的格式 token 數量差異。
+
+    範例與執行期參數分開比對：譯文改寫執行期參數的同時刪掉範例中的同一個 token，
+    合計數量不變，仍要回報範例的差異。``reported`` 中已回報的 token 不重複。
+    """
+    if (
+        format_kind_policy(kind).analyzer_name != "guide"
+        or "%" not in source + translated
+    ):
+        return ()
+    source_literal = _markdown_literal_tokens(source)
+    target_literal = _markdown_literal_tokens(translated)
+    skip = set(reported)
+    diagnostics: list[FormatDiagnostic] = []
+    for token in sorted(set(source_literal) | set(target_literal)):
+        source_count, target_count = source_literal[token], target_literal[token]
+        if source_count == target_count or token in skip:
+            continue
+        diagnostics.append(
+            FormatDiagnostic(
+                identifier=token,
+                category="placeholder",
+                direction="missing" if target_count < source_count else "extra",
+                source_count=source_count,
+                target_count=target_count,
+                delta=target_count - source_count,
+                display_label=f"範例文字中的 {token}",
+            )
+        )
+    return tuple(diagnostics)
+
+
 def relaxed_positional_identifiers(
     source: str,
     translated: str,
@@ -1005,6 +1040,14 @@ _LINK_TARGET_RE = re.compile(r"\]\([^)\n]*\)")
 _BLANK_LINE_RE = re.compile(r"\n[ \t]*\n")
 
 
+def _escaped(text: str, position: int) -> bool:
+    """``text[position]`` 前面是否有奇數個反斜線（Markdown 跳脫）。"""
+    count = 0
+    while position - count > 0 and text[position - count - 1] == "\\":
+        count += 1
+    return count % 2 == 1
+
+
 def _code_span_regions(text: str) -> list[tuple[int, int]]:
     """行內程式碼的範圍：開闔反引號數量相同，可以跨行但不跨空白行（段落）。
 
@@ -1020,7 +1063,13 @@ def _code_span_regions(text: str) -> list[tuple[int, int]]:
     number = 0
     while number < len(runs):
         start, end = runs[number]
-        same = by_length[end - start]
+        if _escaped(text, start):
+            # ``\``` 的第一個反引號是字面字元，不能開啟程式碼（結束的反引號不受跳脫影響）
+            start += 1
+            if start == end:
+                number += 1
+                continue
+        same = by_length.get(end - start, ())
         following = bisect_right(same, number)
         if following < len(same):
             close = same[following]
@@ -1157,6 +1206,9 @@ def analyze_format_diagnostics(
         diagnostics += printf_contract_diagnostics(
             contract, source, translated, (item.identifier for item in diagnostics)
         )
+    diagnostics += guide_literal_diagnostics(
+        source, translated, policy.kind, (item.identifier for item in diagnostics)
+    )
     source_counts = Counter(item.token for item in analysis.source_occurrences)
     target_counts = Counter(item.token for item in analysis.target_occurrences)
     soft_newline_counts = None
@@ -1197,6 +1249,7 @@ __all__ = [
     "diagnostic_action",
     "format_identifier_label",
     "format_kind_policy",
+    "guide_literal_diagnostics",
     "has_format_structure_marks",
     "printf_arguments",
     "printf_contract_diagnostics",

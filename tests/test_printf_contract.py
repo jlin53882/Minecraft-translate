@@ -622,3 +622,37 @@ def test_long_unmatched_backtick_run_is_linear():
     start = time.perf_counter()
     analyze_format_diagnostics(text, text, kind="guide")
     assert time.perf_counter() - start < 0.5
+
+
+# ---- 第 15 輪：範例 token 分開比對、UTF-8 網址編碼、接中文單位的補零參數、跳脫反引號 ----
+def test_guide_example_tokens_are_compared_apart_from_arguments():
+    source = "Value %1$s then `%s`"
+    # 執行期參數改寫成 %s、同時刪掉範例的 %s：合計數量相同，仍要回報範例的差異
+    assert _issues(source, "Value %s then `removed`", "guide") == ["%s"]
+    assert token_issues_for_kind(source, "Value %s then `removed`", kind="guide")
+    assert _issues(source, "值 %s，範例 `%s`", "guide") == []
+
+
+def test_complete_utf8_url_escape_is_not_an_argument():
+    assert (
+        _issues(
+            "See %s https://example.org/%E4%B8%AD",
+            "https://example.org/%E4%B8%AD 見 %s",
+        )
+        == []
+    )
+    # 不完整的序列照既有規則當參數比對
+    assert _issues("https://example.org/v%d0", "https://example.org/v0") == ["%d"]
+    assert _issues("https://example.org/%E4%B8", "https://example.org/") == ["%E"]
+
+
+def test_zero_padded_argument_before_a_chinese_unit():
+    assert _issues("Time: 0%02d seconds", "時間：0%02d秒") == []
+    assert _issues("Deal 100%+damage %s", "造成 100%+damage %s") == []
+
+
+def test_escaped_backticks_do_not_open_code():
+    source = "\\`Value\\`: %s then %d"
+    assert _issues(source, "Value: \\`%s\\` then %d", "guide") == []
+    # 沒有跳脫的反引號照常是程式碼
+    assert "%s" in _issues("Use `%s` then %d", "用 %d", "guide")

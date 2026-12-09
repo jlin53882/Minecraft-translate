@@ -94,13 +94,14 @@ def _percentage_prose(text: str, start: int, token: str) -> bool:
     """緊接在數字後、未編號且帶旗標或寬度、後面還接著字母或數字的寫法是百分比文字。
 
     ``100%+damage`` 的 ``%+d`` 後面接著 ``amage``，是文字；``Build 0%05d`` 的 ``%05d``
-    在結尾（或後面是空白、標點）時仍是參數。與字面百分號的規則一致（「10%-20%」
+    在結尾（或後面是空白、標點、非 ASCII 字元）時仍是參數。與字面百分號的規則一致（「10%-20%」
     不是 ``%-20%``）；帶編號的 ``%1$+d`` 照常辨識。
     """
     if start == 0 or not text[start - 1].isdigit() or "$" in token:
         return False
     end = start + len(token)
-    if end >= len(text) or not text[end].isalnum():
+    if end >= len(text) or not (text[end].isascii() and text[end].isalnum()):
+        # 後面接中文單位（「0%02d秒」）時仍是補零的參數
         return False
     match = _SPEC_PARTS_RE.fullmatch(token)
     return match is not None and bool(match.group(1) or match.group(2))
@@ -163,6 +164,15 @@ def mask_url_percent_escapes(text: str) -> str:
     for url in _URL_RE.finditer(text):
         position = text.find("%", url.start(), url.end())
         while 0 <= position < url.end():
+            sequence_end = _utf8_escape_end(text, position, url.end())
+            if sequence_end is not None:
+                # 完整的 UTF-8 編碼位元組序列（``%E4%B8%AD``）：開頭的 ``%E`` 不是參數
+                if chars is None:
+                    chars = list(text)
+                for byte_start in range(position, sequence_end, 3):
+                    chars[byte_start] = "\0"
+                position = text.find("%", sequence_end, url.end())
+                continue
             consumed = _url_format_token_end(text, position, url.end())
             if consumed is None:
                 if chars is None:
@@ -171,6 +181,29 @@ def mask_url_percent_escapes(text: str) -> str:
                 consumed = position + 3
             position = text.find("%", consumed, url.end())
     return text if chars is None else "".join(chars)
+
+
+def _utf8_escape_end(text: str, position: int, limit: int) -> int | None:
+    """``position`` 開始是完整的多位元組 UTF-8 百分號編碼時回傳結尾，否則回傳 None。"""
+    lead = _URL_ESCAPE_RE.match(text, position, limit)
+    if lead is None:
+        return None
+    byte = int(text[position + 1 : position + 3], 16)
+    if 0xC2 <= byte <= 0xDF:
+        follow = 1
+    elif 0xE0 <= byte <= 0xEF:
+        follow = 2
+    elif 0xF0 <= byte <= 0xF4:
+        follow = 3
+    else:
+        return None
+    end = position + 3
+    for _ in range(follow):
+        part = _URL_ESCAPE_RE.match(text, end, limit)
+        if part is None or not 0x80 <= int(text[end + 1 : end + 3], 16) <= 0xBF:
+            return None
+        end += 3
+    return end
 
 
 # 只有 conversion 字母的格式寫法（``%d``、``%E``）

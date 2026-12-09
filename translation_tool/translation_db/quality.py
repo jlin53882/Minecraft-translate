@@ -11,6 +11,7 @@ from translation_tool.core.format_diagnostics import (
     analyze_format_diagnostics,
     format_identifier_label,
     format_kind_policy,
+    guide_literal_diagnostics,
     has_format_structure_marks,
     printf_contract_diagnostics,
     printf_contract_for_kind,
@@ -90,6 +91,13 @@ def token_issues_for_kind(
                 contract, source, translated, differing - relaxed
             )
         ]
+    # 手冊範例的 token 數量與執行期參數分開比對（合計相同也要回報）
+    issues += [
+        item.legacy_message
+        for item in guide_literal_diagnostics(
+            source, translated, kind, differing - relaxed
+        )
+    ]
     return issues
 
 
