@@ -69,19 +69,37 @@ def _normalize_token(raw: str) -> str:
 # 網址與其中的百分號編碼位元組（``%20``、``%C3``）：不是格式符號
 _URL_RE = re.compile(r"(?:\b[a-zA-Z][a-zA-Z0-9+.-]*://|\bwww\.)[^\s<>\"']+")
 _URL_ESCAPE_RE = re.compile(r"%[0-9A-Fa-f]{2}")
+# 網址內仍以格式符號為準的寫法：帶編號的參數（``%10$s``）
+_INDEXED_FORMAT_RE = re.compile(r"%[0-9]+\$")
+
+
+def _pairs_with_previous(text: str, start: int, lower: int) -> bool:
+    """``start`` 的百分號是否是 ``%%`` 的後半（前面連續的百分號為奇數個）。"""
+    count = 0
+    position = start - 1
+    while position >= lower and text[position] == "%":
+        count += 1
+        position -= 1
+    return count % 2 == 1
 
 
 def mask_url_percent_escapes(text: str) -> str:
     """把網址內的百分號編碼位元組換成等長的非格式字元，位置不變。
 
     ``https://example.org/mod%20files`` 的 ``%20f`` 不是 float 參數；網址外的
-    ``%20f`` 仍是寬度 20 的格式符號。
+    ``%20f`` 仍是寬度 20 的格式符號。明確的格式寫法優先：帶編號的 ``%10$s``，以及
+    ``%%20`` 中屬於 ``%%`` 的第二個百分號，都不遮罩。
     """
     if "%" not in text or ("://" not in text and "www." not in text):
         return text
     chars: list[str] | None = None
     for url in _URL_RE.finditer(text):
         for escape in _URL_ESCAPE_RE.finditer(text, url.start(), url.end()):
+            start = escape.start()
+            if _INDEXED_FORMAT_RE.match(text, start) or _pairs_with_previous(
+                text, start, url.start()
+            ):
+                continue
             if chars is None:
                 chars = list(text)
             chars[escape.start()] = "\0"

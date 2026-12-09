@@ -289,10 +289,16 @@ _RESET_HINT_RE = re.compile(r"[§&][rR]")
 
 
 def _token_text_without_marks(text: str, kind: str) -> bool:
-    """一般 token 分析器的類型，且文字沒有格式符號、自訂標記或色碼。"""
-    return format_kind_policy(
-        kind
-    ).analyzer_name == "token" and not has_format_structure_marks(text or "")
+    """一般 token 分析器的類型，且文字沒有格式符號、自訂標記、色碼或尖括號。
+
+    譯文的尖括號欄位（``<關閉>``）會影響標記比對，即使不是 ASCII 標記也不能略過分析。
+    """
+    text = text or ""
+    return (
+        format_kind_policy(kind).analyzer_name == "token"
+        and "<" not in text
+        and not has_format_structure_marks(text)
+    )
 
 
 def format_quality_comparison(

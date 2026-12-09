@@ -298,3 +298,54 @@ def test_round6_references_grouped_by_index():
     parsed = parse_printf("%s %d %1$s")
     assert [item.token for item in parsed.by_index[1]] == ["%s", "%1$s"]
     assert [item.token for item in parsed.by_index[2]] == ["%d"]
+
+
+# ---------- codex 審查第七輪 ----------
+
+
+@pytest.mark.parametrize(
+    ("source", "translated"),
+    [
+        ("Open https://example.org/%10$s", "開啟 https://example.org/"),
+        ("Open https://example.org/%%20files", "開啟 https://example.org/20files"),
+    ],
+)
+def test_round7_format_tokens_inside_urls_stay_protected(source, translated):
+    assert translation_issues(source, translated, kind="lang")
+    assert token_issues_for_kind(source, translated, kind="lang")
+
+
+@pytest.mark.parametrize("text", ["Value: [% 5d]", "Ratio: % .2f%%"])
+def test_round7_standalone_space_flag_is_uncertain(text):
+    result = analyze_format_diagnostics(text, text, kind="lang")
+    assert [item.category for item in result.advisory_items] == ["format_uncertain"]
+
+
+@pytest.mark.parametrize("text", ["50% de chance", "50% e 30%"])
+def test_round7_space_after_percent_in_prose_has_no_advisory(text):
+    assert not analyze_format_diagnostics(text, text, kind="lang").advisory_items
+
+
+@pytest.mark.parametrize(
+    ("text", "value", "expected"),
+    [
+        ("[%6.2b]", True, "[    tr]"),
+        ("%.0f", 12.5, "13"),
+        ("%.1f", 1.25, "1.3"),
+        ("%x", -42, "ffffffd6"),
+        ("%X", -(2**40), "FFFFFF0000000000"),
+        ("%.2e", 12.34, "1.23e+01"),
+        ("%.2E", 0.0, "0.00E+00"),
+        ("%0,10d", 1234, "000001,234"),
+        ("%+d", 5, "+5"),
+        ("%-6d|", 42, "42    |"),
+        ("%s", True, "true"),
+    ],
+)
+def test_round7_preview_matches_java_formatter(text, value, expected):
+    assert simulate_printf(text, parse_printf(text), {1: value}).text == expected
+
+
+@pytest.mark.parametrize("text", ["%+x", "%,x", "%,e"])
+def test_round7_flags_java_rejects_are_not_simulated(text):
+    assert simulate_printf(text, parse_printf(text), {1: 5}).text is None

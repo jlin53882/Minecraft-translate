@@ -77,3 +77,14 @@ def test_slot_cannot_move_to_another_command_without_slots():
     source = "/give <destination>\n/time set day"
     translated = "/give\n/time set day <新目的地>"
     assert analyze_format_diagnostics(source, translated, kind=KIND).has_issues
+
+
+def test_batch_comparison_rechecks_translated_slots():
+    from translation_tool.translation_db.quality import format_quality_comparison
+
+    before, after, deltas = format_quality_comparison(
+        "<Enabled>", "<關閉>", "關閉", kind=KIND
+    )
+    assert not before
+    assert after
+    assert deltas

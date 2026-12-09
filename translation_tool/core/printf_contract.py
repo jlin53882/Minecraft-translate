@@ -19,6 +19,7 @@ import re
 from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from decimal import ROUND_HALF_UP, Decimal, localcontext
 from functools import cached_property
 from typing import Literal
 
@@ -110,6 +111,8 @@ _UNMISTAKABLE_RE = re.compile(
     r"%<|%\d+\$"
     r"|%[-#+0,(]*(?:[1-9]\d*)?(?:\.\d+)?"
     r"(?:[tT][A-Za-z]|[Sn]|[oaAhHBC](?![A-Za-z0-9]))"
+    # 空白旗標帶寬度或精度、後面不接英數字（``[% 5d]``）；「50% de」「50% e 30%」不算
+    r"|% [-#+ 0,(]*(?:[1-9]\d*(?:\.\d+)?|\.\d+)[deEfgGaAoxX](?![A-Za-z0-9])"
 )
 _LITERAL_PERCENT_RE = re.compile(LITERAL_PERCENT)
 
@@ -338,10 +341,64 @@ def _format_text(
     elif conversion == "c":
         text = _character(value)
     else:
-        text = str(value)
-        if precision:
-            text = text[: int(precision)]
+        text = str(value).lower() if isinstance(value, bool) else str(value)
+    if precision and conversion != "c":
+        text = text[: int(precision)]  # Java 對 %s、%b 都先截斷再補寬度
     return format(text, f"{align}{width}")
+
+
+def _pad(text: str, width: str, flags: str) -> str:
+    """Java 的寬度規則：``-`` 靠左；``0`` 在正負號之後補 0（補位不加千分位）。"""
+    size = int(width or 0)
+    if len(text) >= size:
+        return text
+    if "-" in flags:
+        return text.ljust(size)
+    if "0" in flags:
+        sign = text[:1] if text[:1] in "+-" else ""
+        return sign + text[len(sign) :].rjust(size - len(sign), "0")
+    return text.rjust(size)
+
+
+def _format_integer(conversion: str, value: str | float | bool, flags: str) -> str:
+    """``d x X``：``x`` 對負數以 Java Integer（32 位元）或 Long（64 位元）補數顯示。"""
+    if isinstance(value, bool):
+        raise TypeError("整數格式不接受布林值")
+    number = int(value)
+    if conversion == "d":
+        text = format(number, ",d" if "," in flags else "d")
+        return f"+{text}" if "+" in flags and number >= 0 else text
+    if "+" in flags or "," in flags:
+        raise ValueError("Java 的 %x 不接受 + 與 , 旗標")
+    for bits in (32, 64):
+        if -(2 ** (bits - 1)) <= number < 2 ** (bits - 1):
+            return format(number % (2**bits), conversion)
+    raise ValueError("超出 Long 範圍")
+
+
+def _format_decimal(
+    conversion: str, value: str | float | bool, flags: str, precision: str | None
+) -> str:
+    """``f e E``：Java 以 HALF_UP 進位、指數至少兩位數。"""
+    if isinstance(value, bool) or ("," in flags and conversion != "f"):
+        raise ValueError("不支援的浮點數格式")
+    number = Decimal(repr(float(value)))
+    if not number.is_finite():
+        raise ValueError("無限大或 NaN 不模擬")
+    digits = int(precision) if precision is not None else 6
+    with localcontext() as context:
+        context.rounding = ROUND_HALF_UP
+        if conversion == "f":
+            text = format(number, f"{',' if ',' in flags else ''}.{digits}f")
+        elif number.is_zero():
+            mantissa = "0." + "0" * digits if digits else "0"
+            text = f"{'-' if number.is_signed() else ''}{mantissa}e+00"
+        else:
+            text = format(number, f".{digits}e")
+            text = re.sub(r"e([+-])(\d)$", r"e\g<1>0\2", text)
+    if conversion == "E":
+        text = text.upper()
+    return f"+{text}" if "+" in flags and not text.startswith("-") else text
 
 
 def _format_number(
@@ -351,19 +408,12 @@ def _format_number(
     width: str,
     precision: str | None,
 ) -> str:
-    """數值類 conversion（``d x X f e E g G``）：處理 ``+``、``,``、``0``、``-`` 旗標。"""
-    sign = "+" if "+" in flags else ""
-    group = "," if "," in flags else ""
+    """數值類 conversion（``d x X f e E``）：依 Java Formatter 的旗標與寬度規則。"""
     if conversion in "dxX":
-        body = f"{width}{group}{conversion}"
-        number: int | float = int(value)
+        text = _format_integer(conversion, value, flags)
     else:
-        digits = precision if precision is not None else "6"
-        body = f"{width}{group}.{digits}{conversion}"
-        number = float(value)
-    if "0" in flags and "-" not in flags:
-        return format(number, f"{sign}0{body}")
-    return format(number, f"{'<' if '-' in flags else '>'}{sign}{body}")
+        text = _format_decimal(conversion, value, flags, precision)
+    return _pad(text, width, flags)
 
 
 def _format_one(spec: str, value: str | float | bool) -> str | None:
