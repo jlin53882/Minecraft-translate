@@ -24,8 +24,13 @@ PRINTF_SPEC = (
 )
 # 字面百分號：``%%``、帶編號的 ``%1$%`` 與帶寬度的 ``%5%``／``%-5%``
 # （不消耗參數，但顯示的 % 仍須逐一保留）
-# 帶寬度的寫法前面不能是數字：「10%-20%」是百分比範圍，不是 ``%-20%``
-LITERAL_PERCENT = r"%(?:[0-9]+\$)?%|(?<![0-9])%(?:[0-9]+\$)?-?[1-9][0-9]*%"
+# 未編號、帶寬度的寫法前面不能是數字：「10%-20%」是百分比範圍，不是 ``%-20%``；
+# 帶編號的 ``%1$5%`` 不會是一般文字，照常辨識
+LITERAL_PERCENT = (
+    r"%(?:[0-9]+\$)?%"
+    r"|%[0-9]+\$-?[1-9][0-9]*%"
+    r"|(?<![0-9])%-?[1-9][0-9]*%"
+)
 # 非 ASCII 數字編號（``%١$s``、``%١$%``）：不是可解析的參數，但仍當成不透明 token
 # 逐一比對，譯文拿掉或改寫時照樣回報
 _OPAQUE_NUMBERED = r"%\d+\$[sdfxXeEgGcb%]"
@@ -61,11 +66,34 @@ def _normalize_token(raw: str) -> str:
     return _TOOLTIP_TOKEN if token.startswith(_TOOLTIP_PREFIX) else token
 
 
+# 網址與其中的百分號編碼位元組（``%20``、``%C3``）：不是格式符號
+_URL_RE = re.compile(r"(?:\b[a-zA-Z][a-zA-Z0-9+.-]*://|\bwww\.)[^\s<>\"']+")
+_URL_ESCAPE_RE = re.compile(r"%[0-9A-Fa-f]{2}")
+
+
+def mask_url_percent_escapes(text: str) -> str:
+    """把網址內的百分號編碼位元組換成等長的非格式字元，位置不變。
+
+    ``https://example.org/mod%20files`` 的 ``%20f`` 不是 float 參數；網址外的
+    ``%20f`` 仍是寬度 20 的格式符號。
+    """
+    if "%" not in text or ("://" not in text and "www." not in text):
+        return text
+    chars: list[str] | None = None
+    for url in _URL_RE.finditer(text):
+        for escape in _URL_ESCAPE_RE.finditer(text, url.start(), url.end()):
+            if chars is None:
+                chars = list(text)
+            chars[escape.start()] = "\0"
+    return text if chars is None else "".join(chars)
+
+
 def _iter_token_spans(text: str):
     text = text or ""
+    scan = mask_url_percent_escapes(text)
     pos = 0
     while True:
-        match = _SCAN_RE.search(text, pos)
+        match = _SCAN_RE.search(scan, pos)
         if match is None:
             return
         if match.group(0) == "$(":
@@ -115,5 +143,6 @@ __all__ = [
     "format_token_spans",
     "format_tokens",
     "macro_end",
+    "mask_url_percent_escapes",
     "token_category",
 ]

@@ -528,11 +528,18 @@ def _display_slot_lines(text: str, *, source_side: bool) -> list[list[str]]:
 
 
 def _slot_layout(text: str, *, source_side: bool) -> list[int]:
-    """有欄位的各行依序的欄位數；指令行之間不能互相挪用欄位。"""
+    """指令行（包含沒有欄位的）與其他有欄位的行，依序的欄位數。
+
+    沒有欄位的指令行也列入，欄位不能從一個指令挪到另一個指令。
+    """
     return [
         len(slots)
-        for slots in _display_slot_lines(text, source_side=source_side)
-        if slots
+        for line, slots in zip(
+            text.split("\n"),
+            _display_slot_lines(text, source_side=source_side),
+            strict=True,
+        )
+        if slots or _COMMAND_LINE_RE.match(line)
     ]
 
 

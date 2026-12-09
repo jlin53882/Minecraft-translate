@@ -71,3 +71,9 @@ def test_command_slots_cannot_move_between_lines():
     assert not analyze_format_diagnostics(
         source, "/first <甲>\n/second <乙>", kind=KIND
     ).has_issues
+
+
+def test_slot_cannot_move_to_another_command_without_slots():
+    source = "/give <destination>\n/time set day"
+    translated = "/give\n/time set day <新目的地>"
+    assert analyze_format_diagnostics(source, translated, kind=KIND).has_issues

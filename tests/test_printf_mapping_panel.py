@@ -130,3 +130,17 @@ def test_simulated_value_resets_when_argument_type_changes():
     review.render("Count: %d", "數量：%d")
     review.printf._toggle()
     assert review.printf.source_preview.value == "Count: 42"
+
+
+def test_expanding_long_entry_stays_fast():
+    import time
+
+    from app.views.moddb.format_diff_review import FormatDiffReview
+
+    text = " ".join(f"%{i}$s" for i in range(1, 3001))
+    review = FormatDiffReview(context_label="條目校對")
+    review.render(text, text)
+    review.printf.row.value = True
+    start = time.perf_counter()
+    review.printf._toggle()
+    assert time.perf_counter() - start < 1.0

@@ -26,6 +26,7 @@ from translation_tool.core.format_tokens import (
     LITERAL_PERCENT,
     PRINTF_SPEC,
     format_token_spans,
+    mask_url_percent_escapes,
 )
 
 # printf 格式符號（含旗標、寬度與精度）；字面百分號 ``%%`` 不是參數
@@ -87,6 +88,14 @@ class PrintfParse:
         return Counter(item.descriptor for item in self.references)
 
     @cached_property
+    def by_index(self) -> dict[int, tuple[PrintfReference, ...]]:
+        """依參數編號分組的引用（保留出現順序）；長文字也只分組一次。"""
+        found: dict[int, list[PrintfReference]] = {}
+        for item in self.references:
+            found.setdefault(item.index, []).append(item)
+        return {index: tuple(items) for index, items in found.items()}
+
+    @cached_property
     def specs(self) -> dict[int, frozenset[str]]:
         """每個參數編號用到的格式集合（同一參數可用不同格式顯示，例如 ``%1$d (%1$05d)``）。"""
         found: dict[int, set[str]] = {}
@@ -119,6 +128,7 @@ def parse_printf(
     - 格式描述保留旗標、寬度、精度與 conversion，不忽略大小寫。
     """
     text = text or ""
+    scan = mask_url_percent_escapes(text)  # 網址的 %20、%C3 不算格式寫法
     references: list[PrintfReference] = []
     reliable = True
     unmistakable = False
@@ -128,9 +138,9 @@ def parse_printf(
     def check_gap(start: int, end: int | None = None) -> None:
         nonlocal reliable, unmistakable
         gap = (start, len(text) if end is None else end)
-        if _UNSUPPORTED_FORMAT_RE.search(text, *gap):
+        if _UNSUPPORTED_FORMAT_RE.search(scan, *gap):
             reliable = False
-            if not unmistakable and _UNMISTAKABLE_RE.search(text, *gap):
+            if not unmistakable and _UNMISTAKABLE_RE.search(scan, *gap):
                 unmistakable = True
 
     for token, start, end in format_token_spans(text) if spans is None else spans:
@@ -323,7 +333,8 @@ def _format_text(
 ) -> str:
     """字串類 conversion（``s``、``b``、``c``）：依寬度對齊、精度截斷。"""
     if conversion == "b":
-        text = "true" if value else "false"
+        # Java：Boolean 依其值，其他非 null 值（包含數字 0）一律是 true
+        text = ("true" if value else "false") if isinstance(value, bool) else "true"
     elif conversion == "c":
         text = _character(value)
     else:
@@ -365,6 +376,8 @@ def _format_one(spec: str, value: str | float | bool) -> str | None:
         return None
     if "(" in flags or "#" in flags:
         return None  # 不常見的旗標不模擬，顯示原 token
+    if conversion in "gG":
+        return None  # Java 的 %g 保留尾端 0，Python 的 g 會去掉，不模擬以免顯示錯誤
     try:
         if conversion in "sSbc":
             align = "<" if "-" in flags else ">"

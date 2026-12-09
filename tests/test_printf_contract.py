@@ -262,3 +262,39 @@ def test_round5_char_conversion_uses_code_points():
     text = "%1$d / %1$c"
     assert simulate_printf(text, parse_printf(text), {1: 65}).text == "65 / A"
     assert simulate_printf("%c", parse_printf("%c"), {1: "AB"}).text is None
+
+
+# ---------- codex 審查第六輪 ----------
+
+
+def test_round6_indexed_width_percent_after_digit_is_protected():
+    assert translation_issues("%s: 50%1$5%", "%1$s: 50", kind="lang")
+    assert token_issues_for_kind("%s: 50%1$5%", "%1$s: 50", kind="lang")
+
+
+def test_round6_url_percent_escapes_are_not_arguments():
+    url = "https://example.org/mod%20files"
+    source = f"Download %s from {url}"
+    translated = f"從 {url} 下載 %1$s"
+    assert not translation_issues(source, translated, kind="lang")
+    assert not token_issues_for_kind(source, translated, kind="lang")
+    result = analyze_format_diagnostics(source, translated, kind="lang")
+    assert result.printf_contract.status == "equivalent"
+    # 網址外的 %20f 仍是格式符號
+    assert parse_printf("Value: %20f").references
+
+
+def test_round6_boolean_preview_follows_java():
+    text = "%1$d %1$b"
+    assert simulate_printf(text, parse_printf(text), {1: 0}).text == "0 true"
+    assert simulate_printf("%b", parse_printf("%b"), {1: False}).text == "false"
+
+
+def test_round6_g_conversion_is_not_simulated():
+    assert simulate_printf("%.4g", parse_printf("%.4g"), {1: 12.0}).text is None
+
+
+def test_round6_references_grouped_by_index():
+    parsed = parse_printf("%s %d %1$s")
+    assert [item.token for item in parsed.by_index[1]] == ["%s", "%1$s"]
+    assert [item.token for item in parsed.by_index[2]] == ["%d"]

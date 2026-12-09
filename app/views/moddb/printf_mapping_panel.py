@@ -115,10 +115,7 @@ class PrintfMappingPanel:
         if result is None or contract is None or self._built_for is result:
             return
         self._built_for = result
-        indexes = sorted(
-            {item.index for item in contract.source.references}
-            | {item.index for item in contract.target.references}
-        )
+        indexes = sorted(contract.source.by_index.keys() | contract.target.by_index)
         self._values = {
             index: self._carried_value(contract, index) for index in indexes
         }
@@ -145,9 +142,11 @@ class PrintfMappingPanel:
 
     @staticmethod
     def _default(contract: PrintfContract, index: int) -> str | int | float | bool:
-        for item in (*contract.source.references, *contract.target.references):
-            if item.index == index:
-                return default_sample_value(item.conversion, index)
+        found = contract.source.by_index.get(index) or contract.target.by_index.get(
+            index
+        )
+        if found:
+            return default_sample_value(found[0].conversion, index)
         return f"參數 {index}"
 
     @staticmethod
@@ -181,8 +180,8 @@ class PrintfMappingPanel:
 
     @staticmethod
     def _tokens(parsed: PrintfParse, index: int) -> str:
-        found = [item.token for item in parsed.references if item.index == index]
-        return "、".join(found) if found else "（無）"
+        found = parsed.by_index.get(index, ())
+        return "、".join(item.token for item in found) if found else "（無）"
 
     def _argument_row(self, contract: PrintfContract, index: int) -> ft.Control:
         source_specs = sorted(contract.source.specs.get(index, ()))
@@ -196,9 +195,9 @@ class PrintfMappingPanel:
                 ),
                 ft.Text(
                     f"原文 {self._tokens(contract.source, index)}"
-                    f"（{sum(c for (i, _s), c in contract.source.counts.items() if i == index)} 次）"
+                    f"（{len(contract.source.by_index.get(index, ()))} 次）"
                     f" → 譯文 {self._tokens(contract.target, index)}"
-                    f"（{sum(c for (i, _s), c in contract.target.counts.items() if i == index)} 次）",
+                    f"（{len(contract.target.by_index.get(index, ()))} 次）",
                     size=12.5,
                     color=C.TEXT if same else C.RED,
                     selectable=True,
