@@ -14,6 +14,7 @@ from translation_tool.core.format_diagnostics import analyze_format_diagnostics
 from translation_tool.core.lm_format_retry import quality_issues
 from translation_tool.core.printf_contract import (
     compare_printf_contract,
+    default_sample_value,
     parse_printf,
     simulate_printf,
 )
@@ -349,3 +350,59 @@ def test_round7_preview_matches_java_formatter(text, value, expected):
 @pytest.mark.parametrize("text", ["%+x", "%,x", "%,e"])
 def test_round7_flags_java_rejects_are_not_simulated(text):
     assert simulate_printf(text, parse_printf(text), {1: 5}).text is None
+
+
+# ---------- codex 審查第八輪 ----------
+
+
+def test_round8_type_swap_reported_next_to_unrelated_missing_token():
+    from translation_tool.translation_db.quality import format_quality_comparison
+
+    source = "%s %d %3$f"
+    before, after, deltas = format_quality_comparison(
+        source, "%s %d", "%d %s", kind="lang"
+    )
+    assert len(after) > len(before)
+    assert deltas
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("https://example.org/%5%%20files", ["%5%"]),
+        ("https://example.org/%25%20files", []),
+        ("https://example.org/%%20files", ["%%"]),
+        ("https://example.org/%10$s", ["%10$s"]),
+    ],
+)
+def test_round8_url_escapes_after_complete_format_tokens(url, expected):
+    from translation_tool.core.format_tokens import format_token_spans
+
+    assert [token for token, _s, _e in format_token_spans(url)] == expected
+
+
+def test_round8_url_text_edit_after_width_percent_passes():
+    source = "See https://example.org/%5%%20files"
+    translated = "參見 https://example.org/%5%%20resources"
+    assert not translation_issues(source, translated, kind="lang")
+
+
+@pytest.mark.parametrize(
+    ("text", "value"),
+    [("%d", 12.34), ("%d", "42"), ("%f", 42), ("%c", 65.0)],
+)
+def test_round8_incompatible_sample_types_are_not_coerced(text, value):
+    assert simulate_printf(text, parse_printf(text), {1: value}).text is None
+
+
+def test_round8_default_sample_fits_every_reference():
+    for text in ("%1$s (%1$d)", "%1$d (%1$s)"):
+        assert simulate_printf(text, parse_printf(text), {}).text in ("42 (42)",)
+    assert default_sample_value({"s", "d"}, 1) == 42
+    assert default_sample_value("s", 2) == "參數 2"
+
+
+@pytest.mark.parametrize("text", ["%.2d", "%+s", "%0s", "%-+-5d", "%,x", "%,e", "%05c"])
+def test_round8_java_rejected_flag_combinations_are_not_simulated(text):
+    preview = simulate_printf(text, parse_printf(text), {})
+    assert preview.text is None or not parse_printf(text).references

@@ -73,37 +73,43 @@ _URL_ESCAPE_RE = re.compile(r"%[0-9A-Fa-f]{2}")
 _INDEXED_FORMAT_RE = re.compile(r"%[0-9]+\$")
 
 
-def _pairs_with_previous(text: str, start: int, lower: int) -> bool:
-    """``start`` 的百分號是否是 ``%%`` 的後半（前面連續的百分號為奇數個）。"""
-    count = 0
-    position = start - 1
-    while position >= lower and text[position] == "%":
-        count += 1
-        position -= 1
-    return count % 2 == 1
+# 網址內優先於百分號編碼的格式寫法：``%%`` 與帶寬度的 ``%5%``（後面不是兩位十六進位數字）
+_URL_FORMAT_FIRST_RE = re.compile(r"%%|%-?[1-9][0-9]*%")
 
 
 def mask_url_percent_escapes(text: str) -> str:
     """把網址內的百分號編碼位元組換成等長的非格式字元，位置不變。
 
     ``https://example.org/mod%20files`` 的 ``%20f`` 不是 float 參數；網址外的
-    ``%20f`` 仍是寬度 20 的格式符號。明確的格式寫法優先：帶編號的 ``%10$s``，以及
-    ``%%20`` 中屬於 ``%%`` 的第二個百分號，都不遮罩。
+    ``%20f`` 仍是寬度 20 的格式符號。網址內依序判斷每個百分號：帶編號的參數
+    （``%10$s``）與完整的字面百分號（``%%``、``%5%``）優先，用掉的百分號不再當成
+    編碼位元組的開頭；其餘後面接兩位十六進位數字的才遮罩（``%25%20`` 是兩個編碼位元組）。
     """
     if "%" not in text or ("://" not in text and "www." not in text):
         return text
     chars: list[str] | None = None
     for url in _URL_RE.finditer(text):
-        for escape in _URL_ESCAPE_RE.finditer(text, url.start(), url.end()):
-            start = escape.start()
-            if _INDEXED_FORMAT_RE.match(text, start) or _pairs_with_previous(
-                text, start, url.start()
-            ):
-                continue
-            if chars is None:
-                chars = list(text)
-            chars[escape.start()] = "\0"
+        position = text.find("%", url.start(), url.end())
+        while 0 <= position < url.end():
+            consumed = _url_format_token_end(text, position, url.end())
+            if consumed is None:
+                if chars is None:
+                    chars = list(text)
+                chars[position] = "\0"
+                consumed = position + 3
+            position = text.find("%", consumed, url.end())
     return text if chars is None else "".join(chars)
+
+
+def _url_format_token_end(text: str, position: int, limit: int) -> int | None:
+    """網址內 ``position`` 的百分號：是編碼位元組時回傳 None，否則回傳下一個要看的位置。"""
+    indexed = _INDEXED_FORMAT_RE.match(text, position, limit)
+    if indexed:
+        return indexed.end()
+    if _URL_ESCAPE_RE.match(text, position, limit):
+        return None
+    literal = _URL_FORMAT_FIRST_RE.match(text, position, limit)
+    return literal.end() if literal else position + 1
 
 
 def _iter_token_spans(text: str):

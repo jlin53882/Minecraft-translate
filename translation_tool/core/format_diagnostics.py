@@ -478,8 +478,10 @@ _CONTROL_TAG_NAMES = frozenset(
 )
 # 指令用法行：去掉行首空白與 Patchouli 巨集後以 ``/`` 開頭（``$(c)/teach <alvo>``）
 _COMMAND_LINE_RE = re.compile(r"^\s*(?:\$\([^)]*\))*\s*/")
+# 指令行的指令名稱（``/give``）：欄位要跟著所屬指令比對
+_COMMAND_NAME_RE = re.compile(r"^\s*(?:\$\([^)]*\))*\s*(/[^\s<]*)")
 # 譯文中的一個尖括號欄位（內容可以是中文），不跨行、不含巢狀尖括號
-_BRACKET_SLOT_RE = re.compile(r"<[^<>\n/][^<>\n]*>")
+_BRACKET_SLOT_RE = re.compile(r"<(?=[^<>\n]*[^<>\n\s])[^<>\n/][^<>\n]*>")
 
 
 def _tag_name(tag: str) -> str:
@@ -527,19 +529,37 @@ def _display_slot_lines(text: str, *, source_side: bool) -> list[list[str]]:
     return lines
 
 
-def _slot_layout(text: str, *, source_side: bool) -> list[int]:
-    """指令行（包含沒有欄位的）與其他有欄位的行，依序的欄位數。
+def _slot_layout(text: str, *, source_side: bool) -> list[tuple[str | None, int]]:
+    """指令行（包含沒有欄位的）與其他有欄位的行，依序的「指令名稱、欄位數」。
 
-    沒有欄位的指令行也列入，欄位不能從一個指令挪到另一個指令。
+    欄位跟著所屬指令比對：不能從 ``/give`` 挪到 ``/time``，也不能換行後交給別的指令。
     """
-    return [
-        len(slots)
-        for line, slots in zip(
-            text.split("\n"),
-            _display_slot_lines(text, source_side=source_side),
-            strict=True,
-        )
-        if slots or _COMMAND_LINE_RE.match(line)
+    layout: list[tuple[str | None, int]] = []
+    for line, slots in zip(
+        text.split("\n"),
+        _display_slot_lines(text, source_side=source_side),
+        strict=True,
+    ):
+        command = _COMMAND_NAME_RE.match(line)
+        if slots or command:
+            layout.append((command.group(1) if command else None, len(slots)))
+    return layout
+
+
+def _slot_layouts_match(source: str, translated: str) -> bool:
+    """兩側每個指令的欄位數是否一致（欄位不能挪到別的指令或別行）。
+
+    兩側的指令名稱相同時依指令比對（``/give``、``/time`` 換了行序也要跟著自己的指令）；
+    指令名稱本身被改寫時（原文是翻譯過的指令名稱、譯文改回實際指令）依行序比對。
+    """
+    source_layout = _slot_layout(source, source_side=True)
+    target_layout = _slot_layout(translated, source_side=False)
+    if Counter(name for name, _ in source_layout) == Counter(
+        name for name, _ in target_layout
+    ):
+        return Counter(source_layout) == Counter(target_layout)
+    return [count for _, count in source_layout] == [
+        count for _, count in target_layout
     ]
 
 
@@ -562,10 +582,7 @@ def _markup_tag_diagnostics(
         translated, target_slots
     ):
         return diagnostics
-    # 每一行的欄位數要對得上（``/a <x>`` 與 ``/b <y>`` 不能變成 ``/a <甲> <乙>`` 與 ``/b``）
-    if _slot_layout(source, source_side=True) != _slot_layout(
-        translated, source_side=False
-    ):
+    if not _slot_layouts_match(source, translated):
         return diagnostics
     # 兩側原樣保留的欄位（例如 ``<show|set>``）不參與比對，只看被改寫的欄位
     kept = source_slots & target_slots
@@ -636,14 +653,25 @@ def printf_contract_diagnostics(
 ) -> tuple[FormatDiagnostic, ...]:
     """token 數量相同、但參數編號或格式描述對應不同時的硬錯誤（例如 ``%s %d`` → ``%d %s``）。
 
-    ``remaining_identifiers`` 是放寬後仍不一致的 token；其中已有 printf 差異時，那些差異
-    已足以阻擋，不再重複列出。識別使用與寫法無關的 ``%編號$格式``，位置取自實際解析出的
-    token。完整文字與只有 token 數量的入口（AI 重試）共用這個判斷。
+    ``remaining_identifiers`` 是放寬後仍不一致的 token；只略過那些 token 本身已經說明的
+    參數差異（同一寫法解析出的 ``(編號, 格式)``），其他參數的錯誤照常列出，
+    例如 ``%s %d %3$f`` → ``%d %s`` 同時回報缺 ``%3$f`` 與前兩個參數互換。
+    識別使用與寫法無關的 ``%編號$格式``，位置取自實際解析出的 token。完整文字與只有
+    token 數量的入口（AI 重試）共用這個判斷。
     """
-    if contract.status != "mismatch" or any(
-        PRINTF_ARG_RE.fullmatch(identifier) for identifier in remaining_identifiers
-    ):
+    if contract.status != "mismatch":
         return ()
+    remaining = {
+        identifier
+        for identifier in remaining_identifiers
+        if PRINTF_ARG_RE.fullmatch(identifier)
+    }
+    explained = {
+        item.descriptor
+        for parsed in (contract.source, contract.target)
+        for item in parsed.references
+        if item.token in remaining
+    }
     source_newlines = _newline_positions(source)
     target_newlines = _newline_positions(translated)
 
@@ -661,7 +689,9 @@ def printf_contract_diagnostics(
 
     diagnostics: list[FormatDiagnostic] = []
     for direction, items in (("missing", contract.missing), ("extra", contract.extra)):
-        for (index, spec), count in items:
+        for (index, spec), _count in items:
+            if (index, spec) in explained:
+                continue
             source_count = contract.source.counts[(index, spec)]
             target_count = contract.target.counts[(index, spec)]
             diagnostics.append(

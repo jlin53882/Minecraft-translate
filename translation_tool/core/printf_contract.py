@@ -305,13 +305,21 @@ def _preview_dimension(digits: str | None) -> int | None:
     return value if value <= _PREVIEW_MAX_WIDTH else None
 
 
-def default_sample_value(conversion: str, index: int) -> str | int | float:
-    """依 conversion 給模擬值：字串「參數 N」、整數 42、浮點數 12.34。"""
-    if conversion in "dxXc":
-        return 42 if conversion != "c" else "A"
-    if conversion in "feEgG":
+def default_sample_value(conversions: Iterable[str], index: int) -> str | int | float:
+    """同一參數所有 conversion 都能用的模擬值（傳入單一 conversion 字串亦可）。
+
+    有整數格式時用整數 42（``%s``、``%b``、``%c`` 也接受）；有浮點數格式時用 12.34；
+    只有 ``%c`` 時用 "A"；只有 ``%b`` 時用 true；其餘用字串「參數 N」。
+    整數與浮點數格式同時出現時沒有 Java 能接受的值，取整數（預覽會說明無法模擬）。
+    """
+    found = set(conversions)
+    if found & set("dxX"):
+        return 42
+    if found & set("feEgG"):
         return 12.34
-    if conversion == "b":
+    if "c" in found:
+        return "A"
+    if found and found <= {"b"}:
         return True
     return f"參數 {index}"
 
@@ -322,15 +330,15 @@ def _character(value: str | float | bool) -> str:
         if len(value) != 1:
             raise ValueError("%c 需要單一字元")
         return value
-    if isinstance(value, bool) or not float(value).is_integer():
-        raise TypeError("%c 不接受此值")
-    return chr(int(value))  # 超出碼位範圍時 chr 拋 ValueError／OverflowError
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError("%c 只接受字元或整數碼位")
+    return chr(value)  # 超出碼位範圍時 chr 拋 ValueError／OverflowError
 
 
 def _format_text(
     conversion: str,
     value: str | float | bool,
-    align: str,
+    flags: str,
     width: str,
     precision: str | None,
 ) -> str:
@@ -342,9 +350,9 @@ def _format_text(
         text = _character(value)
     else:
         text = str(value).lower() if isinstance(value, bool) else str(value)
-    if precision and conversion != "c":
-        text = text[: int(precision)]  # Java 對 %s、%b 都先截斷再補寬度
-    return format(text, f"{align}{width}")
+    if precision is not None:
+        text = text[: int(precision)]  # Java 對 %s、%b 先截斷再補寬度
+    return _pad(text, width, flags)
 
 
 def _pad(text: str, width: str, flags: str) -> str:
@@ -361,28 +369,25 @@ def _pad(text: str, width: str, flags: str) -> str:
 
 
 def _format_integer(conversion: str, value: str | float | bool, flags: str) -> str:
-    """``d x X``：``x`` 對負數以 Java Integer（32 位元）或 Long（64 位元）補數顯示。"""
-    if isinstance(value, bool):
-        raise TypeError("整數格式不接受布林值")
-    number = int(value)
+    """``d x X``：只接受整數；``x`` 對負數以 Java Integer（32 位元）或 Long（64 位元）補數顯示。"""
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError("整數格式只接受整數（Java 不接受浮點數或字串）")
     if conversion == "d":
-        text = format(number, ",d" if "," in flags else "d")
-        return f"+{text}" if "+" in flags and number >= 0 else text
-    if "+" in flags or "," in flags:
-        raise ValueError("Java 的 %x 不接受 + 與 , 旗標")
+        text = format(value, ",d" if "," in flags else "d")
+        return f"+{text}" if "+" in flags and value >= 0 else text
     for bits in (32, 64):
-        if -(2 ** (bits - 1)) <= number < 2 ** (bits - 1):
-            return format(number % (2**bits), conversion)
+        if -(2 ** (bits - 1)) <= value < 2 ** (bits - 1):
+            return format(value % (2**bits), conversion)
     raise ValueError("超出 Long 範圍")
 
 
 def _format_decimal(
     conversion: str, value: str | float | bool, flags: str, precision: str | None
 ) -> str:
-    """``f e E``：Java 以 HALF_UP 進位、指數至少兩位數。"""
-    if isinstance(value, bool) or ("," in flags and conversion != "f"):
-        raise ValueError("不支援的浮點數格式")
-    number = Decimal(repr(float(value)))
+    """``f e E``：只接受浮點數；Java 以 HALF_UP 進位、指數至少兩位數。"""
+    if not isinstance(value, float):
+        raise TypeError("浮點數格式只接受浮點數（Java 不接受 Integer 或字串）")
+    number = Decimal(repr(value))
     if not number.is_finite():
         raise ValueError("無限大或 NaN 不模擬")
     digits = int(precision) if precision is not None else 6
@@ -401,40 +406,53 @@ def _format_decimal(
     return f"+{text}" if "+" in flags and not text.startswith("-") else text
 
 
-def _format_number(
-    conversion: str,
-    value: str | float | bool,
-    flags: str,
-    width: str,
-    precision: str | None,
-) -> str:
-    """數值類 conversion（``d x X f e E``）：依 Java Formatter 的旗標與寬度規則。"""
-    if conversion in "dxX":
-        text = _format_integer(conversion, value, flags)
-    else:
-        text = _format_decimal(conversion, value, flags, precision)
-    return _pad(text, width, flags)
+# 各 conversion 在 Java Formatter 可用的旗標（``-`` 與 ``0`` 另外要求寬度）
+_ALLOWED_FLAGS = {
+    "s": "-",
+    "S": "-",
+    "b": "-",
+    "c": "-",
+    "d": "-+0,",
+    "x": "-0",
+    "X": "-0",
+    "f": "-+0,",
+    "e": "-+0",
+    "E": "-+0",
+}
+
+
+def _java_accepts(
+    flags: str, width: str, precision: str | None, conversion: str
+) -> bool:
+    """Java Formatter 是否接受這組旗標、寬度與精度（不接受的寫法不模擬）。"""
+    allowed = _ALLOWED_FLAGS.get(conversion)
+    if allowed is None or len(set(flags)) != len(flags):
+        return False  # 不支援的 conversion（%g 等）或重複旗標
+    if any(flag not in allowed for flag in flags):
+        return False
+    if ("0" in flags and ("-" in flags or not width)) or ("-" in flags and not width):
+        return False
+    return precision is None or conversion not in "dxXc"
 
 
 def _format_one(spec: str, value: str | float | bool) -> str | None:
-    """以 Python 格式化模擬一個 printf 參數；不支援或超出上限時回傳 None。"""
+    """依 Java Formatter 規則模擬一個 printf 參數；不支援、型別不符或超出上限時回傳 None。"""
     match = _PREVIEW_SPEC.fullmatch(spec)
     if match is None:
         return None
     flags, width, precision, conversion = match.groups()
     if _preview_dimension(width) is None or _preview_dimension(precision) is None:
         return None
-    if "(" in flags or "#" in flags:
-        return None  # 不常見的旗標不模擬，顯示原 token
-    if conversion in "gG":
-        return None  # Java 的 %g 保留尾端 0，Python 的 g 會去掉，不模擬以免顯示錯誤
+    if not _java_accepts(flags, width, precision, conversion):
+        return None
     try:
         if conversion in "sSbc":
-            align = "<" if "-" in flags else ">"
-            return _format_text(conversion, value, align, width, precision)
-        return _format_number(conversion, value, flags, width, precision)
+            return _format_text(conversion, value, flags, width, precision)
+        if conversion in "dxX":
+            return _pad(_format_integer(conversion, value, flags), width, flags)
+        return _pad(_format_decimal(conversion, value, flags, precision), width, flags)
     except (TypeError, ValueError, OverflowError):
-        return None  # 包含 inf、nan 轉整數
+        return None  # 型別不符、碼位超出範圍、inf／nan
 
 
 @dataclass(frozen=True)
@@ -460,10 +478,12 @@ def simulate_printf(
     for token, start, end in format_token_spans(text):
         reference = references.get(start)
         if reference is not None:
-            value = values.get(
-                reference.index,
-                default_sample_value(reference.conversion, reference.index),
-            )
+            value = values.get(reference.index)
+            if value is None:
+                conversions = {
+                    item.conversion for item in parsed.by_index[reference.index]
+                }
+                value = default_sample_value(conversions, reference.index)
             rendered = _format_one(reference.spec, value)
             if rendered is None:
                 return PrintfPreview(None, f"{token} 的格式無法模擬")

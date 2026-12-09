@@ -142,12 +142,13 @@ class PrintfMappingPanel:
 
     @staticmethod
     def _default(contract: PrintfContract, index: int) -> str | int | float | bool:
-        found = contract.source.by_index.get(index) or contract.target.by_index.get(
-            index
-        )
-        if found:
-            return default_sample_value(found[0].conversion, index)
-        return f"參數 {index}"
+        # 兩側所有引用都能用的模擬值（``%1$s (%1$d)`` 給整數，不受引用順序影響）
+        conversions = {
+            item.conversion
+            for parsed in (contract.source, contract.target)
+            for item in parsed.by_index.get(index, ())
+        }
+        return default_sample_value(conversions, index)
 
     @staticmethod
     def _status_line(

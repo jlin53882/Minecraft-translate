@@ -88,3 +88,24 @@ def test_batch_comparison_rechecks_translated_slots():
     assert not before
     assert after
     assert deltas
+
+
+def test_slots_follow_their_command():
+    source = "/give <destination>\n/time set day"
+    translated = "/time set day <目標>\n/give"
+    assert analyze_format_diagnostics(source, translated, kind=KIND).has_issues
+
+
+def test_whitespace_only_slot_does_not_replace_argument():
+    assert analyze_format_diagnostics(
+        "/give <destination>", "/give < >", kind=KIND
+    ).has_issues
+
+
+def test_translated_command_name_restored_keeps_positional_slot_match():
+    # 原文的指令名稱是翻譯過的，譯文改回實際指令；欄位仍在同一行
+    source = (
+        "Телепортировать игрока\n/tbтелепортировать игрока [сущность] <Targetentity>"
+    )
+    translated = "傳送玩家\n/tbteleport player [entity] <targetEntity>"
+    assert not analyze_format_diagnostics(source, translated, kind=KIND).has_issues
