@@ -1,0 +1,342 @@
+"""printf 參數契約：文字引用了哪些參數、用什麼格式、依什麼順序，以及原文與譯文是否等價。
+
+語系檔的 printf 格式符號在遊戲端依「參數編號 → 傳入值」顯示。譯文可以為了語序改寫
+編號（``%s %s`` → ``%2$s %1$s``），但每個參數的編號與格式描述（旗標、寬度、精度、
+conversion）必須與原文相同。這裡把兩側解析成有序的 :class:`PrintfReference`，
+供格式診斷（硬錯誤）、非阻擋提示、品質旗標與校對畫面的參數預覽共用。
+
+支援範圍是 Java ``Formatter`` 的子集：``%[編號$][旗標][寬度][.精度]conversion``，
+conversion 為 ``s d f x X e E g G c b``。Minecraft 原生的 translatable 文字只支援
+``%s``、``%n$s`` 與 ``%%``；其他寫法能否在遊戲中顯示取決於模組使用的格式器，這裡只
+比較契約，不保證能執行。``%S``、``%n``、``%tY``、相對參照 ``%<s``、空白旗標
+（``% d``）、編號 0、超長編號、非 ASCII 數字等寫法無法可靠解析：出現時不判定等價，
+維持逐一比對 token 的既有保護。
+"""
+
+from __future__ import annotations
+
+import re
+from collections import Counter
+from collections.abc import Mapping
+from dataclasses import dataclass
+from functools import cached_property
+from typing import Literal
+
+from translation_tool.core.format_tokens import PRINTF_SPEC, format_token_spans
+
+# printf 格式符號（含旗標、寬度與精度）；字面百分號 ``%%`` 不是參數
+PRINTF_ARG_RE = re.compile(PRINTF_SPEC)
+# 支援範圍外、但形狀像 Java Formatter 的寫法。這裡的 ``\d`` 刻意涵蓋非 ASCII 數字；
+# 寬度不以 0 開頭，避免一長串 0 反覆回溯。
+# - 一般寫法：``%S``、``%n``、``%tY``、相對參照 ``%<s``、``-`` 沒有寬度、不支援的 conversion
+# - 空白旗標：Java 對數值 conversion 接受 ``% d``（消耗一個參數）。一般文字的「50% de」
+#   因此也算無法可靠解析：不放寬、不產生新的硬錯誤，只維持既有的 token 比對。
+_UNSUPPORTED_FORMAT_RE = re.compile(
+    r"%(?:\d+\$)?[-#+0,(<]*(?:[1-9]\d*)?(?:\.\d+)?[tT]?[A-Za-z]"
+    r"|%(?:\d+\$)?[-#+0,(<]* [-#+ 0,(<]*(?:[1-9]\d*)?(?:\.\d+)?[deEfgGaAoxX]"
+)
+# 參數編號上限：超過就視為無法解析（避免超長數字轉換失敗或被當成合法編號）
+_MAX_ARGUMENT_INDEX_DIGITS = 4
+
+ContractStatus = Literal["none", "equivalent", "mismatch", "uncertain"]
+
+
+@dataclass(frozen=True)
+class PrintfReference:
+    """一次參數引用：編號、格式描述（不含編號）與原始 token 位置。"""
+
+    index: int
+    spec: str
+    token: str
+    start: int
+    end: int
+
+    @property
+    def descriptor(self) -> tuple[int, str]:
+        return self.index, self.spec
+
+    @property
+    def canonical(self) -> str:
+        """與寫法無關的識別（``%s``、``%1$s`` 在第 1 個參數時都是 ``%1$s``）。"""
+        return f"%{self.index}${self.spec}"
+
+    @property
+    def conversion(self) -> str:
+        return self.spec[-1]
+
+
+@dataclass(frozen=True)
+class PrintfParse:
+    """一段文字的解析結果；``reliable`` 為 False 時 ``references`` 只是辨識得出的部分。"""
+
+    references: tuple[PrintfReference, ...]
+    reliable: bool
+
+    @cached_property
+    def counts(self) -> Counter[tuple[int, str]]:
+        return Counter(item.descriptor for item in self.references)
+
+    @cached_property
+    def specs(self) -> dict[int, frozenset[str]]:
+        """每個參數編號用到的格式集合（同一參數可用不同格式顯示，例如 ``%1$d (%1$05d)``）。"""
+        found: dict[int, set[str]] = {}
+        for index, spec in self.counts:
+            found.setdefault(index, set()).add(spec)
+        return {index: frozenset(items) for index, items in found.items()}
+
+
+def parse_printf(text: str) -> PrintfParse:
+    """依共用 token 掃描結果解析參數引用。
+
+    - ``%%`` 與 Patchouli 巨集已被掃描器整段消耗，``%%s`` 的後半與巨集內文字不是參數。
+    - 未編號的符號依出現順序編號，明確編號不推進順序計數（與 Java Formatter、
+      Minecraft 相同）。
+    - 格式描述保留旗標、寬度、精度與 conversion，不忽略大小寫。
+    """
+    text = text or ""
+    references: list[PrintfReference] = []
+    reliable = True
+    sequential = 0
+    position = 0
+    for token, start, end in format_token_spans(text):
+        if reliable and _UNSUPPORTED_FORMAT_RE.search(text, position, start):
+            reliable = False
+        position = end
+        match = PRINTF_ARG_RE.fullmatch(token)
+        if match is None:
+            continue
+        explicit = match.group(1)
+        if explicit:
+            if len(explicit) > _MAX_ARGUMENT_INDEX_DIGITS or int(explicit) < 1:
+                reliable = False
+                continue
+            index = int(explicit)
+            spec = token[len(explicit) + 2 :]
+        else:
+            sequential += 1
+            index = sequential
+            spec = token[1:]
+        references.append(PrintfReference(index, spec, token, start, end))
+    if reliable and _UNSUPPORTED_FORMAT_RE.search(text, position):
+        reliable = False
+    return PrintfParse(tuple(references), reliable)
+
+
+def printf_arguments(text: str) -> Counter[tuple[int, str]] | None:
+    """文字引用的「(參數編號, 格式) → 次數」；無法可靠解析時回傳 ``None``。"""
+    parsed = parse_printf(text)
+    return parsed.counts if parsed.reliable else None
+
+
+@dataclass(frozen=True)
+class CountChange:
+    """同一參數、同一格式描述的引用次數變動（非阻擋）。"""
+
+    index: int
+    spec: str
+    source_count: int
+    target_count: int
+
+    @property
+    def message(self) -> str:
+        return (
+            f"參數 {self.index}（%{self.spec}）的引用次數不同："
+            f"原文 {self.source_count} 次、譯文 {self.target_count} 次"
+        )
+
+
+@dataclass(frozen=True)
+class PrintfContract:
+    """原文與譯文的參數契約比較。"""
+
+    source: PrintfParse
+    target: PrintfParse
+
+    @cached_property
+    def status(self) -> ContractStatus:
+        has_references = bool(self.source.references or self.target.references)
+        if not (self.source.reliable and self.target.reliable):
+            return "uncertain" if has_references else "none"
+        if not has_references:
+            return "none"
+        return "equivalent" if self.source.specs == self.target.specs else "mismatch"
+
+    @property
+    def equivalent(self) -> bool:
+        return self.status == "equivalent"
+
+    @cached_property
+    def count_changes(self) -> tuple[CountChange, ...]:
+        """契約等價時，各格式描述的引用次數變動。"""
+        if not self.equivalent:
+            return ()
+        before, after = self.source.counts, self.target.counts
+        return tuple(
+            CountChange(index, spec, before[(index, spec)], after[(index, spec)])
+            for index, spec in sorted(set(before) | set(after))
+            if before[(index, spec)] != after[(index, spec)]
+        )
+
+    @cached_property
+    def reordered(self) -> bool:
+        """契約等價、次數也相同，但實際引用順序改變（例如 ``%s %d`` → ``%2$d %1$s``）。
+
+        次數不同時序列長度不同，無法直接比較順序，一律回傳 False。
+        """
+        if not self.equivalent or self.count_changes:
+            return False
+        return [item.descriptor for item in self.source.references] != [
+            item.descriptor for item in self.target.references
+        ]
+
+    @cached_property
+    def missing(self) -> tuple[tuple[tuple[int, str], int], ...]:
+        """契約不同時，原文有、譯文完全沒有的格式描述與原文次數。"""
+        return self._only_in(self.source, self.target)
+
+    @cached_property
+    def extra(self) -> tuple[tuple[tuple[int, str], int], ...]:
+        """契約不同時，譯文有、原文完全沒有的格式描述與譯文次數。"""
+        return self._only_in(self.target, self.source)
+
+    def _only_in(
+        self, side: PrintfParse, other: PrintfParse
+    ) -> tuple[tuple[tuple[int, str], int], ...]:
+        if self.status != "mismatch":
+            return ()
+        return tuple(
+            (descriptor, count)
+            for descriptor, count in sorted(side.counts.items())
+            if descriptor not in other.counts
+        )
+
+    @property
+    def order_note(self) -> str:
+        if not self.reordered:
+            return ""
+        before = " ".join(item.canonical for item in self.source.references)
+        after = " ".join(item.canonical for item in self.target.references)
+        return f"參數引用順序與原文不同（原文 {before}；譯文 {after}），請確認語意對應"
+
+    @property
+    def uncertain_note(self) -> str:
+        if self.status != "uncertain":
+            return ""
+        return "含無法可靠解析的格式寫法（例如 %S、%n、% d、%<s），參數編號與順序未核對"
+
+
+def compare_printf_contract(source: str, translated: str) -> PrintfContract:
+    return PrintfContract(parse_printf(source), parse_printf(translated))
+
+
+# ---------- 校對畫面用的模擬預覽（不執行任何文字，只做有限的格式化） ----------
+
+_PREVIEW_SPEC = re.compile(r"([-#+0,(]*)([0-9]*)(?:\.([0-9]+))?([sdfxXeEgGcb])")
+
+
+def default_sample_value(conversion: str, index: int) -> str | int | float:
+    """依 conversion 給模擬值：字串「參數 N」、整數 42、浮點數 12.34。"""
+    if conversion in "dxXc":
+        return 42 if conversion != "c" else "A"
+    if conversion in "feEgG":
+        return 12.34
+    if conversion == "b":
+        return True
+    return f"參數 {index}"
+
+
+def _format_one(spec: str, value: str | float | bool) -> str | None:
+    match = _PREVIEW_SPEC.fullmatch(spec)
+    if match is None:
+        return None
+    flags, width, precision, conversion = match.groups()
+    if "(" in flags or "#" in flags:
+        return None  # 不常見的旗標不模擬，顯示原 token
+    align = "<" if "-" in flags else ">"
+    sign = "+" if "+" in flags else ""
+    group = "," if "," in flags else ""
+    zero = "0" if "0" in flags and "-" not in flags else ""
+    try:
+        if conversion in "sS":
+            text = str(value)
+            if precision:
+                text = text[: int(precision)]
+            return format(text, f"{align}{width}")
+        if conversion == "b":
+            text = "true" if value else "false"
+            return format(text, f"{align}{width}")
+        if conversion == "c":
+            return format(str(value)[:1], f"{align}{width}")
+        if conversion in "dxX":
+            number = int(value)
+            kind = {"d": "d", "x": "x", "X": "X"}[conversion]
+            if zero:
+                return format(number, f"{sign}0{width}{group}{kind}")
+            return format(number, f"{align}{sign}{width}{group}{kind}")
+        number = float(value)
+        digits = precision if precision is not None else "6"
+        kind = {"f": "f", "e": "e", "E": "E", "g": "g", "G": "G"}[conversion]
+        if zero:
+            return format(number, f"{sign}0{width}{group}.{digits}{kind}")
+        return format(number, f"{align}{sign}{width}{group}.{digits}{kind}")
+    except (TypeError, ValueError):
+        return None
+
+
+@dataclass(frozen=True)
+class PrintfPreview:
+    """模擬參數代入後的顯示文字；``text`` 為 None 時 ``reason`` 說明無法模擬的原因。"""
+
+    text: str | None
+    reason: str = ""
+
+
+def simulate_printf(
+    text: str, parsed: PrintfParse, values: Mapping[int, str | int | float | bool]
+) -> PrintfPreview:
+    """把模擬值代入 ``parsed`` 的參數引用（``parsed`` 必須來自同一段 ``text``）。
+
+    只替換已解析的參數與字面百分號，其他文字原樣保留；不使用 eval，也不執行文字內容。
+    """
+    if not parsed.reliable:
+        return PrintfPreview(None, "含無法可靠解析的格式寫法，不模擬")
+    pieces: list[str] = []
+    position = 0
+    references = {item.start: item for item in parsed.references}
+    for token, start, end in format_token_spans(text):
+        reference = references.get(start)
+        if reference is not None:
+            value = values.get(
+                reference.index,
+                default_sample_value(reference.conversion, reference.index),
+            )
+            rendered = _format_one(reference.spec, value)
+            if rendered is None:
+                return PrintfPreview(None, f"{token} 的格式無法模擬")
+            pieces += [text[position:start], rendered]
+            position = end
+        elif token.startswith("%") and token.endswith("%"):
+            width = re.sub(r"^%(?:[0-9]+\$)?|%$", "", token)
+            pieces += [
+                text[position:start],
+                format("%", f"<{width[1:]}" if width.startswith("-") else f">{width}"),
+            ]
+            position = end
+    pieces.append(text[position:])
+    return PrintfPreview("".join(pieces))
+
+
+__all__ = [
+    "PRINTF_ARG_RE",
+    "ContractStatus",
+    "CountChange",
+    "PrintfContract",
+    "PrintfParse",
+    "PrintfPreview",
+    "PrintfReference",
+    "compare_printf_contract",
+    "default_sample_value",
+    "parse_printf",
+    "printf_arguments",
+    "simulate_printf",
+]

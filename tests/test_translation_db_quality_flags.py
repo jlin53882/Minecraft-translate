@@ -49,6 +49,14 @@ SPECIES = [
     ("tip", "Energy usage"),
     ("tip2", " Spaced  name "),
 ]
+# 參數提示：順序調換、引用次數變動、無法可靠解析（都不是「不一致」），以及型別錯置（不一致）
+PRINTF = [
+    ("Crafted %s in %s", "已在 %2$s 內合成 %1$s"),
+    ("%1$s and %1$s", "%1$s 與 %1$s 與 %1$s"),
+    ("%S got %s", "%S 獲得 %s"),
+    ("%s %d", "%d %s"),
+    ("%s %d", "%2$d %1$s"),  # 第二筆順序調換：前面的條目可能被種子的人工譯文覆寫
+]
 # 指南條目：連結目標一致、連結目標被改壞（不含格式符號，只有結構標記）、純文字
 GUIDE = [
     ("[Crafting](../items/crafting.md)", "[合成](../items/crafting.md)"),
@@ -72,6 +80,8 @@ def _seed(db: TranslationDB) -> None:
             items.append(ScanItem(KIND_LANG, "flora", key, en, "譯" if index else ""))
         for gi, (en, tw) in enumerate(GUIDE):
             items.append(ScanItem(KIND_GUIDE, "guidemod", f"g{gi}", en, tw))
+        for pi, (en, tw) in enumerate(PRINTF):
+            items.append(ScanItem(KIND_LANG, "argmod", f"p{pi}", en, tw))
         db.ingest(version, items)
     rows = db.list_entries("1.21.1", limit=500)[0]
     for row in rows[::7]:
@@ -1040,3 +1050,30 @@ def test_quality_rule_snapshot_matches_schema_version():
 
     assert actual == expected, "品質判斷規則改變：請遞增 quality_flags.SCHEMA_VERSION"
     assert quality_flags.SCHEMA_VERSION == _RULE_SNAPSHOT_VERSION
+
+
+def test_advisory_filters_find_rows_with_identical_raw_tokens(db):
+    """換序提示要能找出 raw token 計數完全相同、原本不算不一致的條目。"""
+    rows = [
+        ("same.tokens", "%1$s %2$s", "%2$s %1$s"),  # raw token 相同：只靠參數契約判定
+        ("count", "%1$s %1$s", "%1$s"),
+        ("unsure", "%S got %s", "%S 獲得 %s"),
+        ("swap", "%s %d", "%d %s"),  # 硬錯誤，不是提示
+        ("plain", "Plain", "純文字"),
+    ]
+    db.ingest(
+        "1.21.1",
+        [ScanItem(KIND_LANG, "argmod", key, en, tw) for key, en, tw in rows],
+    )
+    found = {}
+    for status in ("argument_order", "argument_count", "format_uncertain", "mismatch"):
+        criteria = EntryFilter(version="1.21.1", quality=QualityFilter(status=status))
+        ids, total = _page(db, criteria, 0, 100)
+        assert (ids, total) == _page(db, criteria, 0, 100, flags=False), status
+        found[status] = {
+            row.key for row in db.list_entries(criteria=criteria, limit=100)[0]
+        }
+    assert found["argument_order"] == {"same.tokens"}
+    assert found["argument_count"] == {"count"}
+    assert found["format_uncertain"] == {"unsure"}
+    assert "swap" in found["mismatch"] and "same.tokens" not in found["mismatch"]

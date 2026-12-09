@@ -1,0 +1,173 @@
+"""printf 參數契約的主動檢查與診斷分級。
+
+- token 數量完全相同、參數編號或型別卻對不上（``%s %d`` → ``%d %s``）仍是硬錯誤。
+- 契約相同時：引用次數變動是「參數引用次數變動」提示，實際引用順序改變是「參數順序調換」
+  提示；兩者都不阻擋、不觸發 AI 重試，但不會靜默消失。
+- 最終寫入檢查、AI 重試、品質篩選共用同一判定。
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from translation_tool.core.format_diagnostics import analyze_format_diagnostics
+from translation_tool.core.lm_format_retry import quality_issues
+from translation_tool.core.printf_contract import (
+    compare_printf_contract,
+    parse_printf,
+    simulate_printf,
+)
+from translation_tool.translation_db.quality import (
+    token_issues_for_kind,
+    translation_issues,
+)
+
+ADVANCED_SOURCE = (
+    "%5.2f%% de chance de um %s extra por grau abaixo de %d°C "
+    "(limite do multiplicador: x%5.2f)"
+)
+ADVANCED_TARGET = (
+    "溫度低於 %3$d°C 時，每低一度就有 %1$5.2f%% 的機率額外獲得一個 %2$s"
+    "（倍率上限：x%4$5.2f）"
+)
+
+# (原文, 譯文, 預期)：hard = 硬錯誤；否則為非阻擋提示類別的集合
+MATRIX = [
+    ("%s %d", "%d %s", "hard"),  # token 數量相同仍要抓到
+    ("%s %d", "%2$d %1$s", {"argument_order"}),
+    ("%1$s %2$s", "%2$s %1$s", {"argument_order"}),
+    ("%1$s %2$s", "%s %s", set()),
+    ("%2$s / %1$d", "%d / %s", {"argument_order"}),
+    ("%1$s %2$d", "%1$d %2$s", "hard"),
+    ("%s %s", "%1$s %1$s", "hard"),
+    ("%1$s and %1$s", "%1$s 與 %1$s 與 %1$s", {"argument_count"}),
+    ("%1$s %1$s", "%1$s", {"argument_count"}),
+    ("%1$5.2f %1$5.2f", "%1$5.2f", {"argument_count"}),
+    ("%1$5.2f", "%1$5.2f %1$5.3f", "hard"),  # 新增不同格式描述，不是純次數變更
+    ("%%s %s", "%% %s %s", "hard"),
+    ("%%s %s", "%%s %1$s", set()),
+    ("%%s %s", "%%s %2$s", "hard"),
+    ("%%%s", "%%%1$s", set()),
+    ("50%% %s", "50% %1$s", "hard"),  # 字面百分號缺少
+    ("%5.2f", "%1$5.2f", set()),
+    ("%5.2f %s %d %5.2f", "%3$d %1$5.2f %2$s %4$5.2f", {"argument_order"}),
+    ("%5.2f", "%5.3f", "hard"),
+    ("%5.2f", "%2$5.2f", "hard"),
+    ("值 %5.2f", "數值", "hard"),
+    ("% d", "%d", "hard"),  # Java 空白旗標：原文無法可靠解析，維持逐一比對
+    ("hi % s", "你好 %s", "hard"),  # 不擅自當成等價
+    ("%ss", "%1$s 秒", set()),
+    ("%1$d (%05d)", "%1$d (%1$05d)", set()),  # 同一參數以兩種格式顯示
+    (ADVANCED_SOURCE, ADVANCED_TARGET, {"argument_order"}),
+    (ADVANCED_SOURCE, ADVANCED_TARGET.replace("%1$5.2f", ""), "hard"),
+    (ADVANCED_SOURCE, ADVANCED_TARGET.replace("%1$5.2f", "%1$5.1f"), "hard"),
+    (
+        ADVANCED_SOURCE,
+        ADVANCED_TARGET.replace("%3$d", "%2$d").replace("%2$s", "%3$s"),
+        "hard",
+    ),
+    # codex 審查第二輪
+    ("% d / %s", "% d / %1$s", "hard"),  # 不帶寬度的空白旗標也會消耗參數
+    ("%s [%5%]", "%1$s", "hard"),  # 帶寬度的字面百分號
+]
+
+
+def _item(source: str) -> dict:
+    return {"text": source, "source_text": source, "kind": "lang"}
+
+
+@pytest.mark.parametrize(("source", "translated", "expected"), MATRIX)
+def test_matrix_final_gate_and_retry_agree(source, translated, expected):
+    result = analyze_format_diagnostics(source, translated, kind="lang")
+    final = translation_issues(source, translated, kind="lang")
+    retry = token_issues_for_kind(source, translated, kind="lang")
+    retry_item = quality_issues(_item(source), translated)
+    if expected == "hard":
+        assert result.has_issues and final and retry and retry_item
+        return
+    assert not result.has_issues
+    assert final == [] and retry == [] and retry_item == []
+    printf_categories = {
+        item.category
+        for item in result.advisory_items
+        if item.category in {"argument_count", "argument_order"}
+    }
+    assert printf_categories == expected
+
+
+def test_same_token_counts_still_report_located_type_swap():
+    result = analyze_format_diagnostics("%s %d", "%d %s", kind="lang")
+    assert result.source_counts == result.target_counts  # raw token 完全相同
+    by_direction = {
+        (item.direction, item.identifier): item for item in result.diagnostics
+    }
+    missing = by_direction[("missing", "%1$s")]
+    assert missing.category == "placeholder"
+    assert [(s.token, s.start) for s in missing.source_occurrences] == [("%s", 0)]
+    extra = by_direction[("extra", "%1$d")]
+    assert [(s.token, s.start) for s in extra.target_occurrences] == [("%d", 0)]
+    assert "參數 1 的 %s" in missing.legacy_message
+
+
+def test_count_change_hides_order_comparison():
+    contract = compare_printf_contract("%1$s %2$s %1$s", "%2$s %1$s")
+    assert contract.count_changes and not contract.reordered
+
+
+def test_plain_percent_text_is_not_a_false_positive():
+    for source, translated in [
+        ("50% de chance", "50% 機率"),
+        ("5% off", "九五折"),
+        ("100%", "100%"),
+        ("80%-complete", "完成 80%"),  # ``-`` 沒有寬度，不是 ``%-c``
+    ]:
+        result = analyze_format_diagnostics(source, translated, kind="lang")
+        assert not result.has_issues, source
+        assert not result.advisories, source
+
+
+def test_uncertain_format_is_flagged_without_new_hard_error():
+    result = analyze_format_diagnostics("%S got %s", "%S 獲得 %s", kind="lang")
+    assert not result.has_issues
+    assert [item.category for item in result.advisory_items] == ["format_uncertain"]
+
+
+def test_long_inputs_stay_linear():
+    import time
+
+    for text in (
+        "%" + "0" * 20000 + "q",
+        "%-" + "0" * 20000 + "q",
+        "% " + "0" * 20000 + "q",
+        "%1$" + " " * 20000 + "q",
+        "%s " * 5000,
+    ):
+        start = time.perf_counter()
+        analyze_format_diagnostics(text, text[::-1], kind="lang")
+        assert time.perf_counter() - start < 0.5, text[:10]
+
+
+# ---------- 模擬預覽 ----------
+
+
+def test_simulate_uses_same_value_per_argument_on_both_sides():
+    values = {1: "物品 A", 2: "工作站 B"}
+    source = "Crafted %s in %s"
+    target = "已在 %2$s 內合成 %1$s"
+    assert simulate_printf(source, parse_printf(source), values).text == (
+        "Crafted 物品 A in 工作站 B"
+    )
+    assert simulate_printf(target, parse_printf(target), values).text == (
+        "已在 工作站 B 內合成 物品 A"
+    )
+
+
+def test_simulate_formats_supported_specs():
+    text = "%5.2f|%03d|%+d|%,d|%1$-10s|%.2f|%%|%5%"
+    preview = simulate_printf(text, parse_printf(text), {1: 12.345})
+    assert preview.text == "12.35|042|+42|42|12.345    |12.34|%|    %"
+
+
+def test_simulate_refuses_unparseable_text():
+    preview = simulate_printf("%S %s", parse_printf("%S %s"), {})
+    assert preview.text is None and preview.reason

@@ -1,0 +1,49 @@
+"""尖括號欄位：可證明是顯示文字的欄位可以翻譯（外部尖括號保留），控制標記照常保護。"""
+
+from __future__ import annotations
+
+import pytest
+
+from translation_tool.core.format_diagnostics import analyze_format_diagnostics
+
+KIND = "kubejs_lang"  # 自訂標記由這類文字使用（ATM10 實際資料的情境）
+
+
+@pytest.mark.parametrize(
+    ("source", "translated"),
+    [
+        ("<Desligado>", "<關閉>"),  # 單一狀態標籤
+        ("<Enabled>", "<已啟用>"),
+        ("<Unknown>", "<未知>"),
+        ("$(c)/stopbattle <alvo>$()", "$(c)/stopbattle <目標>$()"),  # 指令用法行
+        (
+            "Ajusta\n/tbalignment <jogador> <show|set> <quantidade>",
+            "調整\n/tbalignment <玩家> <show|set> <數值>",
+        ),
+        ("/tb player [entity] <Targetentity>", "/tb player [entity] <targetEntity>"),
+        ("<b>Text</b>", "<b>文字</b>"),  # 已支援的成對標記
+    ],
+)
+def test_display_slots_can_be_translated(source, translated):
+    result = analyze_format_diagnostics(source, translated, kind=KIND)
+    assert not result.has_issues, result.summary_lines
+
+
+@pytest.mark.parametrize(
+    ("source", "translated"),
+    [
+        ("<Enabled>", "已啟用"),  # 外部尖括號不見
+        ("<br>", "<換行>"),  # 控制標記
+        ("<player>", "<玩家>"),  # 小寫識別字：用途不明，不放寬
+        ("Hello <player>!", "你好 <玩家>！"),
+        (
+            "/give <player> <item>",
+            "/give <玩家> <物品>",
+        ),  # 已知控制名稱即使在指令行也保護
+        ("<b>Text</b>", "<b>文字"),  # 成對標記缺少結尾
+        ("/cmd <alvo> <x>", "/cmd <目標>"),  # 欄位數量不同
+    ],
+)
+def test_control_tags_and_broken_structure_are_still_reported(source, translated):
+    result = analyze_format_diagnostics(source, translated, kind=KIND)
+    assert result.has_issues

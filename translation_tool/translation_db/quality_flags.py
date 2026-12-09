@@ -26,9 +26,12 @@ from translation_tool.translation_db.quality import matches_quality
 
 # 旗標定義版本；``quality.py``／``guide_format.py`` 的判斷結果改變時遞增
 # （``tests/test_translation_db_quality_flags.py`` 的規則快照會在規則改變時失敗提醒）。
-# 16：printf 參數等價判定保留旗標、寬度、精度與 conversion（``%5.2f``→``%f`` 仍算不一致）、
-#     ``%%`` 不再被當成參數開頭、無法可靠解析（``%S``、``%n``、``%tY``、``%<s``、編號 0）時
-#     不放寬。15 版旗標（只在未發布的開發分支上產生過）會把這些差異標成一致，必須重算。
+# 16：printf 參數改依共用的參數契約判定：保留旗標、寬度、精度與 conversion（``%5.2f``→``%f``
+#     仍算不一致）、字面百分號（``%%``、``%1$%``、``%5%``）不算參數、無法可靠解析（``%S``、
+#     ``%n``、``%tY``、``%<s``、空白旗標、編號 0）時不放寬；token 數量相同但參數編號或型別
+#     對不上（``%s %d`` → ``%d %s``）算不一致。新增非阻擋提示位元：參數引用次數變動、
+#     參數順序調換、格式無法可靠解析。指令用法行與單一狀態標籤的尖括號欄位可以翻譯。
+#     15 版旗標（只在未發布的開發分支上產生過）沒有這些位元且判定不同，必須重算。
 # 15：printf 格式符號改比對引用的參數編號與型別，``%s %s`` 與 ``%2$s %1$s`` 這類只差編號寫法的
 #     譯文不算格式不一致；token 掃描也辨識帶旗標、寬度與精度的寫法（``%5.2f``、``%1$5.2f``）。
 #     14 版旗標會把它們標成不一致或漏掉，必須重算。
@@ -60,7 +63,12 @@ BITS = {
     "consistent": 8,
     "species_name": 16,
     "species_format": 32,
+    # 非阻擋的參數提示（與 mismatch／consistent 獨立，可同時成立）
+    "argument_count": 128,
+    "argument_order": 256,
+    "format_uncertain": 512,
 }
+_ADVISORY_STATUSES = ("argument_count", "argument_order", "format_uncertain")
 # 生效譯文與非空原文逐字相同（「同原文」狀態與 AI 同原文重翻）；不是品質狀態，不在 BITS
 SAME_AS_SOURCE = 64
 # 每批重算的條目數：初次安裝 70 萬條目時分批提交，中斷後下次開啟從剩下的待重算條目接續
@@ -138,6 +146,10 @@ def compute(
         flags |= BITS["consistent"]
     if source:
         for status in ("species_name", "species_format"):
+            if matches_quality(source, translated, _FILTERS[status], key, kind=kind):
+                flags |= BITS[status]
+    if "%" in source or "%" in translated:
+        for status in _ADVISORY_STATUSES:
             if matches_quality(source, translated, _FILTERS[status], key, kind=kind):
                 flags |= BITS[status]
     return flags

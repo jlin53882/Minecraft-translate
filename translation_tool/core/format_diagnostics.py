@@ -12,19 +12,24 @@ from __future__ import annotations
 import re
 from bisect import bisect_left
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from functools import cached_property
 from typing import Literal
 
 from translation_tool.core.format_tokens import (
-    PRINTF_SPEC,
     format_token_spans,
     token_category,
 )
 from translation_tool.core.minecraft_format import (
     ampersand_formatting,
     assess_reset_change,
+)
+from translation_tool.core.printf_contract import (
+    PRINTF_ARG_RE,
+    PrintfContract,
+    compare_printf_contract,
+    printf_arguments,
 )
 
 DiagnosticDirection = Literal["missing", "extra"]
@@ -46,6 +51,35 @@ class FormatSpan:
     end: int
     line: int
     column: int
+
+
+AdvisoryCategory = Literal[
+    "reset", "argument_count", "argument_order", "format_uncertain"
+]
+# 非阻擋提示的類別與畫面標籤（不影響 ``has_issues``、AI 重試與寫入檢查）
+ADVISORY_LABELS: dict[str, str] = {
+    "reset": "樣式重設需確認",
+    "argument_count": "參數引用次數變動",
+    "argument_order": "參數順序調換",
+    "format_uncertain": "格式無法可靠解析",
+}
+
+
+@dataclass(frozen=True)
+class FormatAdvisory:
+    """一則非阻擋提示：``category`` 是穩定的機器識別，``message`` 給人看。"""
+
+    category: AdvisoryCategory
+    message: str
+
+    @property
+    def label(self) -> str:
+        return ADVISORY_LABELS[self.category]
+
+    @property
+    def display(self) -> str:
+        """畫面用文字：``【類別】說明``。"""
+        return f"【{self.label}】{self.message}"
 
 
 @dataclass(frozen=True)
@@ -125,13 +159,34 @@ class FormatDiagnosticsResult:
     guide_issues: tuple[str, ...] = ()
     soft_newline_counts: tuple[int, int] | None = None
     relaxed_resets: tuple[str, ...] = ()
-    # 參數契約等價、只有既有參數引用次數不同的提示（不阻擋）
-    positional_notes: tuple[str, ...] = ()
+    # 原文與譯文的 printf 參數契約；兩側都沒有 ``%`` 時為 None
+    printf_contract: PrintfContract | None = None
 
     @cached_property
+    def advisory_items(self) -> tuple[FormatAdvisory, ...]:
+        """不阻擋、但建議人工確認的疑點（第一次讀取時才計算），每項帶穩定類別。"""
+        items = [FormatAdvisory("reset", note) for note in self._reset_advisories()]
+        contract = self.printf_contract
+        if contract is not None:
+            items += [
+                FormatAdvisory("argument_count", change.message)
+                for change in contract.count_changes
+            ]
+            if contract.reordered:
+                items.append(FormatAdvisory("argument_order", contract.order_note))
+            if contract.status == "uncertain":
+                items.append(
+                    FormatAdvisory("format_uncertain", contract.uncertain_note)
+                )
+        return tuple(items)
+
+    @property
     def advisories(self) -> tuple[str, ...]:
-        """不阻擋、但建議人工確認的疑點：reset 樣式與參數引用次數（第一次讀取時才計算）。"""
-        return (*self._reset_advisories(), *self.positional_notes)
+        """``advisory_items`` 的文字（相容既有呼叫端）。"""
+        return tuple(item.message for item in self.advisory_items)
+
+    def has_advisory(self, category: str) -> bool:
+        return any(item.category == category for item in self.advisory_items)
 
     def _reset_advisories(self) -> tuple[str, ...]:
         source, target = self.source_text, self.target_text
@@ -182,7 +237,7 @@ class FormatDiagnosticsResult:
             lines.append(self.soft_newline_note)
         if not lines:
             lines.append("格式檢查通過。")
-        lines.extend(f"需人工確認：{note}" for note in self.advisories)
+        lines.extend(f"需人工確認：{item.display}" for item in self.advisory_items)
         return tuple(lines)
 
     @property
@@ -412,10 +467,86 @@ def diagnostic_action(issue: FormatDiagnostic) -> str:
     return "缺少" if issue.direction == "missing" else "多出"
 
 
+# 已知有控制意義的標記名稱（HTML 排版、遊戲自訂標記與常見的執行期佔位符），
+# 無論上下文都不當成可翻譯的顯示文字
+_CONTROL_TAG_NAMES = frozenset(
+    {
+        *("a", "b", "br", "code", "em", "font", "hr", "i", "img", "li", "ol", "p"),
+        *("pre", "s", "span", "strong", "sub", "sup", "u", "ul"),
+        *("color", "imp", "item", "key", "link", "player", "r", "reset", "tooltip"),
+    }
+)
+# 指令用法行：去掉行首空白與 Patchouli 巨集後以 ``/`` 開頭（``$(c)/teach <alvo>``）
+_COMMAND_LINE_RE = re.compile(r"^\s*(?:\$\([^)]*\))*\s*/")
+# 譯文中的一個尖括號欄位（內容可以是中文），不跨行、不含巢狀尖括號
+_BRACKET_SLOT_RE = re.compile(r"<[^<>\n/][^<>\n]*>")
+
+
+def _tag_name(tag: str) -> str:
+    return tag.strip("</>").strip()
+
+
+def _display_slots(text: str, *, source_side: bool) -> list[str]:
+    """``text`` 中可視為顯示文字的尖括號欄位（原文用標記規則，譯文用欄位規則）。
+
+    可驗證的上下文只有兩種：整個值就是一個尖括號欄位（狀態標籤，例如 ``<Desligado>``），
+    或欄位位在指令用法行（``/teach <alvo>``）。已知控制標記與成對的開闔標記一律排除。
+    """
+    stripped = text.strip()
+    slots: list[str] = []
+    for line in text.split("\n"):
+        command = _COMMAND_LINE_RE.match(line) is not None
+        for match in _BRACKET_SLOT_RE.finditer(line):
+            slot = match.group(0)
+            name = _tag_name(slot)
+            if name.lower() in _CONTROL_TAG_NAMES or f"</{name}>" in text:
+                continue
+            if command:
+                slots.append(slot)
+            elif slot == stripped and (not source_side or name[:1].isupper()):
+                # 原文的單一標籤只在以大寫開頭時（顯示用的字詞，不是 ``<player>`` 這類
+                # 小寫識別字或執行期佔位符）才算；譯文端只要保留外部尖括號
+                slots.append(slot)
+    return slots
+
+
 def _markup_tag_diagnostics(
     source: str, translated: str
 ) -> tuple[FormatDiagnostic, ...]:
-    return _marker_diagnostics(_MARKUP_TAG_RE, "markup", source, translated)
+    """自訂標記的數量差異；可證明是顯示文字的尖括號欄位可以翻譯，外部尖括號仍須保留。"""
+    diagnostics = _marker_diagnostics(_MARKUP_TAG_RE, "markup", source, translated)
+    if not diagnostics:
+        return diagnostics
+    source_slots = Counter(_display_slots(source, source_side=True))
+    target_slots = Counter(_display_slots(translated, source_side=False))
+    # 兩側原樣保留的欄位（例如 ``<show|set>``）不參與比對，只看被改寫的欄位
+    kept = source_slots & target_slots
+    source_slots -= kept
+    target_slots -= kept
+    if not any(_MARKUP_TAG_RE.fullmatch(slot) for slot in source_slots):
+        return diagnostics
+    if source_slots.total() != target_slots.total():
+        return diagnostics  # 欄位數量不同：外部結構不一致，照常回報
+    relaxable_missing = Counter(
+        slot for slot in source_slots.elements() if _MARKUP_TAG_RE.fullmatch(slot)
+    )
+    relaxable_extra = Counter(
+        slot for slot in target_slots.elements() if _MARKUP_TAG_RE.fullmatch(slot)
+    )
+    return tuple(
+        item
+        for item in diagnostics
+        if not (
+            (
+                item.direction == "missing"
+                and relaxable_missing[item.identifier] >= -item.delta
+            )
+            or (
+                item.direction == "extra"
+                and relaxable_extra[item.identifier] >= item.delta
+            )
+        )
+    )
 
 
 def _has_reset_code(source: str, translated: str) -> bool:
@@ -446,107 +577,80 @@ def relaxed_reset_identifiers(
     return frozenset() if assessment.violations else frozenset(candidates)
 
 
-# printf 格式符號（含旗標、寬度與精度）；``%%`` 是跳脫的百分號，不是參數
-_PRINTF_ARG_RE = re.compile(PRINTF_SPEC)
-# 支援範圍外、但形狀像 Java Formatter 的寫法（``%S``、``%n``、``%tY``、相對參照
-# ``<``、空白旗標、非 ASCII 數字、不支援的 conversion）。出現時無法可靠解析參數，
-# 一律不放寬，維持逐一比對。這裡的 ``\d`` 刻意涵蓋非 ASCII 數字；寬度不以 0 開頭，
-# 避免一長串 0 反覆回溯。
-# 空白旗標只在帶參數編號（``%1$ d``）或後面接寬度／精度（``% 5d``）時才算格式，
-# 一般文字的「50% de」「5% off」不算。
-_UNSUPPORTED_FORMAT_RE = re.compile(
-    r"%(?:\d+\$)?[-#+0,(<]*(?:[1-9]\d*)?(?:\.\d+)?[tT]?[A-Za-z]"
-    r"|%\d+\$[-#+ 0,(<]*(?:[1-9]\d*)?(?:\.\d+)?[tT]?[A-Za-z]"
-    r"|%[-#+0,(<]* [-#+ 0,(<]*(?:[1-9]\d*(?:\.\d+)?|\.\d+)[tT]?[A-Za-z]"
-)
-# 參數編號上限：超過就視為無法解析（避免超長數字轉換失敗或被當成合法編號）
-_MAX_ARGUMENT_INDEX_DIGITS = 4
+# ---------- printf 參數契約（解析與比較在 printf_contract；這裡轉成診斷） ----------
 
 
-def printf_arguments(text: str) -> Counter[tuple[int, str]] | None:
-    """文字引用的「(參數編號, 格式) → 次數」；無法可靠解析時回傳 ``None``。
+def printf_contract_diagnostics(
+    contract: PrintfContract,
+    source: str,
+    translated: str,
+    remaining_identifiers: Iterable[str],
+) -> tuple[FormatDiagnostic, ...]:
+    """token 數量相同、但參數編號或格式描述對應不同時的硬錯誤（例如 ``%s %d`` → ``%d %s``）。
 
-    - 以共用的 token 掃描結果為準：``%%`` 與 Patchouli 巨集已被整段消耗，不會把
-      ``%%s`` 的後半或巨集內部文字當成參數。
-    - 未編號的符號依出現順序編號，明確編號不推進順序計數（與 Java Formatter、
-      Minecraft 相同）。
-    - 格式保留旗標、寬度、精度與 conversion（``%1$5.2f`` → ``(1, "5.2f")``），
-      不忽略大小寫。
-    - 編號 0、超長編號、或文字中有支援範圍外的格式寫法時回傳 ``None``。
+    ``remaining_identifiers`` 是放寬後仍不一致的 token；其中已有 printf 差異時，那些差異
+    已足以阻擋，不再重複列出。識別使用與寫法無關的 ``%編號$格式``，位置取自實際解析出的
+    token。完整文字與只有 token 數量的入口（AI 重試）共用這個判斷。
     """
-    text = text or ""
-    found: Counter[tuple[int, str]] = Counter()
-    sequential = 0
-    position = 0
-    for token, start, end in format_token_spans(text):
-        if _UNSUPPORTED_FORMAT_RE.search(text, position, start):
-            return None
-        position = end
-        match = _PRINTF_ARG_RE.fullmatch(token)
-        if match is None:
-            continue
-        explicit = match.group(1)
-        if explicit:
-            if len(explicit) > _MAX_ARGUMENT_INDEX_DIGITS or int(explicit) < 1:
-                return None
-            index = int(explicit)
-            spec = token[len(explicit) + 2 :]
-        else:
-            sequential += 1
-            index = sequential
-            spec = token[1:]
-        found[(index, spec)] += 1
-    if _UNSUPPORTED_FORMAT_RE.search(text, position):
-        return None
-    return found
+    if contract.status != "mismatch" or any(
+        PRINTF_ARG_RE.fullmatch(identifier) for identifier in remaining_identifiers
+    ):
+        return ()
+    source_newlines = _newline_positions(source)
+    target_newlines = _newline_positions(translated)
 
+    def spans(parsed, descriptor, newlines):
+        return tuple(
+            _span(item.token, item.start, item.end, newlines)
+            for item in parsed.references
+            if item.descriptor == descriptor
+        )
 
-def _argument_specs(arguments: Counter[tuple[int, str]]) -> dict[int, frozenset[str]]:
-    """每個參數編號用到的格式集合（同一參數可用不同格式顯示，例如 ``%1$d (%1$05d)``）。"""
-    specs: dict[int, set[str]] = {}
-    for index, spec in arguments:
-        specs.setdefault(index, set()).add(spec)
-    return {index: frozenset(found) for index, found in specs.items()}
-
-
-def _positional_equivalence(
-    source: str, translated: str
-) -> tuple[bool, tuple[str, ...]]:
-    """(兩邊參數契約是否等價, 只有引用次數不同的提示)。"""
-    source_args = printf_arguments(source)
-    target_args = printf_arguments(translated)
-    if source_args is None or target_args is None:
-        return False, ()
-    if _argument_specs(source_args) != _argument_specs(target_args):
-        return False, ()
-    notes = []
-    for index, spec in sorted(source_args):
-        before = source_args[(index, spec)]
-        after = target_args[(index, spec)]
-        if before != after:
-            notes.append(
-                f"參數 %{index}${spec} 的引用次數不同：原文 {before} 次、譯文 {after} 次"
+    diagnostics: list[FormatDiagnostic] = []
+    for direction, items in (("missing", contract.missing), ("extra", contract.extra)):
+        for (index, spec), count in items:
+            source_count = contract.source.counts[(index, spec)]
+            target_count = contract.target.counts[(index, spec)]
+            diagnostics.append(
+                FormatDiagnostic(
+                    identifier=f"%{index}${spec}",
+                    category="placeholder",
+                    direction=direction,
+                    source_count=source_count,
+                    target_count=target_count,
+                    delta=target_count - source_count,
+                    location_confidence="exact",
+                    source_occurrences=spans(
+                        contract.source, (index, spec), source_newlines
+                    ),
+                    target_occurrences=spans(
+                        contract.target, (index, spec), target_newlines
+                    ),
+                    display_label=f"參數 {index} 的 %{spec}",
+                )
             )
-    return True, tuple(notes)
+    return tuple(diagnostics)
 
 
 def relaxed_positional_identifiers(
-    source: str, translated: str, differing: set[str]
+    source: str,
+    translated: str,
+    differing: set[str],
+    contract: PrintfContract | None = None,
 ) -> frozenset[str]:
     """``differing`` 中只是編號寫法或語序不同、參數契約完全相同的 printf 格式符號。
 
     譯文為了語序把 ``%s %s`` 寫成 ``%2$s %1$s``（或反過來）時，兩邊引用的參數編號
     與格式（旗標、寬度、精度、conversion）都相同，遊戲顯示的參數也相同，不算格式錯誤。
     只有既有參數的引用次數改變時也放寬，改由 ``FormatDiagnosticsResult.advisories``
-    提示人工確認。``%%`` 與其他類別的差異不受影響；無法可靠解析時不放寬。
+    提示人工確認。字面百分號與其他類別的差異不受影響；無法可靠解析時不放寬。
     """
-    candidates = frozenset(
-        item for item in differing if item != "%%" and _PRINTF_ARG_RE.fullmatch(item)
-    )
+    candidates = frozenset(item for item in differing if PRINTF_ARG_RE.fullmatch(item))
     if not candidates:
         return frozenset()
-    equivalent, _notes = _positional_equivalence(source, translated)
-    return candidates if equivalent else frozenset()
+    if contract is None:
+        contract = compare_printf_contract(source, translated)
+    return candidates if contract.equivalent else frozenset()
 
 
 def _analyze_guide_format(
@@ -794,17 +898,28 @@ def analyze_format_diagnostics(
         {item.identifier for item in diagnostics},
         kind=policy.kind,
     )
-    positional = relaxed_positional_identifiers(
-        source, translated, {item.identifier for item in diagnostics}
+    # 有 % 才可能有參數：即使 token 數量完全相同也要比對契約（``%s %d`` → ``%d %s``）
+    contract = (
+        compare_printf_contract(source, translated)
+        if "%" in source or "%" in translated
+        else None
     )
-    positional_notes = (
-        _positional_equivalence(source, translated)[1] if positional else ()
+    positional = (
+        relaxed_positional_identifiers(
+            source, translated, {item.identifier for item in diagnostics}, contract
+        )
+        if contract is not None
+        else frozenset()
     )
     if relaxed or positional:
         diagnostics = tuple(
             item
             for item in diagnostics
             if item.identifier not in relaxed and item.identifier not in positional
+        )
+    if contract is not None:
+        diagnostics += printf_contract_diagnostics(
+            contract, source, translated, (item.identifier for item in diagnostics)
         )
     source_counts = Counter(item.token for item in analysis.source_occurrences)
     target_counts = Counter(item.token for item in analysis.target_occurrences)
@@ -826,12 +941,15 @@ def analyze_format_diagnostics(
         guide_issues=analysis.guide_issues,
         soft_newline_counts=soft_newline_counts,
         relaxed_resets=tuple(sorted(relaxed)),
-        positional_notes=positional_notes,
+        printf_contract=contract,
     )
 
 
 __all__ = [
+    "ADVISORY_LABELS",
+    "AdvisoryCategory",
     "DiagnosticDirection",
+    "FormatAdvisory",
     "FormatAnalysis",
     "FormatAnalyzer",
     "FormatDiagnostic",
@@ -845,6 +963,7 @@ __all__ = [
     "format_kind_policy",
     "has_format_structure_marks",
     "printf_arguments",
+    "printf_contract_diagnostics",
     "register_format_kind",
     "relaxed_positional_identifiers",
     "relaxed_reset_identifiers",

@@ -94,16 +94,25 @@ def test_macro_contents_are_not_printf_arguments():
 def test_unsupported_or_invalid_formats_are_not_parsed():
     for text in ("%S", "%n", "%tY", "%<s", "%0$s", "%" + "9" * 50 + "$s"):
         assert printf_arguments(text) is None, text
-    # 一般百分比文字不是格式
-    assert printf_arguments("50% de chance, 5% off, 100%") == {}
+    # 沒有空白旗標形狀的百分比文字不是格式
+    assert printf_arguments("100%, 5%!") == {}
+    # Java 接受空白旗標（``% d`` 消耗一個參數），「50% de」因此無法可靠判定：不放寬，
+    # 但也不產生新的錯誤或疑義（沒有任何可辨識的參數）
+    assert printf_arguments("50% de chance, 5% off, 100%") is None
+    prose = analyze_format_diagnostics("50% de chance", "50% 機率")
+    assert not prose.diagnostics and not prose.advisories
 
 
 def test_repeat_count_change_is_a_non_blocking_advisory():
     result = analyze_format_diagnostics("%1$s %1$s", "%1$s", kind="lang")
     assert not result.diagnostics
     assert any("引用次數" in note for note in result.advisories)
-    plain = analyze_format_diagnostics("Crafted %s in %s", "已在 %2$s 內合成 %1$s")
-    assert not plain.advisories
+    assert [item.category for item in result.advisory_items] == ["argument_count"]
+    reordered = analyze_format_diagnostics("Crafted %s in %s", "已在 %2$s 內合成 %1$s")
+    assert not reordered.diagnostics
+    assert [item.category for item in reordered.advisory_items] == ["argument_order"]
+    same_order = analyze_format_diagnostics("Crafted %s in %s", "合成 %1$s 於 %2$s")
+    assert not same_order.advisories
 
 
 def test_shielded_retry_path_uses_the_same_rule():

@@ -12,6 +12,7 @@ from translation_tool.core.format_diagnostics import (
     format_identifier_label,
     format_kind_policy,
     has_format_structure_marks,
+    printf_contract_diagnostics,
     relaxed_positional_identifiers,
     relaxed_reset_identifiers,
 )
@@ -21,7 +22,9 @@ from translation_tool.core.format_tokens import (
     token_category,
 )
 from translation_tool.core.guide_format import guide_issues
+from translation_tool.core.printf_contract import compare_printf_contract
 from translation_tool.translation_db.models import (
+    QUALITY_ADVISORY_STATUSES,
     QUALITY_TOKEN_CATEGORIES,
     QualityFilter,
     QualityIssueDelta,
@@ -65,16 +68,33 @@ def token_issues_for_kind(
     reset 碼與 printf 參數換序的放寬規則與 ``analyze_format_diagnostics`` 相同，
     AI 重試判定（``lm_format_retry``）與最終寫入檢查才不會互相矛盾。
     """
+    source, translated = source or "", translated or ""
     wanted = _token_counts_for_kind(source, kind)
     actual = _token_counts_for_kind(translated, kind)
     differing = {t for t in {*wanted, *actual} if wanted[t] != actual[t]}
-    relaxed = relaxed_reset_identifiers(
-        source or "", translated or "", differing, kind=kind
-    ) | relaxed_positional_identifiers(source or "", translated or "", differing)
+    contract = (
+        compare_printf_contract(source, translated)
+        if "%" in source or "%" in translated
+        else None
+    )
+    relaxed = relaxed_reset_identifiers(source, translated, differing, kind=kind)
+    if contract is not None:
+        relaxed |= relaxed_positional_identifiers(
+            source, translated, differing, contract
+        )
     for token in relaxed:
         wanted.pop(token, None)
         actual.pop(token, None)
-    return _token_issues_from_counts(wanted, actual)
+    issues = _token_issues_from_counts(wanted, actual)
+    if contract is not None:
+        # token 數量相同、參數編號或型別卻對不上（``%s %d`` → ``%d %s``）也要重試
+        issues += [
+            item.legacy_message
+            for item in printf_contract_diagnostics(
+                contract, source, translated, differing - relaxed
+            )
+        ]
+    return issues
 
 
 def guide_structure_issues(
@@ -339,6 +359,16 @@ def quality_state(
     return ("whitespace" if note else "consistent"), issues, note
 
 
+def has_printf_advisory(
+    source: str, translated: str, category: str, *, kind: str | None = None
+) -> bool:
+    """參數相關的非阻擋提示（次數變動、順序調換、無法可靠解析）；沒有 ``%`` 時直接略過。"""
+    if not source or not translated or ("%" not in source and "%" not in translated):
+        return False
+    result = analyze_format_diagnostics(source, translated, kind=kind or "lang")
+    return result.has_advisory(category)
+
+
 def matches_quality(
     source: str,
     translated: str,
@@ -361,6 +391,8 @@ def matches_quality(
         return bool(source) and not translated
     if status == "whitespace":
         return bool(translated) and bool(whitespace_note(translated))
+    if status in QUALITY_ADVISORY_STATUSES:
+        return has_printf_advisory(source, translated, status, kind=kind)
     if status not in {"consistent", "mismatch"} or not source or not translated:
         return False
 

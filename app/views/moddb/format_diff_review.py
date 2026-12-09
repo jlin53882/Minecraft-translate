@@ -99,8 +99,8 @@ def _guide_message_row(message: str) -> ft.Row:
 def _advisory_rows(result: FormatDiagnosticsResult) -> list[ft.Control]:
     """不阻擋、但建議人工確認的樣式疑點；與格式問題分開呈現。"""
     return [
-        ft.Text(f"需人工確認：{note}", size=12, color=C.GOLD, no_wrap=False)
-        for note in result.advisories
+        ft.Text(f"需人工確認：{item.display}", size=12, color=C.GOLD, no_wrap=False)
+        for item in result.advisory_items
     ]
 
 

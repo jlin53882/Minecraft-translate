@@ -25,11 +25,13 @@
 | 欄位 | 意義 | 是否阻擋 |
 | --- | --- | --- |
 | `diagnostics`、`guide_issues` | 佔位符、色碼、標記、換行、指南結構的差異；`has_issues` 為真 | 是 |
-| `advisories` | reset 樣式疑點，需要人看過才知道對不對 | 否 |
+| `advisory_items`（文字版 `advisories`） | 非阻擋提示，每項帶穩定類別 `FormatAdvisory.category`：`reset`（樣式疑點）、`argument_count`（參數引用次數變動）、`argument_order`（參數順序調換）、`format_uncertain`（printf 格式無法可靠解析） | 否 |
 | `soft_newline_note` | 可重排換行的數量差異 | 否 |
 
 阻擋問題影響品質旗標（`mismatch`）、修復候選、沿用與輸出把關，以及人工儲存／審核的二次確認。
-`advisories` 只顯示在畫面（「需人工確認：…」），不影響上述任何一項，第一次讀取時才計算。
+`advisories` 只顯示在畫面（「需人工確認：【類別】…」），不影響上述任何一項，第一次讀取時才計算。參數相關的三種提示另有品質旗標位元（`argument_count`、`argument_order`、`format_uncertain`），可在條目清單篩選，與 `mismatch`／`consistent` 獨立。
+
+printf 參數契約由 `translation_tool/core/printf_contract.py` 解析與比較（`parse_printf`、`compare_printf_contract`），`analyze_format_diagnostics` 在任一側含 `%` 時建立 `printf_contract`：契約等價時放寬 raw token 的差異並產生提示；契約不同而 raw token 沒有差異時（`%s %d` → `%d %s`）由 `printf_contract_diagnostics` 補上以 `%編號$格式` 識別的硬錯誤。AI 重試的 `token_issues_for_kind` 呼叫同一個函式，所以最終寫入檢查與重試判定一致。
 
 位置標示：缺少的標在原文、多出的標在譯文（`highlight_occurrences`）。該側同一標記的出現次數等於差異數時
 位置是確定的；`&` 色碼與自訂標記（`<tag>`）數量只差一部分時，標示全部候選位置並註明無法確定是哪一個。
