@@ -21,7 +21,10 @@ from enum import Enum
 from typing import Any
 
 from translation_tool.core.lang_merge_dict import contains_cjk
-from translation_tool.core.lm_config_rules import value_skip_reasons
+from translation_tool.core.lm_config_rules import (
+    short_text_skip_len,
+    value_skip_reasons,
+)
 from translation_tool.core.text_sniffer import (
     is_placeholder_text,
     lang_non_text_reason,
@@ -71,6 +74,11 @@ class Evidence(Enum):
     POSITIVE = "positive"  # 有中文且與英文不同
     NEGATIVE = "negative"  # 讀得到的中文都與英文相同（保留原文）
     NONE = "none"  # 沒讀、沒有這個鍵、值無效，或只有非中文的不同值
+
+
+def short_text_limit() -> int:
+    """短字串規則的長度上限（設定 ``short_text_skip_len``）；超過就不可能是短字串。"""
+    return short_text_skip_len()
 
 
 def is_short_text_only(key: str, value: Any) -> bool:
