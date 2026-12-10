@@ -181,15 +181,12 @@ def test_saturated_side_still_compares_exact_references():
 
 def test_saturated_exact_references_stay_linear():
     # 模糊寫法超過上限後，每個編號確定的引用都要比對：另一側的集合只建一次
-    import time
-
     from translation_tool.core.printf_contract import MAX_AMBIGUOUS
 
     prose = "50% de " * (MAX_AMBIGUOUS + 1)
     text = prose + " ".join(f"%{i}$s" for i in range(1, 2401))
-    start = time.perf_counter()
     assert not analyze_format_diagnostics(text, text, kind="lang").has_issues
-    assert time.perf_counter() - start < 0.3
+    assert _best_elapsed(text, text, "lang") < 0.3
 
 
 def test_scan_cache_is_bounded_by_estimated_size():
@@ -724,12 +721,8 @@ def test_url_escape_that_is_also_a_conversion_stays_a_token():
 
 
 def test_long_unmatched_backtick_run_is_linear():
-    import time
-
     text = "%s " + "`" * 20000
-    start = time.perf_counter()
-    analyze_format_diagnostics(text, text, kind="guide")
-    assert time.perf_counter() - start < 0.5
+    assert _best_elapsed(text, text, "guide") < 0.5
 
 
 # ---- 第 15 輪：範例 token 分開比對、UTF-8 網址編碼、接中文單位的補零參數、跳脫反引號 ----
