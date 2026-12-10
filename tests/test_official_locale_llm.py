@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from app.services_impl.moddb_translate_service import (
     _attach_translation_sessions,
     build_items,
@@ -1111,3 +1113,83 @@ def test_printf_policy_is_added_only_for_printf_items() -> None:
             "基礎", [{"text": text, "source_text": text}], profile="lang"
         )
         assert (PRINTF_FORMAT_POLICY_PROMPT in prompt) == ("%n" in text), text
+
+
+def _lang(text: str) -> dict:
+    return {"text": text, "source_text": text, "_kind": "lang"}
+
+
+def _guide(text: str, **extra) -> dict:
+    return {"text": text, "source_text": text, "_kind": "guide", **extra}
+
+
+@pytest.mark.parametrize(
+    ("items", "profile", "expected"),
+    [
+        ([_lang("Crafted %s in %s")], "lang", True),
+        ([_lang("Line%nBreak")], "lang", True),
+        ([_lang("50%%")], "lang", True),
+        ([_lang("50% de chance")], "lang", False),
+        ([_lang("See https://example.com/my%20file")], "lang", False),
+        # 手冊的行內程式碼、圍欄程式碼與連結目標是範例，不是執行期參數
+        ([_guide("Use `%s` to print a string.")], "md", False),
+        ([_guide("Example:\n\n```\n%s %d %n %%\n```\n")], "md", False),
+        ([_guide("See [the docs](https://x.org/%s?fmt=%d) now.")], "md", False),
+        ([_guide("Use `%s` for text; you have %d items.")], "md", True),
+        ([_guide("Docs at https://example.com/my%20file")], "md", False),
+        # 多筆一般文字只有一筆真正含參數：加入一次
+        ([_lang("Hello"), _lang("50% de"), _lang("Mined %s")], "lang", True),
+        # 沒有 _kind 時依 db_ident／cache_type 解析類型，與品質檢查相同
+        (
+            [{"text": "Use `%s`.", "source_text": "Use `%s`.", "db_ident": ("guide",)}],
+            "md",
+            False,
+        ),
+        (
+            [{"text": "Use `%s`.", "source_text": "Use `%s`.", "cache_type": "md"}],
+            "md",
+            False,
+        ),
+        (
+            [{"text": "Use `%s`.", "source_text": "Use `%s`.", "cache_type": "lang"}],
+            "lang",
+            True,
+        ),
+    ],
+)
+def test_printf_policy_follows_the_runtime_scope_of_the_quality_gate(
+    items, profile, expected
+) -> None:
+    from translation_tool.core.lm_format_policy import PRINTF_FORMAT_POLICY_PROMPT
+
+    prompt = build_translation_prompt("基礎", items, profile=profile)
+    assert prompt.count(PRINTF_FORMAT_POLICY_PROMPT) == (1 if expected else 0)
+
+
+def test_printf_policy_reads_the_unshielded_source() -> None:
+    # 遮蔽後的 text 讓 ``% d`` 變成確定參數；判定用未遮蔽的 source_text，與品質檢查相同
+    from translation_tool.core.lm_format_policy import PRINTF_FORMAT_POLICY_PROMPT
+
+    item = {"text": "$C0$% de chance", "source_text": "&a% de chance", "_kind": "lang"}
+    prompt = build_translation_prompt("基礎", [item], profile="lang")
+    assert PRINTF_FORMAT_POLICY_PROMPT not in prompt
+
+
+def test_printf_policy_follows_an_explicit_dialect() -> None:
+    from translation_tool.core.lm_format_policy import (
+        PRINTF_FORMAT_POLICY_PROMPT,
+        format_dialect_for_item,
+    )
+
+    url = "See https://example.com/my%20file"
+    java = {**_lang(url), "_format_dialect": "java"}
+    assert PRINTF_FORMAT_POLICY_PROMPT in build_translation_prompt(
+        "基礎", [java], profile="lang"
+    )
+    # 明確方言下手冊範例也交給格式器
+    guide = _guide("Use `%s` to print a string.", _format_dialect="java")
+    assert PRINTF_FORMAT_POLICY_PROMPT in build_translation_prompt(
+        "基礎", [guide], profile="md"
+    )
+    with pytest.raises(ValueError):
+        format_dialect_for_item({"_format_dialect": "strict"})

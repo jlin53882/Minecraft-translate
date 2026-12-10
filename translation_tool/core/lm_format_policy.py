@@ -7,6 +7,7 @@ import re
 from collections.abc import Iterable
 from typing import Any
 
+from translation_tool.core.format_diagnostics import runtime_printf_text
 from translation_tool.core.format_tokens import FormatDialect
 from translation_tool.core.guide_format import format_spec
 from translation_tool.core.printf_contract import parse_printf
@@ -145,11 +146,18 @@ def format_policy_for_items(
 
 
 def _has_printf(item: dict[str, Any]) -> bool:
-    """項目原文是否有 printf 參數、``%%`` 或 ``%n``（只有一般百分比文字時不算）。"""
+    """項目原文是否有執行期的 printf 參數、``%%`` 或 ``%n``。
+
+    範圍與品質檢查相同：依 ``kind_for_item`` 的類型與項目的方言取 ``runtime_printf_text``
+    （手冊的行內程式碼與連結目標是範例，不算），只有一般百分比文字或網址編碼時不算。
+    原文取未遮蔽的 ``source_text``（遮蔽會改變 ``%`` 相鄰的文字），沒有時用 ``text``。
+    """
     source = str(item.get("source_text") or item.get("text") or "")
     if "%" not in source:
         return False
-    parsed = parse_printf(source)
+    dialect = format_dialect_for_item(item)
+    runtime = runtime_printf_text(source, kind_for_item(item), dialect=dialect)
+    parsed = parse_printf(runtime, dialect)
     return bool(parsed.references or parsed.literals)
 
 
