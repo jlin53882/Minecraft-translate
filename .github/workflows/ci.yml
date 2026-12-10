@@ -45,6 +45,46 @@ jobs:
           uv run python tools/gen_config_example.py --check
           uv run python tools/check_doc_links.py
 
+  format-oracle:
+    # 以真正的 java.util.Formatter 對照 Python 格式解析器，並跑完整的 Hypothesis 性質測試。
+    # JDK 只是測試工具；正式程式是純 Python。Minecraft 1.18–1.20.4 用 Java 17、1.20.5 以後用 Java 21。
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        java: [ '17', '21' ]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v3
+        with:
+          enable-cache: true
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java }}
+
+      - name: Install dependencies (frozen)
+        run: uv sync --frozen --all-groups
+
+      - name: Java Formatter differential test (full profile)
+        env:
+          JAVA_ORACLE_PROFILE: full
+          REQUIRE_JAVA_ORACLE: '1'
+        run: uv run pytest tests/test_java_format_oracle.py -q -s
+
+      - name: Hypothesis property tests (full profile)
+        if: matrix.java == '21'
+        env:
+          HYPOTHESIS_PROFILE: full
+        run: uv run pytest tests/test_format_properties.py -q --hypothesis-show-statistics
+
   lint:
     # 只在 PR 上強制 lint/format，避免一次性導入 ruff 時需要全 repo 大掃除。
     # 之後可以逐步把檢查範圍擴大到全 repo。
