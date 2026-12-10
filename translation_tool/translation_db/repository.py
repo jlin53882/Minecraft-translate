@@ -34,6 +34,7 @@ from translation_tool.core.lang_merge_dict import contains_cjk
 from translation_tool.core.lm_format_policy import (
     KEY_CONTEXT_MAX_CHARS,
     KEY_CONTEXT_SPACES,
+    needs_key_context,
 )
 from translation_tool.core.source_locale import reviewed_locale_compatible
 from translation_tool.translation_db import (
@@ -274,23 +275,28 @@ def _select_reviewed_exact_rows(
 
     先用同種類（``rows``）的唯一對照；同種類沒有該原文時，才退回同模組／版本 lang
     （``lang_rows``）的唯一對照。同種類有候選但譯法不唯一時不重用，也不退回 lang。
+
+    意思取決於鍵的短原文（``needs_key_context``）依「原文＋鍵」各自成組，不同鍵的譯法
+    不算衝突、也不互相沿用。修剪後譯法唯一的組回傳每種原樣譯文各一筆（依查詢順序），
+    前後空白不同時由翻譯入口決定是否重用，這裡不先折疊。
     """
     source_keys = {term_canonical_key(source) for source in source_texts}
 
     def group(
         candidates_rows: Sequence[tuple[int, str, str, str]],
-    ) -> dict[str, list[dict[str, str]]]:
-        grouped: dict[str, list[dict[str, str]]] = {}
+    ) -> dict[tuple[str, str], list[dict[str, str]]]:
+        grouped: dict[tuple[str, str], list[dict[str, str]]] = {}
         for _entry_id, key, en_us, zh_tw in candidates_rows:
             if not all(isinstance(value, str) for value in (key, en_us, zh_tw)):
                 continue
             # 格式一致性以「要翻譯的項目種類」判斷：lang 的譯文也必須符合該種類的規則
-            if quality_state(en_us, zh_tw, kind=kind)[0] != "consistent":
+            if not _reviewed_exact_quality_ok(en_us, zh_tw, kind):
                 continue
             source_key = term_canonical_key(en_us)
             if source_key not in source_keys:
                 continue
-            grouped.setdefault(source_key, []).append(
+            key_part = key if needs_key_context(kind, en_us) else ""
+            grouped.setdefault((source_key, key_part), []).append(
                 {"key": key, "en_us": en_us, "zh_tw": zh_tw}
             )
         return grouped
@@ -300,15 +306,32 @@ def _select_reviewed_exact_rows(
     by_source.update(group(rows))
 
     result: list[dict[str, str]] = []
-    for source_key in sorted(by_source):
-        candidates = by_source[source_key]
+    groups = 0
+    for group_key in sorted(by_source):
+        candidates = by_source[group_key]
         targets = {entry["zh_tw"].strip() for entry in candidates}
         if len(targets) != 1:
             continue
-        result.append(candidates[0])
-        if limit is not None and len(result) >= int(limit):
+        by_raw_target: dict[str, dict[str, str]] = {}
+        for entry in candidates:
+            by_raw_target.setdefault(entry["zh_tw"], entry)
+        result.extend(by_raw_target.values())
+        groups += 1
+        if limit is not None and groups >= int(limit):
             break
     return result
+
+
+def _reviewed_exact_quality_ok(en_us: str, zh_tw: str, kind: str) -> bool:
+    """已審核完整句可重用的品質條件：格式一致。
+
+    原文本身帶前後空白（拼句片段 `` and ``）時，譯文的前後空白是審核過的排版，
+    只有空白提示、沒有格式問題也可以重用；原文沒有前後空白時維持只採格式一致的譯文。
+    """
+    status = quality_state(en_us, zh_tw, kind=kind)[0]
+    if status == "consistent":
+        return True
+    return status == "whitespace" and en_us != en_us.strip()
 
 
 _QUALITY_PAGE_BUFFER_LIMIT = 10_000
