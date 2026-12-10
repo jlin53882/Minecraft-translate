@@ -170,6 +170,39 @@ def test_saturated_side_still_compares_exact_references():
     source = "5% d " * (MAX_AMBIGUOUS + 4) + "%s"
     mutated = source[:-2] + f"%{MAX_AMBIGUOUS + 5}$x"
     assert analyze_format_diagnostics(source, mutated, kind="lang").has_issues
+    # 候選被截斷、但另一側有同樣格式描述的引用：可能對應，不能報錯
+    kept = source[:-2] + f"%{MAX_AMBIGUOUS + 5}$s"
+    assert not analyze_format_diagnostics(source, kept, kind="lang").has_issues
+    assert not analyze_format_diagnostics(kept, source, kind="lang").has_issues
+    # 只有一側超過上限：截斷的 %s 對另一側任何 %…s 都可能對應
+    for target in ("%s", f"%{MAX_AMBIGUOUS + 9}$s", "x %3$s"):
+        assert not analyze_format_diagnostics(source, target, kind="lang").has_issues
+
+
+def test_saturated_exact_references_stay_linear():
+    # 模糊寫法超過上限後，每個編號確定的引用都要比對：另一側的集合只建一次
+    import time
+
+    from translation_tool.core.printf_contract import MAX_AMBIGUOUS
+
+    prose = "50% de " * (MAX_AMBIGUOUS + 1)
+    text = prose + " ".join(f"%{i}$s" for i in range(1, 2401))
+    start = time.perf_counter()
+    assert not analyze_format_diagnostics(text, text, kind="lang").has_issues
+    assert time.perf_counter() - start < 0.3
+
+
+def test_long_texts_use_a_small_separate_scan_cache():
+    from translation_tool.core import format_tokens
+
+    format_tokens.scan_text.cache_clear()
+    for number in range(40):
+        format_tokens.scan_text(f"{number} " + "%s " * 1000)
+    info = format_tokens._scan_long_text.cache_info()
+    assert info.currsize <= info.maxsize <= 16
+    assert format_tokens._scan_short_text.cache_info().currsize == 0
+    format_tokens.scan_text.cache_clear()
+    assert format_tokens._scan_long_text.cache_info().currsize == 0
 
 
 def test_long_inputs_stay_linear():

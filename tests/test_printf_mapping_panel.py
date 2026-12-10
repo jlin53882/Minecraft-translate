@@ -258,3 +258,32 @@ def test_order_line_marks_uncertain_index():
     ]
     assert "[?]%s " in spans
     assert "[1]%1$s " in spans
+
+
+def test_switching_entry_resets_simulated_values_but_editing_keeps_them():
+    panel = PrintfMappingPanel()
+    panel.update(analyze_format_diagnostics("Sword %s", "劍 %s"))
+    _open(panel)
+    (field,) = _fields(panel)
+    field.value = "DIAMOND"
+    field.on_change(SimpleNamespace(control=field, page=None))
+    # 同一條目改譯文：保留輸入
+    panel.update(analyze_format_diagnostics("Sword %s", "%s 之劍"))
+    assert panel.target_preview.value == "DIAMOND 之劍"
+    # 換了條目（原文不同）：不沿用上一條目的模擬值
+    panel.update(analyze_format_diagnostics("Biome %s", "生態域 %s"))
+    assert "DIAMOND" not in panel.source_preview.value
+    assert panel.source_preview.value == "Biome 參數 1"
+
+
+def test_newline_only_text_can_open_the_panel():
+    panel = PrintfMappingPanel()
+    panel.update(analyze_format_diagnostics("a%n b", "甲%n 乙"))
+    assert panel.control.visible
+    _open(panel)
+    assert panel.source_preview.value == "a\n b"
+    # 譯文刪掉 %n：硬錯誤時也能開啟面板查看
+    result = analyze_format_diagnostics("a%n b", "甲 乙")
+    assert result.has_issues
+    panel.update(result)
+    assert panel.control.visible

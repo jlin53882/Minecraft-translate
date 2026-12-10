@@ -475,12 +475,41 @@ class TextScan:
     percent: tuple[PercentItem, ...]
 
 
-@lru_cache(maxsize=8192)
+# 超過這個長度的文字另外快取少量幾筆：一般條目很多但很短，長文字的解析結果佔用大，
+# 共用同一個以筆數為上限的快取時，大量不同的長文字會長期佔住記憶體
+_LONG_TEXT = 2000
+
+
 def scan_text(text: str, dialect: FormatDialect = "compatible") -> TextScan:
     """掃描一次文字（相同文字與方言重複呼叫時沿用快取結果）。
 
     格式診斷、參數契約與品質旗標都從這裡取得 token，不各自重新掃描。
     """
+    if text and len(text) > _LONG_TEXT:
+        return _scan_long_text(text, dialect)
+    return _scan_short_text(text, dialect)
+
+
+def _clear_scan_caches() -> None:
+    _scan_short_text.cache_clear()
+    _scan_long_text.cache_clear()
+
+
+scan_text.cache_clear = _clear_scan_caches  # type: ignore[attr-defined]
+
+
+@lru_cache(maxsize=8192)
+def _scan_short_text(text: str, dialect: FormatDialect) -> TextScan:
+    return _scan_text(text, dialect)
+
+
+@lru_cache(maxsize=16)
+def _scan_long_text(text: str, dialect: FormatDialect) -> TextScan:
+    return _scan_text(text, dialect)
+
+
+def _scan_text(text: str, dialect: FormatDialect) -> TextScan:
+    """實際的掃描（不經快取）。"""
     text = text or ""
     if not text:
         return TextScan((), ())

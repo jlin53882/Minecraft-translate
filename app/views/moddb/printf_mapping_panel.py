@@ -99,7 +99,11 @@ class PrintfMappingPanel:
         """記下最新的診斷結果；收合時不建立任何內容。"""
         self._result = result
         contract = result.printf_contract
-        self.control.visible = contract is not None and contract.status != "none"
+        # 只有 ``%n``／``%%`` 的文字也要能看模擬預覽（換行、字面百分號與它們的硬錯誤）
+        self.control.visible = contract is not None and (
+            contract.status != "none"
+            or bool(contract.source.literals or contract.target.literals)
+        )
         self.box.visible = self.control.visible and bool(self.row.value)
         if self.box.visible:
             self._build()
@@ -130,6 +134,11 @@ class PrintfMappingPanel:
             or self._built_for.target_text != result.target_text
         ):
             self._expanded.clear()
+        if self._built_for is not None and (
+            self._built_for.source_text != result.source_text
+        ):
+            # 原文不同就是換了條目：上一條目的模擬輸入不沿用（同一條目改譯文時才保留）
+            self._values = {}
         self._built_for = result
         indexes = sorted(contract.source.by_index.keys() | contract.target.by_index)
         self._values = {

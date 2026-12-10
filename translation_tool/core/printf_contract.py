@@ -145,6 +145,20 @@ class PrintfParse:
         return frozenset(found)
 
     @cached_property
+    def possible_specs(self) -> frozenset[str]:
+        """所有解讀下可能出現的格式描述（不論編號）。"""
+        return frozenset(spec for _index, spec in self.possible)
+
+    @cached_property
+    def exact_by_spec(self) -> dict[str, frozenset[int]]:
+        """格式描述 → 編號確定的引用用到的參數編號。"""
+        found: dict[str, set[int]] = {}
+        for item in self.references:
+            if item.exact:
+                found.setdefault(item.spec, set()).add(item.index)
+        return {spec: frozenset(indexes) for spec, indexes in found.items()}
+
+    @cached_property
     def open_specs(self) -> frozenset[str]:
         """編號不確定的引用與模糊寫法用到的格式描述（這些描述可能出現在任何編號）。"""
         found = {item.spec for item in self.references if not item.exact}
@@ -502,12 +516,10 @@ def _may_match(item: PrintfReference, side: PrintfParse, other: PrintfParse) -> 
     if other.saturated:
         if item.spec in other.open_specs:
             return True
-        exact = {
-            ref.index for ref in other.references if ref.exact and ref.spec == item.spec
-        }
+        exact = other.exact_by_spec.get(item.spec, frozenset())
         return bool(exact) if truncated else any(i in exact for i in item.candidates)
     if truncated:
-        return any(spec == item.spec for _index, spec in other.possible)
+        return item.spec in other.possible_specs
     return any(descriptor in other.possible for descriptor in item.possible())
 
 
