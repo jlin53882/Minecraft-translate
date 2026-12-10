@@ -193,6 +193,11 @@ def _fragment_edges(item: dict[str, Any], source: object) -> tuple[str, str] | N
     return source[: len(source) - len(source.lstrip())], source[len(source.rstrip()) :]
 
 
+def lang_fragment_edges(source: object) -> tuple[str, str] | None:
+    """語言檔原文是帶前後空白的片段時回傳前後空白（規則同 ``_fragment_edges``），否則 None。"""
+    return _fragment_edges({"_kind": KIND_LANG}, source)
+
+
 def with_fragment_edges(item: dict[str, Any], translated: object) -> object:
     """語言檔中帶前後空白的單字片段（見 ``_fragment_edges``）譯文改用原文的前後空白。
 
@@ -361,6 +366,7 @@ __all__ = [
     "format_policy_for_items",
     "format_spec_for_item",
     "kind_for_item",
+    "lang_fragment_edges",
     "needs_key_context",
     "normalize_legacy_prompt",
     "structured_kind",

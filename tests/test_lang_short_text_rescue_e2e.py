@@ -521,3 +521,222 @@ def test_rescued_duration_format_keeps_edges():
     assert with_fragment_edges(item, "%1$s秒") == " %1$s秒 "
     spaced = {"path": "gui.m.duration.seconds", "text": " %s s", "_kind": "lang"}
     assert with_fragment_edges(spaced, "%s 秒") == " %s 秒"
+
+
+# --- 模組自帶中文 .lang 的拼句片段前後空白 -----------------------------------
+
+FRAGMENT_EN = (
+    "item.m.sword=Iron Sword\n"
+    "gui.m.joiner= and \n"
+    "gui.m.to= to\n"
+    "gui.m.by=by \n"
+    "gui.m.or= or \n"
+    "gui.m.long=Hello there \n"
+)
+FRAGMENT_TW = (
+    "item.m.sword=鐵劍\n"
+    "gui.m.joiner= 與 \n"
+    "gui.m.to= 到\n"
+    "gui.m.by=由 \n"
+    "gui.m.or=或\n"  # 作者刻意不加空白
+    "gui.m.long= 你好 \n"  # 一般長句：維持修剪後的值
+)
+FRAGMENT_CN = FRAGMENT_TW.replace("與", "与").replace("鐵劍", "铁剑")
+FRAGMENT_EXPECTED = {
+    "item.m.sword": "鐵劍",
+    "gui.m.joiner": " 與 ",
+    "gui.m.to": " 到",
+    "gui.m.by": "由 ",
+    "gui.m.or": "或",
+    "gui.m.long": "你好",
+}
+
+
+def _read_output(target: Path) -> dict:
+    from translation_tool.core.lang_codec import parse_lang_text
+
+    text = target.read_text(encoding="utf-8")
+    if target.suffix == ".json":
+        return json.loads(text)
+    return parse_lang_text(text, keep_value_padding=True)
+
+
+def _stage1(env, files: dict[str, str], *, use_db: bool | None = None) -> dict:
+    inp = env.tmp / "in" / "assets" / "m" / "lang"
+    inp.mkdir(parents=True, exist_ok=True)
+    for name, text in files.items():
+        (inp / name).write_text(text, encoding="utf-8")
+    out = env.tmp / "out"
+    list(
+        merge_zhcn_to_zhtw_from_folder(
+            str(env.tmp / "in"),
+            str(out),
+            only_process_lang=True,
+            process_zh_cn=True,
+            use_translation_db=use_db,
+            translation_db_version=VERSION,
+        )
+    )
+    target = next((out / "lang_output").rglob("zh_tw.*"), None)
+    return _read_output(target) if target is not None else {}
+
+
+def _stage2(env, files: dict[str, str]) -> dict:
+    from translation_tool.core.lang_merge_extracted_assets import (
+        merge_extracted_to_assets,
+    )
+
+    lang_dir = env.tmp / "lang_output" / "m_extracted" / "m" / "lang"
+    lang_dir.mkdir(parents=True, exist_ok=True)
+    for name, text in files.items():
+        (lang_dir / name).write_text(text, encoding="utf-8")
+    list(merge_extracted_to_assets(env.tmp / "lang_output", use_translation_db=False))
+    target = env.tmp / "lang_output" / "assets" / "m" / "lang" / "zh_tw.json"
+    return json.loads(target.read_text(encoding="utf-8"))
+
+
+def _subset(tw: dict) -> dict:
+    return {key: tw.get(key) for key in FRAGMENT_EXPECTED}
+
+
+def test_jar_zh_tw_lang_fragment_padding_without_db(env):
+    tw = _stage1(
+        env, {"en_us.lang": FRAGMENT_EN, "zh_tw.lang": FRAGMENT_TW}, use_db=False
+    )
+    assert _subset(tw) == FRAGMENT_EXPECTED
+
+
+def test_jar_zh_cn_lang_fragment_padding_after_conversion(env):
+    tw = _stage1(
+        env, {"en_us.lang": FRAGMENT_EN, "zh_cn.lang": FRAGMENT_CN}, use_db=False
+    )
+    assert _subset(tw) == FRAGMENT_EXPECTED
+
+
+def test_jar_padding_kept_when_db_has_no_usable_translation(env):
+    """資料庫開啟但沒有命中、或候選格式不合格時，仍採用模組自帶中文的前後空白。"""
+    from translation_tool.translation_db.models import ScanItem
+    from translation_tool.translation_db.schema import KIND_LANG
+
+    db = TranslationDB(env.db_path)
+    db.ingest(VERSION, [ScanItem(KIND_LANG, "m", "gui.m.to", " to")])
+    row = db.list_entries(VERSION)[0][0]
+    db.save_manual(row.id, " 到 %s", propagate=False)  # 多了 %s：品質把關拒絕
+    db.close()
+    tw = _stage1(
+        env, {"en_us.lang": FRAGMENT_EN, "zh_tw.lang": FRAGMENT_TW}, use_db=True
+    )
+    assert _subset(tw) == FRAGMENT_EXPECTED
+
+
+def test_jar_padding_does_not_override_existing_output(env):
+    out_lang = env.tmp / "out" / "lang_output" / "assets" / "m" / "lang"
+    out_lang.mkdir(parents=True)
+    (out_lang / "zh_tw.json").write_text(
+        json.dumps({"gui.m.joiner": "和"}, ensure_ascii=False), encoding="utf-8"
+    )
+    tw = _stage1(
+        env, {"en_us.lang": FRAGMENT_EN, "zh_tw.lang": FRAGMENT_TW}, use_db=False
+    )
+    assert tw["gui.m.joiner"] == "和"
+
+
+def test_stage2_zh_cn_lang_fragment_padding(env):
+    tw = _stage2(env, {"en_us.lang": FRAGMENT_EN, "zh_cn.lang": FRAGMENT_CN})
+    assert _subset(tw) == FRAGMENT_EXPECTED
+
+
+def test_stage2_zh_tw_lang_padding_unchanged(env):
+    tw = _stage2(env, {"en_us.lang": FRAGMENT_EN, "zh_tw.lang": FRAGMENT_TW})
+    assert tw["gui.m.joiner"] == " 與 " and tw["gui.m.or"] == "或"
+
+
+def test_stage2_json_winner_does_not_take_lang_padding(env):
+    """同一個語系有 JSON 與 .lang：JSON 勝出的鍵不採 .lang 的前後空白。"""
+    lang_dir = env.tmp / "lang_output" / "m_extracted" / "m" / "lang"
+    lang_dir.mkdir(parents=True)
+    # 檔名排序：en_us.json／zh_cn.json 先於 .lang，同鍵衝突時 JSON 勝出
+    (lang_dir / "zh_cn.json").write_text(
+        json.dumps({"gui.m.joiner": "与"}, ensure_ascii=False), encoding="utf-8"
+    )
+    tw = _stage2(env, {"en_us.lang": FRAGMENT_EN, "zh_cn.lang": FRAGMENT_CN})
+    assert tw["gui.m.joiner"] == "與"
+    assert tw["gui.m.to"] == " 到"
+
+
+def test_keep_fragment_padding_ignores_read_order():
+    from translation_tool.core.lang_merge_dict import keep_fragment_padding
+
+    trimmed = {"a": "與", "b": "你好"}
+    raw = {"a": " 與 ", "b": " 你好 "}
+    english = {"a": " and ", "b": "Hello there "}
+    assert keep_fragment_padding(trimmed, raw, english) == {"a": " 與 ", "b": "你好"}
+    assert keep_fragment_padding(trimmed, raw, {}) == trimmed
+
+
+# --- 跨版本沿用：依目前實際原文調整片段前後空白 -------------------------------
+
+
+def _version_rows(env, rows):
+    from translation_tool.translation_db.models import ScanItem
+    from translation_tool.translation_db.schema import KIND_LANG
+
+    db = TranslationDB(env.db_path)
+    # 目標版本要在資料庫版本清單中，語系合併才會使用資料庫
+    db.ingest(VERSION, [ScanItem(KIND_LANG, "other", "item.other", "Other Item")])
+    for version, en, zh in rows:
+        db.ingest(version, [ScanItem(KIND_LANG, "m", "gui.m.joiner", en)])
+        row = next(r for r in db.list_entries(version)[0] if r.key == "gui.m.joiner")
+        db.save_manual(row.id, zh, propagate=False)
+    stored = {
+        version: [
+            (r.en_us, r.zh_tw, r.review_status) for r in db.list_entries(version)[0]
+        ]
+        for version, _en, _zh in rows
+    }
+    db.close()
+    return stored
+
+
+def _joiner_output(env, en_value: str) -> str:
+    tw = _stage1(env, {"en_us.lang": f"gui.m.joiner={en_value}\n"}, use_db=True)
+    return tw["gui.m.joiner"]
+
+
+def test_cross_version_trimmed_source_follows_actual_padding(env):
+    before = _version_rows(env, [("1.20.1", "and", "與")])
+    assert _joiner_output(env, " and ") == " 與 "
+    after = _version_rows(env, [])
+    db = TranslationDB(env.db_path)
+    stored = [(r.en_us, r.zh_tw, r.review_status) for r in db.list_entries("1.20.1")[0]]
+    db.close()
+    assert stored == before["1.20.1"] and after == {}
+
+
+def test_cross_version_padded_source_follows_unpadded_actual(env):
+    _version_rows(env, [("1.20.1", " and ", " 與 ")])
+    assert _joiner_output(env, "and") == "與"
+
+
+def test_cross_version_same_edges_keep_deliberate_translation(env):
+    _version_rows(env, [("1.20.1", " and ", "與")])
+    assert _joiner_output(env, " and ") == "與"
+
+
+def test_target_loose_hit_still_wins_over_cross_version_exact(env):
+    _version_rows(env, [(VERSION, "And", "以及"), ("1.20.1", "and", "與")])
+    assert _joiner_output(env, " and ") == " 以及 "
+
+
+def test_cross_version_disabled_does_not_borrow(env, monkeypatch):
+    _version_rows(env, [("1.20.1", "and", "與")])
+    settings = DbSettings(path=str(env.db_path), version=VERSION, cross_version=False)
+    monkeypatch.setattr(lang_merge_db, "load_db_settings", lambda: settings)
+    tw = _stage1(env, {"en_us.lang": "gui.m.joiner= and \n"}, use_db=True)
+    assert "gui.m.joiner" not in tw
+
+
+def test_cross_version_format_mismatch_is_rejected(env):
+    _version_rows(env, [("1.20.1", "and", "與 %s")])
+    tw = _stage1(env, {"en_us.lang": "gui.m.joiner= and \n"}, use_db=True)
+    assert "gui.m.joiner" not in tw

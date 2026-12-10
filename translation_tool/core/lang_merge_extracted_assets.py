@@ -38,6 +38,7 @@ from translation_tool.core.lang_merge_dict import (
     is_pure_english as stage2_is_pure_english,
 )
 from translation_tool.core.lang_merge_dict import (
+    keep_fragment_padding,
     merge_lang_dicts,
 )
 from translation_tool.core.lang_merge_provenance import (
@@ -686,6 +687,7 @@ def _merge_extracted_to_assets(
             tw_src_data: dict = {}
             en_data: dict = {}
             raw_english: dict = {}
+            raw_simplified: dict = {}
             mod_error = None
 
             # 多 source 時保留所有不重複 key；同 key 衝突時採穩定排序後的第一個。
@@ -698,6 +700,12 @@ def _merge_extracted_to_assets(
                         path.suffix.lower() == ".lang" for path in source_paths
                     ):
                         raw_english = _merge_stage2_sources(
+                            modid, lang_code, source_paths, keep_value_padding=True
+                        )
+                    elif lang_code == "zh_cn" and any(
+                        path.suffix.lower() == ".lang" for path in source_paths
+                    ):
+                        raw_simplified = _merge_stage2_sources(
                             modid, lang_code, source_paths, keep_value_padding=True
                         )
                 except Exception as exc:  # noqa: BLE001 - 失敗已記錄，不中斷批次流程
@@ -716,6 +724,11 @@ def _merge_extracted_to_assets(
                 had_errors = True
                 error_details.append(mod_error)
                 continue
+            if raw_simplified:
+                # 簡中 .lang 與第一階段相同：英文是拼句片段時保留作者寫的前後空白
+                cn_data = keep_fragment_padding(
+                    cn_data, raw_simplified, {**en_data, **raw_english}
+                )
 
             # 跑 Stage 1 拆出來的 merge 邏輯 - 行為 1:1 一致
             try:
