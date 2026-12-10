@@ -52,8 +52,12 @@ SOURCE_STATUS_LABELS: dict[str, str] = {
     "unknown": "原文語系不明",
 }
 
-# Python ``str.strip()`` 常見的空白：英文對照只有空白時視為沒有
-_BLANK = "char(32, 9, 10, 13)"
+# 與 Python ``str.strip()`` 相同的空白字元（含全形空白）：英文對照只有空白時視為沒有
+_BLANK = (
+    "char("
+    + ", ".join(str(code) for code in range(0x3001) if chr(code).isspace())
+    + ")"
+)
 
 
 def _kind_list(kinds: tuple[str, ...]) -> str:

@@ -1,8 +1,10 @@
 import importlib
+import os
 import shutil
 import sys
 import tempfile
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 import flet as ft
 import pytest
@@ -61,6 +63,39 @@ def pytest_configure(config):
     )
 
 
+_SQLITE_TEMP_ROOT = Path(tempfile.gettempdir()).resolve()
+
+
+def _sqlite_target(database) -> Path | None:
+    """``sqlite3.connect`` 的目標檔案；記憶體資料庫回傳 None。"""
+    text = os.fsdecode(database) if not isinstance(database, str) else database
+    if text in ("", ":memory:") or text.startswith("file::memory:"):
+        return None
+    if text.startswith("file:"):
+        text = unquote(urlsplit(text).path)
+        if len(text) > 2 and text[0] == "/" and text[2] == ":":
+            text = text[1:]  # file:///C:/… → C:/…
+        if not text or "mode=memory" in database:
+            return None
+    return Path(text).resolve()
+
+
+def _refuse_sqlite_outside_temp(event, args):
+    """測試期間任何 SQLite 連線都只能開暫存資料夾內的檔案。
+
+    專案 ``config.json`` 可能指向使用者的實際資料庫；不論經 ``TranslationDB``、``schema.connect``
+    或直接呼叫 ``sqlite3.connect``，開啟暫存資料夾以外的檔案一律拒絕，避免測試改到實際資料。
+    """
+    if event != "sqlite3.connect" or not args:
+        return
+    target = _sqlite_target(args[0])
+    if target is not None and not target.is_relative_to(_SQLITE_TEMP_ROOT):
+        raise PermissionError(f"測試不可開啟暫存資料夾以外的 SQLite 檔案：{args[0]}")
+
+
+sys.addaudithook(_refuse_sqlite_outside_temp)
+
+
 def _isolate_translation_db_path(tmp_path, monkeypatch):
     """資料庫路徑不在暫存資料夾時改用 ``tmp_path``：專案 ``config.json`` 可能指向使用者的實際資料庫，
     頁面建構時開啟它會改寫資料（例如品質旗標重算）。測試自行指定的暫存路徑不受影響。
@@ -78,19 +113,6 @@ def _isolate_translation_db_path(tmp_path, monkeypatch):
         return tmp_path / db_settings.DEFAULT_DB_FILE
 
     monkeypatch.setattr(db_settings.DbSettings, "resolved_path", resolved_path)
-
-    # 不經設定、直接以路徑開啟的資料庫：暫存資料夾以外一律拒絕，避免測試改到實際資料
-    from translation_tool.translation_db import repository
-
-    original_init = repository.TranslationDB.__init__
-
-    def guarded_init(self, path, *args, **kwargs):
-        absolute = Path(path).resolve()
-        if not any(absolute.is_relative_to(root) for root in temp_roots):
-            raise PermissionError(f"測試不可開啟暫存資料夾以外的資料庫：{path}")
-        original_init(self, path, *args, **kwargs)
-
-    monkeypatch.setattr(repository.TranslationDB, "__init__", guarded_init)
 
 
 @pytest.fixture(autouse=True)

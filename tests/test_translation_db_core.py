@@ -1886,7 +1886,7 @@ def test_entry_origin_locale_schema_gap_is_repaired(tmp_path, stored_version):
 
     with sqlite3.connect(path) as conn:
         conn.execute("DROP INDEX IF EXISTS idx_entry_origin_locale")
-        # 舊版沒有讀取來源語系的品質旗標觸發器（旗標版本 20 才有）
+        # 舊版沒有讀取來源語系的品質旗標觸發器（旗標版本 20 起才有）
         conn.execute("DROP TRIGGER IF EXISTS qflags_origin_update")
         conn.execute("UPDATE meta SET value='19' WHERE key='quality_schema_version'")
         conn.execute("ALTER TABLE entry_origin DROP COLUMN source_locale")

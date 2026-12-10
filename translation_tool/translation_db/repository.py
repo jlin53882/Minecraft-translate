@@ -5572,9 +5572,15 @@ class TranslationDB(
                 "quality_repair",
                 "quality_repair_review",
             }:
-                # 自動修復只處理生效中的來源：其他版本裡這個來源沒在生效就不同步
+                # 自動修復只處理生效中的來源：其他版本裡這個來源沒在生效就不同步；
+                # 其他版本的原文也必須是可信英文（同內容的條目可能來自外語語系檔）
                 live_only = (
                     "JOIN effective f ON f.entry_id=t.entry_id AND f.source=t.source "
+                    if action == "quality_repair"
+                    else ""
+                )
+                trusted_only = (
+                    f"AND {trusted_source_sql('e', self.has_source_locale)} "
                     if action == "quality_repair"
                     else ""
                 )
@@ -5584,7 +5590,7 @@ class TranslationDB(
                     "AND e.mc_version<>e0.mc_version "
                     "JOIN translation t ON t.entry_id=e.id AND t.source=? AND t.zh_tw=? "
                     f"{live_only}"
-                    "WHERE e0.id=?",
+                    f"WHERE e0.id=? {trusted_only}",
                     (source_id, current[0], entry_id),
                 ).fetchall()
                 synced = [row[0] for row in siblings if apply_row(*row)]

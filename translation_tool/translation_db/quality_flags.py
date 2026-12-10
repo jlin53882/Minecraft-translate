@@ -36,6 +36,8 @@ from translation_tool.translation_db.schema import KIND_KUBEJS_LANG, KIND_LANG
 
 # 旗標定義版本；``quality.py``／``guide_format.py`` 的判斷結果改變時遞增
 # （``tests/test_translation_db_quality_flags.py`` 的規則快照會在規則改變時失敗提醒）。
+# 21：雙原文比對依數量與解析後的參數編號對照同一個問題，只有 Unicode 空白的英文對照不算；
+#     只存在於開發版的 20 以舊規則計算，一併重算。
 # 20：外語來源的 KubeJS 語言條目同時與同 namespace 模組語言檔的英文比對：兩個依據都指出的問題
 #     才算不一致，只有一邊指出的列為「來源間有差異」位元；外語且沒有英文對照或語系不明的條目
 #     加上「原文語系不確定」位元。英文對照或來源紀錄改變時由觸發器標記重算。
@@ -76,7 +78,7 @@ from translation_tool.translation_db.schema import KIND_KUBEJS_LANG, KIND_LANG
 # 4：<link;分類;顯示文字> 的顯示文字可翻譯
 # 3：獨立成行元件不含文字、段落空行不計文字首尾的空行
 # 2：指南條目的結構標記計入「格式不一致／一致」
-SCHEMA_VERSION = "20"
+SCHEMA_VERSION = "21"
 BITS = {
     "missing_translation": 1,
     "whitespace": 2,

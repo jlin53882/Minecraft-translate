@@ -392,10 +392,29 @@ def _printf_advisory_items(result) -> dict[AdvisoryKey, str]:
     return items
 
 
+@dataclass(frozen=True)
+class _CountedIssue:
+    """一個具體問題的數量與說明；``tail`` 為 None 時說明與數量無關（結構說明、參數缺漏）。"""
+
+    count: int
+    head: str
+    tail: str | None = None
+
+    def message(self, count: int) -> str:
+        return self.head if self.tail is None else f"{self.head}{count}{self.tail}"
+
+
+def _counted(item) -> _CountedIssue:
+    if item.note is not None:
+        return _CountedIssue(1, item.note)
+    action = "少了" if item.direction == "missing" else "多了"
+    return _CountedIssue(abs(item.delta), f"{action} ", f" 個「{item.display_token}」")
+
+
 def _format_issue_side(
     source: str, translated: str, kind: str | None
-) -> tuple[dict[IssueKey, str], dict[AdvisoryKey, str]]:
-    """一個比對依據的具體問題（識別 → 說明）與具體參數提示。
+) -> tuple[dict[IssueKey, _CountedIssue], dict[AdvisoryKey, str]]:
+    """一個比對依據的具體問題（識別 → 數量與說明）與具體參數提示。
 
     與 ``format_flag_statuses`` 判斷「不一致」的條件相同：沒有格式結構標記時參數差異只是提示。
     """
@@ -408,18 +427,18 @@ def _format_issue_side(
     if not marked and "%" not in source and "%" not in translated:
         return {}, {}
     result = analyze_format_diagnostics(source, translated, kind=kind or "lang")
-    issues: dict[IssueKey, str] = {}
+    issues: dict[IssueKey, _CountedIssue] = {}
     if marked:
         arguments = _printf_argument_issues(result)
         for item in result.diagnostics:
             if arguments and _is_argument_diagnostic(item, result.printf_contract):
                 continue  # 改以參數契約的具體參數識別（見 ``_printf_argument_issues``）
-            issues[(item.category, item.direction, item.identifier)] = (
-                item.legacy_message
-            )
-        issues.update(arguments)
+            issues[(item.category, item.direction, item.identifier)] = _counted(item)
+        issues.update(
+            (key, _CountedIssue(1, message)) for key, message in arguments.items()
+        )
         for issue in result.extra_guide_issues:
-            issues.setdefault(("guide", "missing", issue), issue)
+            issues.setdefault(("guide", "missing", issue), _CountedIssue(1, issue))
     return issues, _printf_advisory_items(result)
 
 
@@ -461,6 +480,25 @@ def _printf_argument_issues(result) -> dict[IssueKey, str]:
                 f"{action}{group.label}"
             )
     return found
+
+
+def _split_counted(
+    stored: dict[IssueKey, _CountedIssue], checked: dict[IssueKey, _CountedIssue]
+) -> tuple[dict[IssueKey, str], dict[IssueKey, str], dict[IssueKey, str]]:
+    """同一個問題兩邊數量不同時，較小的數量是共同部分，差額屬於數量較多的一邊。
+
+    例如外語原文少了 2 個 §a、推定英文少了 1 個：共同「少了 1 個」，外語原文單邊多出 1 個。
+    """
+    shared: dict[IssueKey, str] = {}
+    sides: tuple[dict[IssueKey, str], dict[IssueKey, str]] = ({}, {})
+    for side, (own, other) in enumerate(((stored, checked), (checked, stored))):
+        for key, issue in own.items():
+            common = min(issue.count, other[key].count) if key in other else 0
+            if common and side == 0:
+                shared[key] = issue.message(common)
+            if issue.count > common:
+                sides[side][key] = issue.message(issue.count - common)
+    return shared, sides[0], sides[1]
 
 
 def _split(stored: dict, checked: dict) -> tuple[dict, dict, dict]:
@@ -519,7 +557,7 @@ def compare_source_pair(
         return None
     stored_issues, stored_advisories = _format_issue_side(stored, translated, kind)
     checked_issues, checked_advisories = _format_issue_side(checked, translated, kind)
-    shared, stored_only, checked_only = _split(stored_issues, checked_issues)
+    shared, stored_only, checked_only = _split_counted(stored_issues, checked_issues)
     advisories = _split(stored_advisories, checked_advisories)
     return SourcePairComparison(
         shared=shared,

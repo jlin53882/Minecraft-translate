@@ -491,3 +491,52 @@ def test_source_pair_keeps_format_differences_of_a_used_argument_per_source():
     pair = compare_source_pair("%1$s %2$s", "%1$s %2$,d", "%1$s %2$s")
     assert not pair.shared
     assert pair.checked_only and not pair.stored_only
+
+
+def test_repair_sync_skips_other_versions_whose_source_is_not_trusted(db):
+    db.ingest(VERSION, _kubejs("k.sync", "Reset %s", "reset", locale="en_us"))
+    db.ingest("1.20.1", _kubejs("k.sync", "Reset %s", "reset", locale="pt_br"))
+    entry = next(
+        entry
+        for entry, _nl, _mixed in db.iter_repairable_translation_entries(VERSION)
+        if entry.key == "k.sync"
+    )
+    result = db.replace_translation_quality_mismatch(
+        entry.entry_id,
+        entry.source_id,
+        entry.current_ai_translation,
+        "reset %s",
+        expected_version=entry.mc_version,
+        expected_kind=entry.kind,
+        expected_mod_id=entry.mod_id,
+        expected_key=entry.key,
+        expected_en_us=entry.en_us,
+        expected_revision=entry.revision,
+        sync_other_versions=True,
+    )
+    assert (result.status, result.synced_other_versions) == ("updated", 0)
+    other = db.list_entries("1.20.1", limit=10)[0]
+    assert [row.zh_tw for row in other if row.key == "k.sync"] == ["reset"]
+
+
+@pytest.mark.parametrize("blank", [" ", "　", " \t", " "])
+def test_english_sibling_made_of_whitespace_is_not_a_check_source(db, blank):
+    db.ingest(
+        VERSION,
+        [_lang("k.blank", blank), *_kubejs("k.blank", "Sem %s", "沒有")],
+    )
+    assert db._q(
+        "SELECT en_us FROM entry WHERE kind=? AND key=?", (KIND_LANG, "k.blank")
+    ) == [(blank,)]
+    assert _states(db)["k.blank"][0] == "foreign"
+
+
+def test_source_pair_splits_a_shared_issue_by_count():
+    from translation_tool.translation_db.quality import compare_source_pair
+
+    # 外語原文少了 2 個 §a、推定英文少了 1 個：共同 1 個，外語原文單邊 1 個
+    pair = compare_source_pair("§a§a", "§a", "text", kind=KIND_KUBEJS_LANG)
+    assert list(pair.shared.values()) == ["少了 1 個「§a」"]
+    assert list(pair.stored_only.values()) == ["少了 1 個「§a」"]
+    assert not pair.checked_only
+    assert pair.statuses() == {"mismatch", "source_divergence"}
