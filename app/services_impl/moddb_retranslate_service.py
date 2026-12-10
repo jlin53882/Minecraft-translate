@@ -149,6 +149,8 @@ class SameSourceAIRepairPreview:
     newline_only_included: bool = False
     skipped_reviewed_candidates: int = 0
     reviewed_included: bool = False
+    # 原文不是可信英文（外語來源的 KubeJS／FTB 任務語言檔等）：自動修復一律不處理
+    skipped_untrusted_source_candidates: int = 0
 
     @property
     def selected_count(self) -> int:
@@ -170,6 +172,7 @@ class SameSourceAIRepairReport:
     input_newline_mismatch_with_other_hard_issues: int = 0
     skipped_newline_only_candidates: int = 0
     skipped_reviewed_candidates: int = 0
+    skipped_untrusted_source_candidates: int = 0
     include_reviewed: bool = False
     strict_newline: bool = False
     sync_other_versions: bool = False
@@ -646,6 +649,7 @@ class _RepairSnapshot:
     newline_mismatch_with_hard_issues: int
     skipped_newline_only: int
     skipped_reviewed: int
+    skipped_untrusted_source: int
     entries: list[SameSourceAIEntry]
 
     def preview_fields(self, options: TranslateOptions) -> dict[str, Any]:
@@ -659,6 +663,7 @@ class _RepairSnapshot:
             "newline_only_included": options.repair_newline_only,
             "skipped_reviewed_candidates": self.skipped_reviewed,
             "reviewed_included": options.repair_include_reviewed,
+            "skipped_untrusted_source_candidates": self.skipped_untrusted_source,
         }
 
 
@@ -669,10 +674,12 @@ def _limited_repair_snapshot(db, options, deadline):
     eligible = newline_mismatch_count = newline_mismatch_with_hard_issues = (
         skipped_newline_only
     ) = skipped_reviewed = 0
+    untrusted: list[SameSourceAIEntry] = []
     for entry, newline_mismatch, mixed in db.iter_repairable_translation_entries(
         options.version,
         list(options.mod_ids),
         check=lambda: _raise_preview_timeout(deadline),
+        on_untrusted_source=untrusted.append,
     ):
         _raise_preview_timeout(deadline)
         if not options.repair_include_reviewed and _is_reviewed_entry(entry):
@@ -706,6 +713,7 @@ def _limited_repair_snapshot(db, options, deadline):
         newline_mismatch_with_hard_issues,
         skipped_newline_only,
         skipped_reviewed,
+        len(untrusted),
         selected_entries,
     )
 
@@ -2149,6 +2157,12 @@ def _initialize_snapshot_run(db, entries, session, report, options):
                 f"⏭️ 略過 {report.skipped_reviewed_candidates:,} 筆已審核的項目"
                 "（未開啟「連已審核的譯文一起修復」）",
             )
+        if report.skipped_untrusted_source_candidates:
+            _log(
+                session,
+                f"⏭️ 略過 {report.skipped_untrusted_source_candidates:,} 筆原文不是英文"
+                "或語系不明的項目（以外語原文重翻會讓譯文退化）",
+            )
         _log(
             session,
             f"📋 修復規劃｜{len(items):,} 筆需由 AI 修復",
@@ -2268,6 +2282,9 @@ def run_moddb_retranslate_service(
         ),
         skipped_reviewed_candidates=(
             review_preview.skipped_reviewed_candidates if review_preview else 0
+        ),
+        skipped_untrusted_source_candidates=(
+            review_preview.skipped_untrusted_source_candidates if review_preview else 0
         ),
         include_reviewed=mode == "quality_mismatch" and options.repair_include_reviewed,
     )

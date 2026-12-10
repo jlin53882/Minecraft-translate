@@ -45,6 +45,7 @@ from translation_tool.translation_db import (
     variants,
 )
 from translation_tool.translation_db.bulk_review import BulkReviewMixin
+from translation_tool.translation_db.check_source import trusted_source_sql
 from translation_tool.translation_db.cleanup import CleanupMixin
 from translation_tool.translation_db.content_identity import (
     INDEX_NAME as content_index_name,
@@ -5358,6 +5359,15 @@ class TranslationDB(
             )
             if not eligible:
                 return AITranslationReplaceResult("skipped_changed")
+            if (
+                action == "quality_repair"
+                and not conn.execute(
+                    f"SELECT {trusted_source_sql('e')} FROM entry e WHERE e.id=?",
+                    (entry_id,),
+                ).fetchone()[0]
+            ):
+                # 預覽之後來源紀錄改變，原文已不是可信英文：自動修復不寫入
+                return AITranslationReplaceResult("skipped_changed")
             # Automated repair must pass output checks; an explicit human review
             # accepts the reviewed draft while retaining the same source CAS.
             if action == "quality_repair" and repair_output_issues_for_kind(
@@ -5829,8 +5839,14 @@ class TranslationDB(
         mod_ids: Sequence[str] | None = None,
         *,
         check: Callable[[], None] | None = None,
+        on_untrusted_source: Callable[[SameSourceAIEntry], None] | None = None,
     ):
-        """逐筆產生可修復資料，只處理目前生效的來源列。"""
+        """逐筆產生可修復資料，只處理目前生效的來源列。
+
+        儲存的原文不是可信英文（``check_source.TRUSTED_SOURCE_STATUSES`` 以外，例如外語來源的
+        KubeJS 語言條目）時不產生：以外語原文重翻會讓結果退化。這些列若本來符合修復條件，
+        改呼叫 ``on_untrusted_source``，讓預覽在套用筆數上限前計數。
+        """
         # 一般條目兩邊都沒有任何格式字元（§ % $ { \ 換行）就不可能有 token，
         # 但 guide 還要保留純 Markdown 結構差異；其餘大量條目仍先在 SQL 排除。
         token_chars = " OR ".join(
@@ -5852,7 +5868,8 @@ class TranslationDB(
             params.extend(mod_ids)
         sql = (
             "SELECT e.id, e.kind, e.mod_id, e.key, e.en_us, t.zh_tw, "
-            "e.mc_version, t.source, t.revision, t.checker, t.review_status "
+            "e.mc_version, t.source, t.revision, t.checker, t.review_status, "
+            f"{trusted_source_sql('e')} "
             "FROM entry e JOIN translation t ON t.entry_id=e.id "
             "JOIN effective f ON f.entry_id=e.id AND f.source=t.source "
             f"WHERE {' AND '.join(where)} ORDER BY e.mod_id, e.kind, e.key, t.source"
@@ -5868,12 +5885,14 @@ class TranslationDB(
                     eligible, _issues, mixed = repair_input_issues_for_kind(
                         row[4], row[5], kind=row[1]
                     )
-                    if eligible:
-                        yield (
-                            SameSourceAIEntry(*row),
-                            newline_mismatch,
-                            mixed,
-                        )
+                    if not eligible:
+                        continue
+                    entry = SameSourceAIEntry(*row[:11])
+                    if not row[11]:
+                        if on_untrusted_source is not None:
+                            on_untrusted_source(entry)
+                        continue
+                    yield entry, newline_mismatch, mixed
 
     def reuse_from_other_versions(
         self,
