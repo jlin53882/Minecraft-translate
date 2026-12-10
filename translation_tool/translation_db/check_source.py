@@ -25,6 +25,9 @@
 
 from __future__ import annotations
 
+import json
+import sqlite3
+from collections.abc import Iterable
 from typing import Literal
 
 from translation_tool.translation_db.schema import (
@@ -106,15 +109,48 @@ def check_text_sql(alias: str) -> str:
     """格式檢查的比對原文：``inferred`` 時是英文對照，其餘是儲存的原文。"""
     foreign_only = _origin_locale_case(alias, "'foreign'")
     return (
-        f"(CASE WHEN {alias}.kind='{KIND_KUBEJS_LANG}' "
+        f"(CASE WHEN {alias}.kind='{KIND_KUBEJS_LANG}' AND {alias}.en_us <> '' "
         f"AND instr({alias}.mod_id, '@') > 1 AND {foreign_only}='foreign' "
         f"THEN COALESCE({sibling_text_sql(alias)}, {alias}.en_us) "
         f"ELSE {alias}.en_us END)"
     )
 
 
-def trusted_source_sql(alias: str) -> str:
-    """儲存的原文是可信英文（自動修復的前提）。"""
+# 一次查詢的條目編號數（json_each 參數，不受 SQLite 變數上限影響）
+_LOOKUP_CHUNK = 5000
+
+
+def check_sources_for_entries(
+    conn: sqlite3.Connection, rows: Iterable[tuple[int, str]]
+) -> dict[int, tuple[str, str]]:
+    """``(條目編號, 種類)`` → ``{條目編號: (比對原文, 來源狀態)}``。
+
+    只查依語系選擇來源的種類；其他條目不在結果中，呼叫端沿用儲存的原文與 ``assumed``。
+    與 ``check_text_sql``／``source_status_sql`` 是同一份 SQL，逐列判斷與品質旗標一致。
+    """
+    ids = sorted(
+        {int(entry_id) for entry_id, kind in rows if kind in LOCALE_SELECTED_KINDS}
+    )
+    found: dict[int, tuple[str, str]] = {}
+    for start in range(0, len(ids), _LOOKUP_CHUNK):
+        part = json.dumps(ids[start : start + _LOOKUP_CHUNK])
+        for entry_id, text, status in conn.execute(
+            f"SELECT e.id, {check_text_sql('e')}, {source_status_sql('e')} "
+            "FROM entry e WHERE e.id IN (SELECT value FROM json_each(?))",
+            (part,),
+        ):
+            found[int(entry_id)] = (text, status)
+    return found
+
+
+def trusted_source_sql(alias: str, source_locales: bool = True) -> str:
+    """儲存的原文是可信英文（自動修復的前提）。
+
+    ``source_locales=False``（唯讀開啟、還沒有來源語系欄位的舊資料庫）時無法確認語系，
+    依語系選擇原文的種類一律不算可信。
+    """
+    if not source_locales:
+        return f"{alias}.kind NOT IN {_kind_list(LOCALE_SELECTED_KINDS)}"
     return f"{source_status_sql(alias)} IN ('english', 'assumed')"
 
 
@@ -124,6 +160,7 @@ __all__ = [
     "TRUSTED_SOURCE_STATUSES",
     "UNCERTAIN_SOURCE_STATUSES",
     "SourceStatus",
+    "check_sources_for_entries",
     "check_text_sql",
     "sibling_text_sql",
     "source_status_sql",

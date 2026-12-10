@@ -7,9 +7,12 @@ from collections.abc import Iterable
 import flet as ft
 
 from app.services_impl.moddb_format_diff_service import (
+    ADVISORY_LABELS,
     FormatDiagnostic,
     FormatDiagnosticsResult,
     FormatSpan,
+    SourcePairComparison,
+    compare_source_pair,
     diagnostic_action,
 )
 from app.ui.design import C
@@ -26,10 +29,18 @@ def diagnostic_label(issue: FormatDiagnostic) -> str:
     return f"{action} {issue.display_token} × {abs(issue.delta)}"
 
 
-def editor_hint_notes(result: FormatDiagnosticsResult | None) -> list[str]:
-    """編輯框下方提示列的格式說明：阻擋問題、可重排換行與需人工確認事項。"""
+def editor_hint_notes(
+    result: FormatDiagnosticsResult | None, pair: SourcePairComparison | None = None
+) -> list[str]:
+    """編輯框下方提示列的格式說明：阻擋問題、可重排換行與需人工確認事項。
+
+    ``pair`` 是外語來源條目另與推定英文比對的結果（``entry_source_pair``）：此時阻擋問題與
+    參數提示只列兩個原文都指出的項目，只有一邊指出的逐項標明是哪一邊（見 ``_pair_notes``）。
+    """
     if result is None:
         return []
+    if pair is not None:
+        return _pair_notes(result, pair)
     notes: list[str] = []
     if result.legacy_messages:
         notes.append("與原文的特殊字元不一致：" + "、".join(result.legacy_messages))
@@ -38,6 +49,55 @@ def editor_hint_notes(result: FormatDiagnosticsResult | None) -> list[str]:
     if result.extra_guide_issues:
         notes.append("指南標記與原文不一致：" + "、".join(result.extra_guide_issues))
     notes.extend(f"需人工確認：{item.display}" for item in result.advisory_items)
+    return notes
+
+
+def entry_source_pair(entry, text: str) -> SourcePairComparison | None:
+    """有推定英文原文（``EntryRow.check_source``）的條目以兩個原文比對；其餘回傳 None。"""
+    check = getattr(entry, "check_source", None)
+    if entry is None or check is None or not text.strip():
+        return None
+    return compare_source_pair(entry.en_us, check, text, kind=entry.kind)
+
+
+def _pair_notes(
+    result: FormatDiagnosticsResult, pair: SourcePairComparison
+) -> list[str]:
+    """雙原文比對的提示：共同問題照常列出，只有一邊指出的項目標明來源、不要求二次確認。"""
+    notes: list[str] = []
+    if pair.shared:
+        notes.append(
+            "與外語原文及推定英文原文的特殊字元都不一致："
+            + "、".join(pair.shared.values())
+        )
+    if result.soft_newline_note:
+        notes.append(result.soft_newline_note)
+    notes.extend(
+        f"需人工確認：{item.display}"
+        for item in result.advisory_items
+        if item.category == "reset"
+    )
+    notes.extend(
+        f"需人工確認：【{ADVISORY_LABELS[category]}】{note}"
+        for (category, note) in pair.shared_advisory_items
+    )
+    for side, issues, advisories in (
+        (
+            "推定英文原文（同 namespace 模組語言檔）",
+            pair.checked_only,
+            pair.checked_only_advisories,
+        ),
+        ("外語原文", pair.stored_only, pair.stored_only_advisories),
+    ):
+        items = [
+            *issues.values(),
+            *(
+                f"【{ADVISORY_LABELS[category]}】{note}"
+                for category, note in advisories
+            ),
+        ]
+        if items:
+            notes.append(f"僅{side}指出（不需二次確認）：" + "、".join(items[:3]))
     return notes
 
 
@@ -114,6 +174,7 @@ __all__ = [
     "diagnostic_spans",
     "diagnostic_tone",
     "editor_hint_notes",
+    "entry_source_pair",
     "highlight_targets",
     "quality_issue_summary",
 ]

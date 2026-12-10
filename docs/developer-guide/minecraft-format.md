@@ -29,12 +29,30 @@
 | `soft_newline_note` | 可重排換行的數量差異 | 否 |
 
 阻擋問題影響品質旗標（`mismatch`）、修復候選、沿用與輸出把關，以及人工儲存／審核的二次確認。
-`advisories` 只顯示在畫面（「需人工確認：【類別】…」），不影響上述任何一項，第一次讀取時才計算。參數相關的提示另有品質旗標位元（`argument_count`、`argument_order`、`format_uncertain`、`argument_conversion`、`literal_percent`），可在條目清單篩選，與 `mismatch`／`consistent` 獨立。
+`advisories` 只顯示在畫面（「需人工確認：【類別】…」），不影響上述任何一項，第一次讀取時才計算。參數相關的提示另有品質旗標位元（`argument_count`、`argument_order`、`format_uncertain`、`argument_conversion`、`literal_percent`），可在條目清單篩選，與 `mismatch`／`consistent` 獨立；外語原文條目另有 `source_divergence` 與 `foreign_source`（見下方「外語原文的比對依據」）。
 
 兩種格式改變只算提示：
 
 - `argument_conversion`：某個參數在原文只以純 `%d` 引用、譯文只以純 `%s` 引用（兩側編號都確定，見 `PrintfContract.conversions`）。`%s` 接受任何參數，遊戲照常顯示，但數字不再依地區格式化。反向（`%s` → `%d`）、帶旗標寬度精度（`%,d`、`%5d`）、其他 conversion，以及同一參數在任一側還有其他格式時，仍是硬錯誤；其他參數的差異照常回報（`%d %d` 寫成 `%s` 仍缺第 2 個參數）。
 - `literal_percent`：原文至少有一個參數引用，譯文在執行期範圍內多出字面 `%%`（`FormatDiagnosticsResult.added_literal_percent`）。原文的 `%%` 被刪除、原文沒有參數，或差異落在手冊範例文字中，仍是硬錯誤。
+
+### 外語原文的比對依據
+
+KubeJS／FTB 任務語言檔沒有 `en_us` 時，掃描以其他語系當原文，`en_us` 欄位存的可能是外語。`check_source` 以 `entry_origin.source_locale` 判斷每個條目的來源狀態（`source_status_sql`）：
+
+| 狀態 | 條件 | 格式檢查 |
+|---|---|---|
+| `english` | 來源語系是 `en_us` 或其他 `en_*` | 只比對儲存的原文 |
+| `assumed` | 語系不由語言檔決定的種類，或沒有來源紀錄的 FTB 任務語言檔 | 只比對儲存的原文 |
+| `inferred` | 外語來源的 KubeJS 語言條目，同遊戲版本、同 namespace（`mod_id` 第一個 `@` 之前）有相同 key 的非空 `lang` 條目 | 儲存的原文與推定英文一起判斷 |
+| `foreign` | 明確的外語來源，沒有英文對照 | 只比對儲存的原文，另加 `foreign_source` 提示 |
+| `unknown` | 沒有語系、多個來源語系不一致，或沒有來源紀錄的 KubeJS 語言條目 | 同 `foreign` |
+
+`inferred` 條目的格式狀態由 `quality.compare_source_pair` 決定：譯文分別與兩個原文比對，以具體問題（類別、方向、識別）對照。兩邊都指出的同一個問題才是不一致（品質旗標 `mismatch`、清單狀態、人工儲存與審核的二次確認）；只有一邊指出的問題通常是外語原文本身與英文不同（版本、段落、自行翻譯的欄位），列為 `source_divergence` 提示，不宣稱任一邊一致。參數提示同理：兩邊都有同一個具體提示（類別與說明相同）才設該提示位元，只有一邊有也算 `source_divergence`。編輯框下方的提示列出共同問題與共同提示，只有一邊指出的項目逐項標明是哪個原文（`format_issue_rendering.editor_hint_notes` 搭配 `entry_source_pair`）；差異預覽的高亮仍以儲存的原文標示。
+
+唯讀開啟、還沒有 `entry_origin.source_locale` 欄位的舊資料庫（`TranslationDB.has_source_locale` 為否）不查推定英文：格式檢查只用儲存的原文，`foreign_source`／`source_divergence` 篩選沒有結果，特殊字元修復不處理依語系選擇原文的種類。
+
+`foreign_source` 標示原文語系不確定（`foreign`、`unknown`）的條目，這些條目的格式結果只能以外語原文為準。英文對照或來源紀錄改變時，觸發器（`qflags_sibling_*`、`qflags_origin_*`，以 `idx_qflags_kubejs_sibling` 找出同 key 的 KubeJS 條目）把受影響的條目標成待重算。特殊字元修復只處理 `english`、`assumed` 條目（見 `trusted_source_sql`）。
 
 printf 參數契約由 `translation_tool/core/printf_contract.py` 解析與比較（`parse_printf`、`compare_printf_contract`），`analyze_format_diagnostics` 在任一側含 `%` 時建立 `printf_contract`：契約等價時放寬 raw token 的差異並產生提示；契約不同而 raw token 沒有差異時（`%s %d` → `%d %s`）由 `printf_contract_diagnostics` 補上以 `%編號$格式` 識別的硬錯誤。AI 重試的 `token_issues_for_kind` 呼叫同一個函式，所以最終寫入檢查與重試判定一致。
 
@@ -105,7 +123,7 @@ printf 格式分三層，都是純 Python（執行時不需要 JDK）：
 
 ### 與 AI 翻譯與品質旗標
 
-AI 翻譯送出前**不遮蔽** printf 參數，模型看到原樣文字，由共用的品質檢查（`lm_format_retry.quality_issues`，最終把關 `translation_issues`）判定；非阻擋提示不消耗 AI 重試，硬錯誤才帶 `format_issues` 重試。指南與 Patchouli 富文字仍使用既有的遮蔽；保護標記都完整還原時，重試判定在原文空間比對。批次中任一項原文有執行期的 printf 參數、`%%` 或 `%n` 時，系統提示加上一次 `PRINTF_FORMAT_POLICY_PROMPT`（編號規則、格式描述不可改、換序改用明確編號）。判定範圍與品質檢查相同：依 `kind_for_item`（含 `db_ident`／`cache_type`）與項目方言取 `runtime_printf_text`，原文用未遮蔽的 `source_text`；只有一般百分比文字、網址編碼或手冊範例（行內程式碼、圍欄、連結目標）時不加。批次 Token 估算以實際組好的提示詞計算，已涵蓋這個條件段落。品質重試指示（`QUALITY_RETRY_INSTRUCTION`）說明「參數 N 的 …」的意思與修正方式，智慧審查的提示詞也要求換序使用明確編號。品質旗標的判定規則改變時遞增 `quality_flags.SCHEMA_VERSION`（目前為 `"18"`）；任何較舊版本標記的旗標都會在開啟資料庫時重算，內容、人工審核狀態與歷史不修改。
+AI 翻譯送出前**不遮蔽** printf 參數，模型看到原樣文字，由共用的品質檢查（`lm_format_retry.quality_issues`，最終把關 `translation_issues`）判定；非阻擋提示不消耗 AI 重試，硬錯誤才帶 `format_issues` 重試。指南與 Patchouli 富文字仍使用既有的遮蔽；保護標記都完整還原時，重試判定在原文空間比對。批次中任一項原文有執行期的 printf 參數、`%%` 或 `%n` 時，系統提示加上一次 `PRINTF_FORMAT_POLICY_PROMPT`（編號規則、格式描述不可改、換序改用明確編號）。判定範圍與品質檢查相同：依 `kind_for_item`（含 `db_ident`／`cache_type`）與項目方言取 `runtime_printf_text`，原文用未遮蔽的 `source_text`；只有一般百分比文字、網址編碼或手冊範例（行內程式碼、圍欄、連結目標）時不加。批次 Token 估算以實際組好的提示詞計算，已涵蓋這個條件段落。品質重試指示（`QUALITY_RETRY_INSTRUCTION`）說明「參數 N 的 …」的意思與修正方式，智慧審查的提示詞也要求換序使用明確編號。品質旗標的判定規則改變時遞增 `quality_flags.SCHEMA_VERSION`（目前為 `"20"`）；任何較舊版本標記的旗標都會在開啟資料庫時重算，內容、人工審核狀態與歷史不修改。
 
 ### 校對畫面的參數對應面板
 

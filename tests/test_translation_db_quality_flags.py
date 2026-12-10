@@ -68,6 +68,32 @@ GUIDE = [
 ]
 
 
+def _kubejs(key: str, en: str, tw: str, locale: str | None) -> ScanItem:
+    """外語來源的 KubeJS 語言條目（``locale=None`` 時沒有來源紀錄）。"""
+    origin = (
+        {
+            "source_path": f"kubejs/assets/ns/lang/{locale}.json",
+            "source_selector": f"lang:{locale}:{key}",
+            "source_hash": "h",
+            "source_format": "lang-json",
+            "pack_scope": "pack",
+        }
+        if locale
+        else {}
+    )
+    return ScanItem(KIND_KUBEJS_LANG, "ns@Pack@abc", key, en, tw, **origin)
+
+
+# 原文來源：有英文對照的外語條目、沒有對照的外語條目、沒有來源紀錄、英文來源
+KUBEJS = [
+    ScanItem(KIND_LANG, "ns", "kj.one", "Rejected %d files", ""),
+    _kubejs("kj.one", "Rejeitados %s arquivos", "已拒絕 %s 個檔案", "pt_br"),
+    _kubejs("kj.two", "Dois %s", "二 %s", "pt_br"),
+    _kubejs("kj.four", "Quatro %s", "四 %s", None),
+    _kubejs("kj.five", "Five %s", "五 %s", "en_us"),
+]
+
+
 def _seed(db: TranslationDB) -> None:
     """四個版本：原文與譯文各種組合、學名候選，以及人工、審核與不同來源。"""
     for index, version in enumerate(VERSIONS):
@@ -85,6 +111,7 @@ def _seed(db: TranslationDB) -> None:
             items.append(ScanItem(KIND_GUIDE, "guidemod", f"g{gi}", en, tw))
         for pi, (en, tw) in enumerate(PRINTF):
             items.append(ScanItem(KIND_LANG, "argmod", f"p{pi}", en, tw))
+        items.extend(KUBEJS)
         db.ingest(version, items)
     rows = db.list_entries("1.21.1", limit=500)[0]
     for row in rows[::7]:
@@ -266,6 +293,14 @@ def _exercise_triggers(db) -> list[list[tuple]]:
         "WHERE e.mc_version='1.20.1' AND e.en_us<>'' AND f.entry_id IS NULL"
     )[0]
     latin = db._one("SELECT id FROM entry WHERE key='plant.name' LIMIT 1")[0]
+
+    def kubejs(key: str, version: str = "1.20.1", kind: str = KIND_KUBEJS_LANG):
+        return db._one(
+            "SELECT id FROM entry WHERE kind=? AND key=? AND mc_version=?",
+            (kind, key, version),
+        )[0]
+
+    sibling = kubejs("kj.one", kind=KIND_LANG)
     removed = db._q("SELECT * FROM entry WHERE id=?", (c,))[0]
     columns = [row[1] for row in db._q("PRAGMA table_info(entry)")]
     steps = [
@@ -288,6 +323,35 @@ def _exercise_triggers(db) -> list[list[tuple]]:
                 "Changed %s" if name == "en_us" else value
                 for name, value in zip(columns, removed, strict=True)
             ),
+        ),
+        # 英文對照改變、刪除、新增：以它為對照的 KubeJS 外語條目要重算
+        # 英文對照改成與外語原文相同的 %s：來源間差異消失
+        ("UPDATE entry SET en_us='Rejected %s files' WHERE id=?", (sibling,)),
+        ("DELETE FROM entry WHERE id=?", (sibling,)),
+        (
+            (
+                "INSERT INTO entry (kind, mc_version, mod_id, key, en_us) "
+                "VALUES (?, '1.20.1', 'ns', 'kj.two', 'Two %d')"
+            ),
+            (KIND_LANG,),
+        ),
+        # 來源紀錄新增、改變語系、刪除：來源狀態改變
+        (
+            (
+                "INSERT INTO entry_origin (entry_id, source_kind, source_path, "
+                "selector, source_locale) VALUES (?, 'kubejs_lang', 'p', 's', 'en_us')"
+            ),
+            (kubejs("kj.four"),),
+        ),
+        (
+            "UPDATE entry_origin SET source_locale='en_us' WHERE entry_id=?",
+            (kubejs("kj.two", "1.21.1"),),
+        ),
+        ("DELETE FROM entry_origin WHERE entry_id=?", (kubejs("kj.five"),)),
+        # namespace 改變：英文對照換成另一個模組（沒有對照）
+        (
+            "UPDATE entry SET mod_id='other@Pack@abc' WHERE id=?",
+            (kubejs("kj.one", "1.21.1"),),
         ),
     ]
     results = []
@@ -744,6 +808,40 @@ def test_conversion_and_literal_percent_flags_are_rebuilt_from_version_18(tmp_pa
     assert _content_snapshot(path) == before
 
 
+def test_foreign_source_flags_are_rebuilt_from_version_19(tmp_path):
+    """20 版另以英文對照檢查外語來源條目：19 版存的旗標開啟時重算，只改衍生欄位。"""
+    path = tmp_path / "stale-19.db"
+    first = TranslationDB(path)
+    first.ingest("1.21.1", KUBEJS)
+    with first._tx() as conn:
+        conn.execute("UPDATE entry SET qflags=?", (quality_flags.BITS["mismatch"],))
+        conn.execute("UPDATE meta SET value='19' WHERE key='quality_schema_version'")
+    first.close()
+    before = _content_snapshot(path)
+
+    def keys(db, status) -> set[str]:
+        criteria = EntryFilter(version="1.21.1", quality=QualityFilter(status=status))
+        return {
+            (row.kind, row.key)
+            for row in db.list_entries(criteria=criteria, limit=10)[0]
+        }
+
+    reopened = TranslationDB(path)
+    try:
+        assert reopened.verify_quality_flags() == []
+        assert keys(reopened, "mismatch") == set()
+        # 外語原文是 %s、英文對照是 %d：只有英文指出 %d → %s，列為來源間差異而不是提示
+        assert keys(reopened, "argument_conversion") == set()
+        assert keys(reopened, "source_divergence") == {(KIND_KUBEJS_LANG, "kj.one")}
+        assert keys(reopened, "foreign_source") == {
+            (KIND_KUBEJS_LANG, "kj.two"),
+            (KIND_KUBEJS_LANG, "kj.four"),
+        }
+    finally:
+        reopened.close()
+    assert _content_snapshot(path) == before
+
+
 def _content_snapshot(path) -> dict[str, list[tuple]]:
     """品質旗標以外的所有資料（衍生的旗標、品質索引、統計快取與 meta 不算）。"""
     conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
@@ -1163,7 +1261,7 @@ def test_reviewed_lang_glossary_matches_case_and_outer_space_variants(db):
 
 # 規則快照：判斷結果改變時這個測試會失敗。失敗代表已存的 entry.qflags 與新規則不一致，
 # 請遞增 quality_flags.SCHEMA_VERSION，並同步更新下面的版本與預期結果。
-_RULE_SNAPSHOT_VERSION = "19"
+_RULE_SNAPSHOT_VERSION = "20"
 _RULE_SNAPSHOT_CASES = (
     ("$(italic)HOT! DO NOT EAT$()", "$(italic)燙！請勿食用$()", "patchouli", False),
     ("A$(br2)B\n\n", "甲\n$(br2)乙", "patchouli", False),

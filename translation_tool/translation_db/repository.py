@@ -45,7 +45,12 @@ from translation_tool.translation_db import (
     variants,
 )
 from translation_tool.translation_db.bulk_review import BulkReviewMixin
-from translation_tool.translation_db.check_source import trusted_source_sql
+from translation_tool.translation_db.check_source import (
+    check_sources_for_entries,
+    check_text_sql,
+    source_status_sql,
+    trusted_source_sql,
+)
 from translation_tool.translation_db.cleanup import CleanupMixin
 from translation_tool.translation_db.content_identity import (
     INDEX_NAME as content_index_name,
@@ -105,6 +110,7 @@ from translation_tool.translation_db.quality import (
     format_quality_comparison,
     format_tokens,
     matches_quality,
+    pair_quality_state,
     quality_state,
     repair_input_issues_for_kind,
     repair_output_issues_for_kind,
@@ -165,6 +171,56 @@ from translation_tool.utils.text_matching import (
 )
 
 _LOG = logging.getLogger(__name__)
+# 以比對原文判斷的品質狀態（外語來源條目改以推定英文為準，見 ``check_source``）
+_CHECK_SOURCE_STATUSES = frozenset(
+    {
+        "all",
+        "consistent",
+        "mismatch",
+        "foreign_source",
+        "source_divergence",
+        *QUALITY_ADVISORY_STATUSES,
+    }
+)
+
+
+def _check_source_lookup(
+    conn: sqlite3.Connection,
+    criteria: QualityFilter,
+    rows: Iterable[tuple[int, str]],
+    enabled: bool = True,
+) -> dict[int, tuple[str, str]]:
+    """逐列品質判斷需要的比對原文（``(條目編號, 種類)`` → 編號對照）；狀態用不到時不查詢。
+
+    ``enabled=False``（唯讀開啟、尚未有 ``entry_origin.source_locale`` 的舊資料庫）時不查詢，
+    全部條目以儲存的原文判斷。
+    """
+    if not enabled or criteria.status not in _CHECK_SOURCE_STATUSES:
+        return {}
+    return check_sources_for_entries(conn, rows)
+
+
+def _matches_quality_row(
+    sources: dict[int, tuple[str, str]],
+    entry_id: int,
+    en_us: str | None,
+    zh_tw: str | None,
+    criteria: QualityFilter,
+    key: str,
+    kind: str,
+) -> bool:
+    """以 ``_check_source_lookup`` 的結果判斷一列（不在結果中的條目沿用儲存的原文）。"""
+    check, status = sources.get(int(entry_id), (None, "assumed"))
+    return matches_quality(
+        en_us or "",
+        zh_tw or "",
+        criteria,
+        key,
+        kind=kind,
+        check_source=check,
+        source_status=status,
+    )
+
 
 _ENTRY_COLS = "e.id, e.kind, e.mc_version, e.mod_id, e.key, e.en_us"
 _CHUNK = 400  # SQLite 變數上限相容的批次大小
@@ -492,6 +548,10 @@ class TranslationDB(
             }
             self.has_history_revision = "new_revision" in history_columns
             self.has_history_source = "source_id" in history_columns
+            # 唯讀開啟的舊資料庫可能還沒有來源語系欄位：格式檢查只用儲存的原文（見 ``check_source``）
+            self.has_source_locale = "source_locale" in {
+                row[1] for row in self._conn.execute("PRAGMA table_info(entry_origin)")
+            }
             if not readonly and sync_priority:
                 self._sync_priority()
             self.source_catalog = self._load_source_catalog()
@@ -1481,12 +1541,27 @@ class TranslationDB(
         ]
 
     # ------------------------------------------------------------ 條目查詢
-    def _row(self, r: tuple) -> EntryRow:
+    def _entry_rows(self, rows: Sequence[tuple]) -> list[EntryRow]:
+        """條目清單列；外語來源條目一次查出格式檢查的比對原文（見 ``check_source``）。"""
+        sources = (
+            check_sources_for_entries(self._conn, ((r[0], r[1]) for r in rows))
+            if self.has_source_locale
+            else {}
+        )
+        return [self._row(r, sources.get(int(r[0]))) for r in rows]
+
+    def _row(self, r: tuple, check: tuple[str, str] | None = None) -> EntryRow:
         review_status = r[9]
         if r[7] == SRC_MANUAL and review_status is None:
             review_status = "legacy_unknown"
         en_us, zh_tw = r[5] or "", r[6] or ""
-        quality, issues, whitespace = quality_state(en_us, zh_tw, kind=r[1])
+        check_text, status = check if check is not None else (None, "assumed")
+        if check_text is None or check_text == en_us:
+            quality, issues, whitespace = quality_state(en_us, zh_tw, kind=r[1])
+        else:
+            quality, issues, whitespace = pair_quality_state(
+                en_us, check_text, zh_tw, kind=r[1]
+            )
         return EntryRow(
             id=r[0],
             kind=r[1],
@@ -1506,6 +1581,8 @@ class TranslationDB(
             quality_state=quality,
             quality_issues=issues,
             whitespace_note=whitespace,
+            check_source=check_text if check_text != en_us else None,
+            source_status=status,
         )
 
     @property
@@ -1977,7 +2054,7 @@ class TranslationDB(
             }
             if exact:
                 prefilter = self._quality_prefilter_sql(
-                    option_criteria.quality, flags_ready
+                    option_criteria.quality, flags_ready, self.has_source_locale
                 )
                 condition += f" AND ({prefilter})"
                 pair_rows = self._scope_pairs(
@@ -2210,7 +2287,7 @@ class TranslationDB(
         """
         condition, params = self._filter_sql(criteria)
         prefilter = self._quality_prefilter_sql(
-            criteria.quality, self._quality_flags_ready()
+            criteria.quality, self._quality_flags_ready(), self.has_source_locale
         )
         pairs: set[tuple[str, int | None, str]] = set()
         with self._lock:
@@ -2221,19 +2298,27 @@ class TranslationDB(
             cursor = None
             try:
                 cursor = self._conn.execute(
-                    "SELECT e.kind, e.mod_id, e.key, e.en_us, f.zh_tw, f.source "
+                    "SELECT e.kind, e.mod_id, e.key, e.en_us, f.zh_tw, f.source, e.id "
                     f"{self._query_source()} WHERE ({condition}) AND {prefilter}",
                     tuple(params),
                 )
                 while chunk := cursor.fetchmany(_QUALITY_FETCH_BATCH_SIZE):
                     raise_if_cancelled()
-                    for kind, mod_id, key, en_us, zh_tw, source in chunk:
-                        if matches_quality(
-                            en_us or "",
-                            zh_tw or "",
+                    sources = _check_source_lookup(
+                        self._conn,
+                        criteria.quality,
+                        ((row[6], row[0]) for row in chunk),
+                        self.has_source_locale,
+                    )
+                    for kind, mod_id, key, en_us, zh_tw, source, entry_id in chunk:
+                        if _matches_quality_row(
+                            sources,
+                            entry_id,
+                            en_us,
+                            zh_tw,
                             criteria.quality,
                             key,
-                            kind=kind,
+                            kind,
                         ):
                             pairs.add((str(mod_id), source, str(kind)))
             except sqlite3.OperationalError:
@@ -2434,7 +2519,7 @@ class TranslationDB(
 
     @staticmethod
     def _quality_prefilter_sql(
-        quality: QualityFilter, flags_ready: bool = False
+        quality: QualityFilter, flags_ready: bool = False, source_locales: bool = True
     ) -> str:
         """SQL 預篩：只縮小交給 ``matches_quality`` 的候選列，不改變最終結果。
 
@@ -2472,14 +2557,22 @@ class TranslationDB(
             )
         if status == "consistent":
             return has_text
+        if status in {"foreign_source", "source_divergence"} and not source_locales:
+            return "0"  # 沒有來源語系紀錄的舊資料庫：與逐列判斷相同，一律不符合
+        if status == "foreign_source":
+            return f"{source_status_sql('e')} IN ('foreign', 'unknown')"
+        if status == "source_divergence":
+            return f"{has_text} AND {source_status_sql('e')} = 'inferred'"
+        # 格式狀態以比對原文為準（外語來源條目的推定英文，見 ``check_source``）
+        check = check_text_sql("e") if source_locales else "e.en_us"
         if status in QUALITY_ADVISORY_STATUSES:
             return (
-                f"{has_text} AND (instr(e.en_us, '%') > 0 OR instr(f.zh_tw, '%') > 0)"
+                f"{has_text} AND (instr({check}, '%') > 0 OR instr(f.zh_tw, '%') > 0)"
             )
         if status == "mismatch":
             token_like = " OR ".join(
                 f"{column} GLOB {_TOKEN_CHAR_GLOB_SQL} OR instr({column}, char(10)) > 0"
-                for column in ("e.en_us", "f.zh_tw")
+                for column in (check, "f.zh_tw")
             )
             # Guide／Patchouli 的結構標記不一定含格式符號，所以整批列入候選
             structured_kinds = (
@@ -2498,7 +2591,9 @@ class TranslationDB(
         offset = max(0, int(offset))
         page_limit = None if limit is None else max(0, int(limit))
         flags_ready = self._quality_flags_ready()
-        prefilter = self._quality_prefilter_sql(criteria.quality, flags_ready)
+        prefilter = self._quality_prefilter_sql(
+            criteria.quality, flags_ready, self.has_source_locale
+        )
         # 這些條件就是完整結果：直接沿索引分頁，不必逐列判斷
         exact = (
             flags_ready and quality_flags.is_exact(criteria.quality)
@@ -2650,13 +2745,21 @@ class TranslationDB(
         try:
             while chunk := cursor.fetchmany(_QUALITY_FETCH_BATCH_SIZE):
                 raise_if_cancelled()
+                sources = _check_source_lookup(
+                    self._conn,
+                    criteria.quality,
+                    ((row[0], row[1]) for row in chunk),
+                    self.has_source_locale,
+                )
                 for row in chunk:
-                    if not matches_quality(
-                        row[5] or "",
-                        row[6] or "",
+                    if not _matches_quality_row(
+                        sources,
+                        row[0],
+                        row[5],
+                        row[6],
                         criteria.quality,
                         row[4],
-                        kind=row[1],
+                        row[1],
                     ):
                         continue
                     total += 1
@@ -2786,6 +2889,12 @@ class TranslationDB(
         if has_quality:
             filtered = []
             total = len(rows)
+            sources = _check_source_lookup(
+                conn or self._conn,
+                criteria.quality,
+                ((row[0], row[1]) for row in rows),
+                self.has_source_locale,
+            )
             for index, row in enumerate(rows, 1):
                 if index % 100 == 1:
                     raise_if_cancelled()
@@ -2793,12 +2902,14 @@ class TranslationDB(
                         progress_callback(
                             "檢查品質條件", 0.05 + 0.4 * index / max(1, total)
                         )
-                if matches_quality(
-                    row[5] or "",
-                    row[6] or "",
+                if _matches_quality_row(
+                    sources,
+                    row[0],
+                    row[5],
+                    row[6],
                     criteria.quality,
                     row[4],
-                    kind=row[1],
+                    row[1],
                 ):
                     filtered.append(row)
             rows = filtered
@@ -2828,7 +2939,9 @@ class TranslationDB(
         narrow = (
             f"SELECT e.id, e.en_us, f.zh_tw, e.key, e.kind {source} "
             f"WHERE ({cond}) AND "
-            f"{self._quality_prefilter_sql(quality, self._quality_flags_ready(conn))}"
+            + self._quality_prefilter_sql(
+                quality, self._quality_flags_ready(conn), self.has_source_locale
+            )
         )
         matched_ids: list[int] = []
         connection.set_progress_handler(lambda: int(is_cancelled()), 10_000)
@@ -2838,11 +2951,17 @@ class TranslationDB(
             while chunk := cursor.fetchmany(_CHUNK * 10):
                 raise_if_cancelled()
                 scanned += len(chunk)
+                sources = _check_source_lookup(
+                    connection,
+                    quality,
+                    ((row[0], row[4]) for row in chunk),
+                    self.has_source_locale,
+                )
                 matched_ids.extend(
                     int(row[0])
                     for row in chunk
-                    if matches_quality(
-                        row[1] or "", row[2] or "", quality, row[3], kind=row[4]
+                    if _matches_quality_row(
+                        sources, row[0], row[1], row[2], quality, row[3], row[4]
                     )
                 )
                 if progress_callback is not None:
@@ -2925,7 +3044,7 @@ class TranslationDB(
                 cond, params = self._filter_sql(criteria)
                 total = self._cached_count(self._count_sql(criteria, cond), params)
             rows = self._plain_page_rows(criteria, total, limit, offset)
-        return [self._row(row) for row in rows], total
+        return self._entry_rows(rows), total
 
     @staticmethod
     def _scans_whole_version_for_search(criteria: EntryFilter) -> bool:
@@ -3638,7 +3757,7 @@ class TranslationDB(
             "WHERE e.id=?",
             (entry_id,),
         )
-        return self._row(r) if r else None
+        return self._entry_rows([r])[0] if r else None
 
     def source_locales_for_entries(
         self, entry_ids: Sequence[int]
@@ -5869,7 +5988,7 @@ class TranslationDB(
         sql = (
             "SELECT e.id, e.kind, e.mod_id, e.key, e.en_us, t.zh_tw, "
             "e.mc_version, t.source, t.revision, t.checker, t.review_status, "
-            f"{trusted_source_sql('e')} "
+            f"{trusted_source_sql('e', self.has_source_locale)} "
             "FROM entry e JOIN translation t ON t.entry_id=e.id "
             "JOIN effective f ON f.entry_id=e.id AND f.source=t.source "
             f"WHERE {' AND '.join(where)} ORDER BY e.mod_id, e.kind, e.key, t.source"

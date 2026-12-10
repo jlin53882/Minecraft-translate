@@ -46,7 +46,7 @@ UI 執行緒不在共用連線上查詢，避免與正在寫入的 worker 搶同
 
 掃描頁的 `ScanPanel._apply_summary` 在預覽與實際掃描填同一組卡片，預覽時在卡片說明標示「預覽（未寫入）」（卡片保留說明列，高度一致）；
 
-品質把關：人工儲存與審核前，譯文與原文的特殊字元不一致時要對同一段文字再按一次才放行（`entry_writes.needs_format_ack`，儲存與審核各自確認）。版本差異審核的逐筆套用在參考譯文格式不一致時同樣要再確認一次（`reference_issues`、`ApplyItem.confirmed_quality`，確認按鈕標籤列出全部原因），「保留目標譯文」遇到格式不一致的目標也要再按一次（`target_issues`）；批次套用與匯入後自動沿用略過這類條目並計入 `quality_blocked`，同文統一的 `SameTextApplyResult.quality_blocked` 同理。掃描摘要另列本次匯入的譯文中格式不一致的筆數（`format_mismatch`，只提示、不改變匯入結果）。
+品質把關：人工儲存與審核前，譯文與原文的特殊字元不一致時要對同一段文字再按一次才放行（`entry_writes.needs_format_ack`，儲存與審核各自確認；有推定英文原文的條目只認兩個原文都指出的問題，見 `blocking_format_issues`）。版本差異審核的逐筆套用在參考譯文格式不一致時同樣要再確認一次（`reference_issues`、`ApplyItem.confirmed_quality`，確認按鈕標籤列出全部原因），「保留目標譯文」遇到格式不一致的目標也要再按一次（`target_issues`）；批次套用與匯入後自動沿用略過這類條目並計入 `quality_blocked`，同文統一的 `SameTextApplyResult.quality_blocked` 同理。掃描摘要另列本次匯入的譯文中格式不一致的筆數（`format_mismatch`，只提示、不改變匯入結果）。
 機翻頁的 `TranslatePanel._apply_translation_summary` 同樣處理，第四張卡在兩種情況都是整個範圍仍未翻譯的筆數。
 
 更新範圍的補充規則：
@@ -160,7 +160,7 @@ View 不自行判斷格式，一律透過 `app/services_impl/moddb_format_diff_s
 
 格式碼語意與 reset 政策見 [Minecraft 格式碼文件](../minecraft-format.md)。畫面端的分工：
 
-- `format_issue_rendering`：`highlight_targets` 依缺少／多出選出要標示的一側，`editor_hint_notes` 產生編輯框下方提示（阻擋問題、可重排換行、需人工確認；提示文字取自 `FormatAdvisory.display`，帶類別標籤）。
+- `format_issue_rendering`：`highlight_targets` 依缺少／多出選出要標示的一側，`editor_hint_notes` 產生編輯框下方提示（阻擋問題、可重排換行、需人工確認；提示文字取自 `FormatAdvisory.display`，帶類別標籤）；有推定英文原文的條目傳入 `entry_source_pair` 的結果，阻擋問題與參數提示只列兩個原文都指出的項目，只有一邊指出的逐項標明來源。
 - `printf_mapping_panel`：`PrintfMappingPanel` 附在 `FormatDiffReview`（條目校對、AI 修復審查、其他原文編輯）與 `FormatDiffViewer` 的差異預覽中，資料只取自 `FormatDiagnosticsResult.printf_contract`（不掃描全文、不計算參數編號）。收合時不建立內容，同一份診斷結果只建立一次；修改模擬值只呼叫 `simulate_printf` 重畫兩側預覽，並以 `update_regions` 直接更新兩個預覽控制項（面板常在隔離的編輯卡或對話框內，`page.update()` 走不到），不重新分析、不寫入資料庫、不發 AI 請求。參數超過 `MAX_ARGUMENT_ROWS` 個時只逐一列出前面這些的對應列與模擬值輸入框，其餘以預設值模擬並註明筆數；順序標示（`MAX_ORDER_SPANS`）、判定訊息（`MAX_GRADE_LINES`）與預覽（`MAX_PREVIEW_CHARS`）也有上限，超出的部分以「顯示其餘 N …」按鈕展開成一段可選取的文字，展開只重建面板、不重新分析，避免控制項數量隨參數成長。引用編號不確定的以 `[?]` 標示，`%n` 在預覽顯示為換行；契約狀態為 `none` 但任一側有 `%n`／`%%` 時面板仍可開啟。模擬值依參數編號與型別沿用，原文改變（換了條目）時清空。非阻擋提示（`FormatAdvisory`，含 `format_uncertain`）只顯示，不影響儲存、審核的二次確認，也不消耗 AI 重試。
 - 條目校對與其他原文編輯區的 `MinecraftTextPreview.render` 以該列的 `kind` 與原文呼叫 `ampersand_formatting`（`app/services_impl/minecraft_format_service.py`），再交給 `mc_text_spans`。
 - `editor_drafts`：`EditorDraftStore` 保存未寫入的編輯框內容，`mark_saved` 讓剛寫入但未生效（來源優先序）的文字不被當成草稿；`editor_target_label` 決定譯文面板標題。

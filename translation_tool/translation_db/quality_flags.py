@@ -21,14 +21,25 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Iterable
 
+from translation_tool.translation_db.check_source import (
+    UNCERTAIN_SOURCE_STATUSES,
+    check_text_sql,
+    source_status_sql,
+)
 from translation_tool.translation_db.models import QualityFilter
 from translation_tool.translation_db.quality import (
+    compare_source_pair,
     format_flag_statuses,
     matches_quality,
 )
+from translation_tool.translation_db.schema import KIND_KUBEJS_LANG, KIND_LANG
 
 # 旗標定義版本；``quality.py``／``guide_format.py`` 的判斷結果改變時遞增
 # （``tests/test_translation_db_quality_flags.py`` 的規則快照會在規則改變時失敗提醒）。
+# 20：外語來源的 KubeJS 語言條目同時與同 namespace 模組語言檔的英文比對：兩個依據都指出的問題
+#     才算不一致，只有一邊指出的列為「來源間有差異」位元；外語且沒有英文對照或語系不明的條目
+#     加上「原文語系不確定」位元。英文對照或來源紀錄改變時由觸發器標記重算。
+# 19：純 ``%d`` 改為純 ``%s``、原文有參數時新增字面 ``%%`` 改為提示位元，不算不一致。
 # 18：有「50% de」這類模糊寫法時，兩側在任何解讀下都對不上的參數編號（``50% de %s %d`` →
 #     ``%2$s %2$d``）算不一致；前一個參數只來自模糊寫法的 ``%<s`` 不再當成確定的引用。
 #     17 版旗標把前者判為一致、可能把後者判為不一致，必須重算。
@@ -65,7 +76,7 @@ from translation_tool.translation_db.quality import (
 # 4：<link;分類;顯示文字> 的顯示文字可翻譯
 # 3：獨立成行元件不含文字、段落空行不計文字首尾的空行
 # 2：指南條目的結構標記計入「格式不一致／一致」
-SCHEMA_VERSION = "19"
+SCHEMA_VERSION = "20"
 BITS = {
     "missing_translation": 1,
     "whitespace": 2,
@@ -79,6 +90,10 @@ BITS = {
     "format_uncertain": 512,
     "argument_conversion": 1024,
     "literal_percent": 2048,
+    # 原文是外語且沒有英文對照，或語系不明：格式檢查的比對依據不確定（見 ``check_source``）
+    "foreign_source": 4096,
+    # 外語原文與推定英文原文對譯文的檢查結果不同（只有一邊指出的問題或提示）
+    "source_divergence": 8192,
 }
 # 生效譯文與非空原文逐字相同（「同原文」狀態與 AI 同原文重翻）；不是品質狀態，不在 BITS
 SAME_AS_SOURCE = 64
@@ -104,9 +119,23 @@ _INDEXES = {
     "idx_qflags_pending": (
         "CREATE INDEX idx_qflags_pending ON entry (id) WHERE qflags IS NULL"
     ),
+    # 模組語言檔條目改變時找出以它為英文對照的 KubeJS 條目：版本與 key 等值、namespace 範圍
+    "idx_qflags_kubejs_sibling": (
+        "CREATE INDEX idx_qflags_kubejs_sibling ON entry (mc_version, key, mod_id) "
+        f"WHERE kind='{KIND_KUBEJS_LANG}'"
+    ),
 }
 _INDEX_NAMES = ",".join(f"'{name}'" for name in _INDEXES)
 _PENDING = "UPDATE entry SET qflags=NULL WHERE id={} AND qflags IS NOT NULL;"
+# 以這筆模組語言檔條目（``{0}`` 是 NEW／OLD）為英文對照的 KubeJS 條目改為待重算。
+# KubeJS 條目的 mod_id 是 ``namespace@…``：``'@'`` 的下一個字元是 ``'A'``，所以
+# ``[namespace@, namespaceA)`` 正好是這個 namespace（BINARY 排序），相鄰的 namespace 不在範圍內。
+_SIBLING_PENDING = (
+    "UPDATE entry SET qflags=NULL "
+    f"WHERE kind='{KIND_KUBEJS_LANG}' AND mc_version={{0}}.mc_version "
+    "AND key={0}.key AND mod_id >= {0}.mod_id || '@' "
+    "AND mod_id < {0}.mod_id || 'A' AND qflags IS NOT NULL;"
+)
 _TRIGGERS = {
     "qflags_effective_insert": f"""
         CREATE TRIGGER qflags_effective_insert AFTER INSERT ON effective BEGIN
@@ -123,10 +152,50 @@ _TRIGGERS = {
             {_PENDING.format("OLD.entry_id")}
             {_PENDING.format("NEW.entry_id")}
         END""",
+    # mod_id／版本也會改變來源狀態與英文對照（見 ``check_source``）
     "qflags_entry_update": f"""
-        CREATE TRIGGER qflags_entry_update AFTER UPDATE OF key, en_us, kind ON entry
-        WHEN (OLD.key, OLD.en_us, OLD.kind) IS NOT (NEW.key, NEW.en_us, NEW.kind) BEGIN
+        CREATE TRIGGER qflags_entry_update
+        AFTER UPDATE OF key, en_us, kind, mod_id, mc_version ON entry
+        WHEN (OLD.key, OLD.en_us, OLD.kind, OLD.mod_id, OLD.mc_version)
+            IS NOT (NEW.key, NEW.en_us, NEW.kind, NEW.mod_id, NEW.mc_version) BEGIN
             {_PENDING.format("NEW.id")}
+        END""",
+    # 模組語言檔條目是 KubeJS 外語條目的英文對照：新增、刪除或改變時對照的條目要重算
+    "qflags_sibling_insert": f"""
+        CREATE TRIGGER qflags_sibling_insert AFTER INSERT ON entry
+        WHEN NEW.kind='{KIND_LANG}' BEGIN
+            {_SIBLING_PENDING.format("NEW")}
+        END""",
+    "qflags_sibling_delete": f"""
+        CREATE TRIGGER qflags_sibling_delete AFTER DELETE ON entry
+        WHEN OLD.kind='{KIND_LANG}' BEGIN
+            {_SIBLING_PENDING.format("OLD")}
+        END""",
+    "qflags_sibling_update": f"""
+        CREATE TRIGGER qflags_sibling_update
+        AFTER UPDATE OF key, en_us, kind, mod_id, mc_version ON entry
+        WHEN (OLD.kind='{KIND_LANG}' OR NEW.kind='{KIND_LANG}')
+            AND (OLD.key, OLD.en_us, OLD.kind, OLD.mod_id, OLD.mc_version)
+            IS NOT (NEW.key, NEW.en_us, NEW.kind, NEW.mod_id, NEW.mc_version) BEGIN
+            {_SIBLING_PENDING.format("OLD")}
+            {_SIBLING_PENDING.format("NEW")}
+        END""",
+    # 來源紀錄決定來源狀態：新增、刪除或改變語系時條目要重算
+    "qflags_origin_insert": f"""
+        CREATE TRIGGER qflags_origin_insert AFTER INSERT ON entry_origin BEGIN
+            {_PENDING.format("NEW.entry_id")}
+        END""",
+    "qflags_origin_delete": f"""
+        CREATE TRIGGER qflags_origin_delete AFTER DELETE ON entry_origin BEGIN
+            {_PENDING.format("OLD.entry_id")}
+        END""",
+    "qflags_origin_update": f"""
+        CREATE TRIGGER qflags_origin_update
+        AFTER UPDATE OF entry_id, source_locale ON entry_origin
+        WHEN (OLD.entry_id, OLD.source_locale) IS NOT (NEW.entry_id, NEW.source_locale)
+        BEGIN
+            {_PENDING.format("OLD.entry_id")}
+            {_PENDING.format("NEW.entry_id")}
         END""",
     # 一般新增時欄位預設為 NULL；還原清理快照等帶入舊值的新增也要重算
     "qflags_entry_insert": f"""
@@ -136,23 +205,40 @@ _TRIGGERS = {
         END""",
 }
 _ROWS = (
-    "SELECT e.id, e.key, e.en_us, f.zh_tw, e.kind FROM entry e "
+    "SELECT e.id, e.key, e.en_us, f.zh_tw, e.kind, "
+    f"{check_text_sql('e')}, {source_status_sql('e')} FROM entry e "
     "LEFT JOIN effective f ON f.entry_id = e.id"
 )
 
 
 def compute(
-    key: str, en_us: str | None, zh_tw: str | None, kind: str | None = None
+    key: str,
+    en_us: str | None,
+    zh_tw: str | None,
+    kind: str | None = None,
+    check_source: str | None = None,
+    source_status: str | None = None,
 ) -> int:
-    """一個條目的品質旗標（原文、生效譯文、key 與種類決定）。"""
+    """一個條目的品質旗標（原文、生效譯文、key 與種類決定）。
+
+    ``check_source`` 是外語來源條目的推定英文；與儲存的原文不同時，格式狀態以兩個依據一起判斷
+    （``compare_source_pair``）。``SAME_AS_SOURCE``、未翻譯與學名狀態仍以儲存的原文判斷。
+    """
     source, translated = en_us or "", zh_tw or ""
     flags = SAME_AS_SOURCE if source and translated == source else 0
+    if source_status in UNCERTAIN_SOURCE_STATUSES:
+        flags |= BITS["foreign_source"]
     for status in ("missing_translation", "whitespace"):
         if matches_quality(source, translated, _FILTERS[status], key, kind=kind):
             flags |= BITS[status]
     # 「不一致／一致」互斥，與參數提示共用一次格式分析
     # （結果與逐狀態呼叫 ``matches_quality`` 相同，見 ``_reference`` 與 ``verify``）
-    statuses = format_flag_statuses(source, translated, kind=kind)
+    if check_source is not None and check_source != source:
+        # 推定英文條目：兩個依據都指出的問題才算不一致（見 ``compare_source_pair``）
+        pair = compare_source_pair(source, check_source, translated, kind=kind)
+        statuses = pair.statuses() if pair is not None else frozenset()
+    else:
+        statuses = format_flag_statuses(source, translated, kind=kind)
     for status in statuses:
         flags |= BITS[status]
     if source:
@@ -163,14 +249,27 @@ def compute(
 
 
 def _reference(
-    key: str, en_us: str | None, zh_tw: str | None, kind: str | None = None
+    key: str,
+    en_us: str | None,
+    zh_tw: str | None,
+    kind: str | None = None,
+    check_source: str | None = None,
+    source_status: str | None = None,
 ) -> int:
     """驗證用：逐一呼叫每個狀態的判斷，不依賴 :func:`compute` 的互斥與略過。"""
     flags = SAME_AS_SOURCE if en_us and zh_tw == en_us else 0
     return flags + sum(
         bit
         for status, bit in BITS.items()
-        if matches_quality(en_us or "", zh_tw or "", _FILTERS[status], key, kind=kind)
+        if matches_quality(
+            en_us or "",
+            zh_tw or "",
+            _FILTERS[status],
+            key,
+            kind=kind,
+            check_source=check_source,
+            source_status=source_status,
+        )
     )
 
 
@@ -316,8 +415,8 @@ def settle(conn: sqlite3.Connection, *, limit: int | None = None) -> int:
         conn.executemany(
             "UPDATE entry SET qflags=? WHERE id=?",
             [
-                (compute(key, en_us, zh_tw, kind), entry_id)
-                for entry_id, key, en_us, zh_tw, kind in rows
+                (compute(key, en_us, zh_tw, kind, check, status), entry_id)
+                for entry_id, key, en_us, zh_tw, kind, check, status in rows
             ],
         )
         done += len(rows)
@@ -350,6 +449,6 @@ def verify(conn: sqlite3.Connection) -> list[tuple]:
     cursor = conn.execute(_ROWS.replace("e.id,", "e.id, e.qflags,", 1))
     return [
         (entry_id, stored, expected)
-        for entry_id, stored, key, en_us, zh_tw, kind in cursor
-        if stored != (expected := _reference(key, en_us, zh_tw, kind))
+        for entry_id, stored, key, en_us, zh_tw, kind, check, status in cursor
+        if stored != (expected := _reference(key, en_us, zh_tw, kind, check, status))
     ]

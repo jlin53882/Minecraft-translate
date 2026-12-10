@@ -58,7 +58,7 @@ from app.views.moddb.entry_row_tile import EntryTilePool
 from app.views.moddb.entry_save_result import apply_save_result
 from app.views.moddb.format_diff_review import FormatDiffReview
 from app.views.moddb.format_diff_viewer import FormatDiffViewer
-from app.views.moddb.format_issue_rendering import editor_hint_notes
+from app.views.moddb.format_issue_rendering import editor_hint_notes, entry_source_pair
 from app.views.moddb.formatting import (
     format_count,
     whitespace_note,
@@ -914,7 +914,7 @@ class EntriesPanel(ft.Column):
         diff_result = None
         if entry is not None and entry.en_us and text.strip():
             diff_result = analyze_format_diagnostics(entry.en_us, text, kind=entry.kind)
-        notes = editor_hint_notes(diff_result)
+        notes = editor_hint_notes(diff_result, entry_source_pair(entry, text))
         space = whitespace_note(text)
         if space:
             notes.append(space)

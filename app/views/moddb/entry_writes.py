@@ -10,7 +10,10 @@ import sqlite3
 from collections.abc import Callable
 from typing import Any
 
-from app.services_impl.moddb_format_diff_service import analyze_format_diagnostics
+from app.services_impl.moddb_format_diff_service import (
+    analyze_format_diagnostics,
+    compare_source_pair,
+)
 from app.tasks.operation_registry import (
     CancellationPolicy,
     CommitPolicy,
@@ -120,6 +123,21 @@ def _select_next_if_gone(panel, entry_id, selected_index) -> None:
 
 
 # ---------------------------------------------------------------- 手動儲存
+def blocking_format_issues(entry, text: str) -> list[str]:
+    """需要二次確認的格式問題。
+
+    外語來源條目另有推定英文原文時，只有兩個依據都指出的問題才算（``compare_source_pair``）；
+    只有一邊指出的差異在編輯區列為提示，不要求確認。
+    """
+    if entry.check_source is not None:
+        pair = compare_source_pair(
+            entry.en_us, entry.check_source, text, kind=entry.kind
+        )
+        return list(pair.shared.values()) if pair is not None else []
+    result = analyze_format_diagnostics(entry.en_us, text, kind=entry.kind)
+    return [*result.legacy_messages, *result.extra_guide_issues]
+
+
 def needs_format_ack(panel, entry, text: str, action: str = "save") -> str | None:
     """譯文與原文的特殊字元不一致時，要求使用者對「同一段文字」再按一次才放行。
 
@@ -130,15 +148,17 @@ def needs_format_ack(panel, entry, text: str, action: str = "save") -> str | Non
     if not entry.en_us or not text.strip():
         panel._format_ack = None
         return None
-    result = analyze_format_diagnostics(entry.en_us, text, kind=entry.kind)
-    if not result.has_issues:
+    issues = blocking_format_issues(entry, text)
+    if not issues:
         panel._format_ack = None
         return None
-    if panel._format_ack == (action, entry.id, text):
+    # 比對依據（外語原文與推定英文）改變時先前的確認不沿用
+    ack = (action, entry.id, text, entry.en_us, entry.check_source)
+    if panel._format_ack == ack:
         panel._format_ack = None  # 已確認：這一次放行
         return None
-    panel._format_ack = (action, entry.id, text)
-    detail = "、".join([*result.legacy_messages, *result.extra_guide_issues][:3])
+    panel._format_ack = ack
+    detail = "、".join(issues[:3])
     return (
         "譯文與原文的特殊字元不一致"
         + (f"（{detail}）" if detail else "")
