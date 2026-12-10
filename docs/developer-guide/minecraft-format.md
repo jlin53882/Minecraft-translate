@@ -51,7 +51,19 @@ printf 格式分三層，都是純 Python（執行時不需要 JDK）：
 
 ### 方言
 
-`FormatDialect` 決定哪些寫法算格式：`compatible`（所有分析預設）、`java`（完整 Java 語法）、`minecraft`（原生 translatable 文字只支援 `%s`、`%n$s`、`%%`）。
+`FormatDialect` 決定哪些寫法算格式：
+
+| 方言 | 用途 | 規則 |
+| --- | --- | --- |
+| `compatible` | 所有分析的預設：來源不確定的模組文字（混合文件掃描政策） | 網址內的百分號編碼不是格式、Patchouli 巨集整段是一個 token、可能是一般文字的寫法標為 `ambiguous`；手冊類型的行內程式碼、圍欄與連結目標是範例，不參與參數契約 |
+| `java` | 確知字串直接交給 `java.util.Formatter` | 純格式器語法：每個 `%` 都是格式寫法，Java 不接受的是 `malformed`；網址、巨集、色碼與手冊範例都不遮住其中的 `%`（`https://example.com/my%20file` 的 `%20f` 是浮點參數） |
+| `minecraft` | 確知字串是 Minecraft 原生 translatable（語系載入後） | 依原生 translatable 的格式樣式（`format_tokens._MINECRAFT_FORMAT_RE`，編號只收 ASCII 數字）：只有 `%s`、`%n$s`（n ≥ 1）是參數、`%%` 是字面百分號，其他每個 `%`（`%d`、`%n`、`%5d`、`%<s`、`50% de`）都是 `malformed`。不模擬各版本載入語系檔時的預處理，也不以 Java 對照測試驗證 |
+
+`analyze_format_diagnostics`、`printf_contract_for_kind`、`relaxed_positional_identifiers`、`guide_literal_diagnostics` 與 `quality.translation_issues`／`token_issues_for_kind` 都有 keyword-only 的 `dialect`（預設 `compatible`）；指定後 token 計數、參數契約、放寬、手冊範例檢查與結果的 `dialect` 欄位都用同一方言。AI 翻譯的批次項目以 `_format_dialect` 指定（`lm_format_policy.format_dialect_for_item`），printf 提示詞、AI 重試與最終寫入檢查讀同一個值；未知的值直接拋錯。登錄的自訂分析器要接受 `dialect` 關鍵字參數才能指定非預設方言，否則直接失敗，不回退 `compatible`。
+
+正式流程沒有可信的格式器來源資訊，資料庫、品質旗標與畫面一律使用 `compatible`；方言只在呼叫端確知來源時指定，不依檔案類型、語系或單一 placeholder 形狀自動判斷。原文本身在嚴格方言下不合法、譯文原樣保留時，仍只產生原文側的 `format_uncertain`，不是譯文的硬錯誤。
+
+`runtime_printf_text(text, kind, dialect=...)` 回傳實際交給格式器的參數範圍（手冊類型在 `compatible` 下把範例換成等長空白），參數契約與 AI 提示詞的 printf 判定都依它。
 
 ### 角色
 
@@ -62,15 +74,20 @@ printf 格式分三層，都是純 Python（執行時不需要 JDK）：
 | `argument` | 參數引用 | 是 |
 | `literal`、`newline` | `%%`、`%n` | 是 |
 | `malformed` | 明顯是格式、但 Java 不接受（`%0$s`、`%1$q`、結尾的 `%1$`） | 是 |
-| `opaque` | 非 ASCII 數字編號，無法解析 | 是 |
+| `opaque` | 非 ASCII 數字編號，無法解析（`java` 方言是 `malformed`，Java 拋 `UnknownFormatConversionException`） | 是 |
 | `ambiguous` | 空白旗標等可能是一般文字的寫法（`50% de`、`%1$s% e`） | 否，帶入契約的不確定性 |
 | `invalid` | 未編號、Java 不接受、常見於一般文字（`%,x`） | 否，只產生提示 |
 
-不是格式的文字：`50%Speed`、`5% off`、`100%+damage`、`10%-20%`、網址的百分號編碼（`%20`、完整的 UTF-8 序列 `%E4%B8%AD`）。單獨出現的空白旗標寫法（`% d /`、`[% 5d]`）是 `argument`，接在字母或數字後、或後面接字母時是 `ambiguous`。
+`compatible` 方言中不是格式的文字：`50%Speed`、`5% off`、`100%+damage`、`10%-20%`、網址的百分號編碼（`%20`、完整的 UTF-8 序列 `%E4%B8%AD`）。單獨出現的空白旗標寫法（`% d /`、`[% 5d]`）是 `argument`，接在字母或數字後、或後面接字母時是 `ambiguous`。
 
 ### 契約與不確定性
 
-`compare_printf_contract` 回傳 `PrintfContract`：每個引用有一組候選參數編號，`ambiguous` 項目排在一般引用之前時會擴大該引用的候選。**硬錯誤只在每一種解讀都成立時才回報**（引用的每個候選（編號、描述）在另一側都不存在，或兩側都完全確定時描述／型別不同）；其餘改產生不阻擋的提示 `format_uncertain`。`ambiguous` 項目超過 `MAX_AMBIGUOUS`（16）時，候選不再擴大、也不做缺少證明，成本維持線性。
+`compare_printf_contract` 回傳 `PrintfContract`：每個引用有一組候選參數編號，`ambiguous` 項目排在一般引用之前時會擴大該引用的候選。前一個參數只來自 `ambiguous` 項目的 `%<s`（`50% de %<s`）候選含 0：在某些解讀下沒有前一個參數。**硬錯誤只在每一種解讀都成立時才回報**，分兩層：
+
+1. 逐一引用（`missing`／`extra`）：引用的每個候選（編號、描述）在另一側都不存在，或兩側都完全確定時描述／型別不同。
+2. 整體關聯（`inconsistent`）：同一個 `ambiguous` 項目是否消耗參數，會同時改變後面所有一般編號與相對參照，逐一看都可能的引用合起來可能不可能。`PrintfParse.interpretations` 依 Java 規則列舉實際可能的解讀（`ambiguous` 項目分「一般文字」與「參數」兩支，明確編號不推進一般編號，`%%`、`%n` 不消耗參數也不改變前一個引用，相同狀態合併）；兩側沒有任何一組相容的解讀時是硬錯誤。相容的定義：一側每個確定引用的（編號、描述）都出現在另一側的確定引用或當成參數的 `ambiguous` 項目中；`ambiguous` 項目本身是否保留不要求，引用次數不比較。例如 `50% de chance: %s %d` → `%2$s %2$d`、`50% de chance: %s %<s` → `%1$s %2$s`；`50% de chance: %s` → `%2$s` 存在相容解讀，不報錯。
+
+整體關聯的診斷識別碼是 `INCONSISTENT_ARGUMENTS`（`%?`），無法指出單一出錯的參數，位置標示兩側全部引用、信心為 `unknown`；放寬只移除參數寫法的逐一差異，不移除這項錯誤，色碼、字面百分號等其他類別照常回報。列舉有上限：參數寫法 `MAX_SEQUENCE`（256）、每一步的不同解讀 `MAX_INTERPRETATIONS`（64）、兩側解讀的配對 `MAX_INTERPRETATION_PAIRS`（1024）；超過任一上限不判定，維持 `format_uncertain`，逐一引用已證明的硬錯誤照常回報。最壞情況約數十毫秒。其餘情況產生不阻擋的提示 `format_uncertain`。`ambiguous` 項目超過 `MAX_AMBIGUOUS`（16）時，候選不再擴大、也不做缺少證明或解讀列舉，成本維持線性。
 
 受保護的 token（`%S`、`%n`、`%tY`、`%<s`、`%o`、`%h`、`%B` 等）原樣通過比對，刪除是硬錯誤；`%<s` 沿用前一個參數，`%s %<s` 與 `%1$s %1$s` 等價，刪掉 `%<s` 與刪掉重複的引用一樣只產生引用次數提示。引用次數與順序提示（`argument_count`、`argument_order`）可同時出現；數量不同時，順序比較兩側共有描述各自第一次出現的先後。原文本身的問題（`%<s` 前面沒有參數、結尾的 `%3$`、`% s`、`%0.3f`）在譯文原樣保留時只產生原文側的 `format_uncertain`，不觸發 AI 重試。
 
@@ -83,7 +100,7 @@ printf 格式分三層，都是純 Python（執行時不需要 JDK）：
 
 ### 與 AI 翻譯與品質旗標
 
-AI 翻譯送出前**不遮蔽** printf 參數，模型看到原樣文字，由共用的品質檢查（`lm_format_retry.quality_issues`，最終把關 `translation_issues`）判定；非阻擋提示不消耗 AI 重試，硬錯誤才帶 `format_issues` 重試。指南與 Patchouli 富文字仍使用既有的遮蔽；保護標記都完整還原時，重試判定在原文空間比對。批次中任一項原文有 printf 參數、`%%` 或 `%n` 時，系統提示加上 `PRINTF_FORMAT_POLICY_PROMPT`（編號規則、格式描述不可改、換序改用明確編號）；只有一般百分比文字時不加。品質重試指示（`QUALITY_RETRY_INSTRUCTION`）說明「參數 N 的 …」的意思與修正方式，智慧審查的提示詞也要求換序使用明確編號。品質旗標的判定規則改變時遞增 `quality_flags.SCHEMA_VERSION`（目前為 `"17"`）；任何較舊版本標記的旗標都會在開啟資料庫時重算，內容、人工審核狀態與歷史不修改。
+AI 翻譯送出前**不遮蔽** printf 參數，模型看到原樣文字，由共用的品質檢查（`lm_format_retry.quality_issues`，最終把關 `translation_issues`）判定；非阻擋提示不消耗 AI 重試，硬錯誤才帶 `format_issues` 重試。指南與 Patchouli 富文字仍使用既有的遮蔽；保護標記都完整還原時，重試判定在原文空間比對。批次中任一項原文有執行期的 printf 參數、`%%` 或 `%n` 時，系統提示加上一次 `PRINTF_FORMAT_POLICY_PROMPT`（編號規則、格式描述不可改、換序改用明確編號）。判定範圍與品質檢查相同：依 `kind_for_item`（含 `db_ident`／`cache_type`）與項目方言取 `runtime_printf_text`，原文用未遮蔽的 `source_text`；只有一般百分比文字、網址編碼或手冊範例（行內程式碼、圍欄、連結目標）時不加。批次 Token 估算以實際組好的提示詞計算，已涵蓋這個條件段落。品質重試指示（`QUALITY_RETRY_INSTRUCTION`）說明「參數 N 的 …」的意思與修正方式，智慧審查的提示詞也要求換序使用明確編號。品質旗標的判定規則改變時遞增 `quality_flags.SCHEMA_VERSION`（目前為 `"18"`）；任何較舊版本標記的旗標都會在開啟資料庫時重算，內容、人工審核狀態與歷史不修改。
 
 ### 校對畫面的參數對應面板
 
