@@ -13,7 +13,8 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from functools import lru_cache
 from typing import Literal
 
 # Java Formatter 的 conversion（大寫版本另外設定 UPPERCASE 旗標）
@@ -116,6 +117,20 @@ def parse_java_spec(text: str, start: int) -> JavaSpec:
     """
     match = _SPEC_RE.match(text, start)
     assert match is not None  # 開頭一定是 %
+    # 解析只看比對到的這段文字：同樣的寫法（大量重複的 ``%s``、``%%``）共用一次解析，
+    # 只換位置
+    template = _parse_spec_text(match.group(0))
+    if start == 0:
+        return template
+    return replace(template, start=start, end=template.end + start)
+
+
+@lru_cache(maxsize=4096)
+def _parse_spec_text(text: str) -> JavaSpec:
+    """解析位於 ``text`` 開頭的格式描述（``text`` 是 ``_SPEC_RE`` 比對到的整段）。"""
+    start = 0
+    match = _SPEC_RE.match(text)
+    assert match is not None
     index_digits, raw_flags, width_digits, precision_digits, prefix, conversion = (
         match.groups()
     )
