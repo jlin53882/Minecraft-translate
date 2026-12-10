@@ -168,7 +168,13 @@ def cache_hit_output_text(item: dict[str, Any], dst: str) -> str:
     排版，原樣交付。補上後仍須通過同一個品質檢查，否則交付還原後的原文字。
     """
     text = restore_cache_hit_text({**item, "text": dst})
-    if not text or text != text.strip():
+    source = item.get("source_text") or item.get("text")
+    if (
+        not text
+        or text != text.strip()
+        or not isinstance(source, str)
+        or source == source.strip()
+    ):
         return text
     padded = with_fragment_edges(item, text)
     if not isinstance(padded, str) or padded == text:
