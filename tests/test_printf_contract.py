@@ -987,3 +987,154 @@ def test_interpretation_check_worst_case_is_bounded():
             assert compare_printf_contract(text, target).status
             best = min(best, time.perf_counter() - start)
         assert best < 0.2, (text[:30], best)
+
+
+# ---------- 方言：純格式器語法與混合文件掃描政策 ----------
+
+
+def test_strict_java_does_not_mask_urls_or_macros():
+    from translation_tool.core.format_tokens import scan_text
+
+    def roles(text, dialect):
+        return [(item.role, item.raw) for item in scan_text(text, dialect).percent]
+
+    url = "https://example.com/my%20file"
+    assert roles(url, "compatible") == []
+    assert roles(url, "java") == [("argument", "%20f")]
+    assert roles("https://example.com/%20", "java") == [("malformed", "%")]
+    assert roles("https://example.com/%E4%B8%AD", "java") == [
+        ("argument", "%E"),
+        ("argument", "%B"),
+        ("argument", "%A"),
+    ]
+    macro = "$(l:a%sb)x"
+    assert roles(macro, "compatible") == []
+    assert roles(macro, "java") == [("argument", "%s")]
+    # 巨集仍是受保護的 token
+    assert [token for token, *_ in scan_text(macro, "java").tokens] == [
+        "$(l:a%sb)",
+        "%s",
+    ]
+    # 非 ASCII 數字編號：compatible 是不透明 token，java 是 Java 會拒絕的寫法
+    assert roles("%١$s", "compatible") == [("opaque", "%١$s")]
+    (item,) = scan_text("%١$s", "java").percent
+    assert (item.role, item.raw) == ("malformed", "%١$s")
+    assert item.spec.error == "UnknownFormatConversionException"
+    # 一般百分比文字：compatible 是模糊寫法，java 是參數
+    assert roles("100% done", "compatible") == [("ambiguous", "% d")]
+    assert roles("100% done", "java") == [("argument", "% d")]
+
+
+def test_compatible_url_handling_is_unchanged():
+    from translation_tool.core.format_tokens import format_tokens
+
+    assert not format_tokens("https://example.com/my%20file")
+    assert format_tokens("https://example.com/x?id=%10$s") == {"%10$s": 1}
+    assert not format_tokens("https://example.com/%E4%B8%AD")
+    assert not analyze_format_diagnostics(
+        "https://example.com/my%20file %s", "https://example.com/my%20file %s"
+    ).has_issues
+
+
+@pytest.mark.parametrize("order", ["compatible-first", "strict-first"])
+def test_scan_cache_keeps_dialects_apart(order):
+    from translation_tool.core.format_tokens import scan_text
+
+    scan_text.cache_clear()
+    text = "https://example.com/my%20file $(l:%s)"
+    dialects = ["compatible", "java", "minecraft"]
+    if order == "strict-first":
+        dialects.reverse()
+    found = {dialect: scan_text(text, dialect) for dialect in dialects}
+    assert [item.raw for item in found["compatible"].percent] == []
+    assert [item.raw for item in found["java"].percent] == ["%20f", "%s"]
+    assert [item.role for item in found["minecraft"].percent] == [
+        "malformed",
+        "argument",
+    ]
+    # 診斷也依方言分開（同一文字先後以不同方言分析）
+    expected = {"compatible": [], "java": ["%20f", "%s"], "minecraft": ["%s"]}
+    for dialect in dialects:
+        result = analyze_format_diagnostics(text, text, dialect=dialect)
+        assert result.dialect == dialect
+        references = result.printf_contract.source.references
+        assert [item.token for item in references] == expected[dialect]
+        assert not result.has_issues
+    scan_text.cache_clear()
+
+
+def test_minecraft_dialect_supports_only_native_translatable_formats():
+    contract = compare_printf_contract(
+        "Crafted %s in %s", "已在 %2$s 內合成 %1$s", dialect="minecraft"
+    )
+    assert contract.status == "equivalent"
+    assert contract.reordered
+    assert compare_printf_contract("%s %%", "%1$s %%", dialect="minecraft").equivalent
+    for unsupported in ("%d", "%n", "%5d", "%<s", "%0$s", "100% done", "x%"):
+        parsed = parse_printf(unsupported, "minecraft")
+        assert parsed.malformed and not parsed.references, unsupported
+    # 原文本身不受支援的寫法照原樣保留：只提示，不是譯文的硬錯誤
+    kept = analyze_format_diagnostics("Mined %d", "挖了 %d", dialect="minecraft")
+    assert not kept.has_issues
+    assert kept.has_advisory("format_uncertain")
+    # 譯文弄丟原文的參數是硬錯誤，與 compatible 相同
+    lost = analyze_format_diagnostics("Mined %s", "挖了", dialect="minecraft")
+    assert lost.has_issues
+
+
+def test_explicit_dialect_reaches_every_layer():
+    # 指定 java：token 計數、參數契約、放寬與手冊範例檢查都用同一方言，不回退 compatible
+    source = "Docs: https://example.com/my%20file"
+    target = "文件：https://example.com/my%20file"
+    compatible = analyze_format_diagnostics(source, target)
+    assert compatible.printf_contract.status == "none"
+    same = analyze_format_diagnostics(source, target, dialect="java")
+    assert same.printf_contract.status == "equivalent"
+    assert dict(same.source_counts)["%20f"] == 1
+    assert not same.has_issues
+    dropped = analyze_format_diagnostics(source, "文件", dialect="java")
+    assert dropped.has_issues
+    assert translation_issues(source, "文件", kind="lang", dialect="java")
+    assert token_issues_for_kind(source, "文件", kind="lang", dialect="java")
+    assert not translation_issues(source, "文件", kind="lang")
+    # 手冊：指定方言時行內程式碼也交給格式器
+    guide = "Use `%s` here"
+    assert not analyze_format_diagnostics(
+        guide, "在這裡使用 `%s`", kind="guide", dialect="java"
+    ).has_issues
+    assert (
+        analyze_format_diagnostics(
+            guide, "在這裡使用 `%s`", kind="guide"
+        ).printf_contract.source.references
+        == ()
+    )
+    assert analyze_format_diagnostics(
+        guide, "在這裡使用 `%s`", kind="guide", dialect="java"
+    ).printf_contract.source.references
+
+
+def test_custom_analyzer_without_dialect_support_is_not_silently_compatible():
+    from translation_tool.core.format_diagnostics import (
+        FormatAnalysis,
+        FormatKindPolicy,
+        register_format_kind,
+    )
+
+    def analyzer(source, translated, newline_policy):
+        return FormatAnalysis((), (), ())
+
+    register_format_kind(
+        FormatKindPolicy("custom_p2", "custom", "custom", analyzer, "hard")
+    )
+    assert not analyze_format_diagnostics("%s", "%s", kind="custom_p2").has_issues
+    with pytest.raises(TypeError):
+        analyze_format_diagnostics("%s", "%s", kind="custom_p2", dialect="java")
+
+
+def test_retry_and_final_gate_share_the_item_dialect():
+    source = "Docs: https://example.com/my%20file"
+    item = {"text": source, "source_text": source, "_kind": "lang"}
+    assert quality_issues(item, "文件") == []
+    strict = {**item, "_format_dialect": "java"}
+    issues = quality_issues(strict, "文件")
+    assert issues and any("%20f" in issue for issue in issues)

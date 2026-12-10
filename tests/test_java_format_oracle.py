@@ -239,6 +239,21 @@ _FIXED = [
     ),
     ("50% de chance: %1$s %2$d", ["S", "I"]),
     ("%-#5o|%010a|%.0a|%,g", ["I", "D", "D", "D"]),
+    # java 方言是純格式器語法：網址、巨集、色碼與手冊範例都不會遮住其中的 %
+    ("https://example.com/my%20file", ["D"]),
+    ("https://example.com/my%20file", ["S"]),
+    ("https://example.com/%20", ["S"]),
+    ("https://example.com/%E4%B8%AD", ["D", "S", "D"]),
+    ("https://example.com/%E4%B8%AD", ["S"]),
+    ("$(l:a%sb)x %d", ["S", "I"]),
+    ("$(item)%s$(/l)", ["S"]),
+    ("§a%s §r", ["S"]),
+    ("Use `%s` to print", ["S"]),
+    ("%١$s", ["S"]),
+    ("%١$s %s", ["S", "S"]),
+    ("100% done", ["I"]),
+    ("100%", []),
+    ("50%% off %s", ["S"]),
 ]
 
 

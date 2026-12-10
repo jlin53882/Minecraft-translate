@@ -18,6 +18,7 @@ from functools import cached_property
 from typing import Literal
 
 from translation_tool.core.format_tokens import (
+    FormatDialect,
     format_token_spans,
     token_category,
 )
@@ -167,6 +168,8 @@ class FormatDiagnosticsResult:
     relaxed_resets: tuple[str, ...] = ()
     # 原文與譯文的 printf 參數契約；兩側都沒有 ``%`` 時為 None
     printf_contract: PrintfContract | None = None
+    # token 掃描與參數契約使用的方言（見 ``format_tokens.FormatDialect``）
+    dialect: FormatDialect = "compatible"
 
     @cached_property
     def advisory_items(self) -> tuple[FormatAdvisory, ...]:
@@ -261,6 +264,8 @@ class FormatAnalysis:
     guide_issues: tuple[str, ...] = ()
 
 
+# 分析器以 ``(原文, 譯文, 換行策略)`` 呼叫；指定非預設方言時另外傳 ``dialect=`` 關鍵字參數，
+# 不支援的自訂分析器會直接失敗，不會默默改用 compatible 掃描
 FormatAnalyzer = Callable[[str, str, NewlinePolicy], FormatAnalysis]
 AnalyzerSpec = FormatAnalyzer | str
 
@@ -316,11 +321,13 @@ def _span(token: str, start: int, end: int, newlines: list[int]) -> FormatSpan:
     )
 
 
-def _token_occurrences(text: str) -> tuple[FormatSpan, ...]:
+def _token_occurrences(
+    text: str, dialect: FormatDialect = "compatible"
+) -> tuple[FormatSpan, ...]:
     newlines = _newline_positions(text)
     return tuple(
         _span(token, start, end, newlines)
-        for token, start, end in format_token_spans(text)
+        for token, start, end in format_token_spans(text, dialect)
     )
 
 
@@ -387,10 +394,12 @@ def _analyze_token_format(
     source: str,
     translated: str,
     newline_policy: NewlinePolicy,
+    *,
+    dialect: FormatDialect = "compatible",
 ) -> FormatAnalysis:
     """一般 token 格式：自訂標記逐字比對。"""
     return _token_format_analysis(
-        source, translated, newline_policy, display_slots=False
+        source, translated, newline_policy, display_slots=False, dialect=dialect
     )
 
 
@@ -398,10 +407,12 @@ def _analyze_display_slot_format(
     source: str,
     translated: str,
     newline_policy: NewlinePolicy,
+    *,
+    dialect: FormatDialect = "compatible",
 ) -> FormatAnalysis:
     """KubeJS／FTB 文字：可證明是顯示文字的尖括號欄位可以翻譯（見 ``_markup_tag_diagnostics``）。"""
     return _token_format_analysis(
-        source, translated, newline_policy, display_slots=True
+        source, translated, newline_policy, display_slots=True, dialect=dialect
     )
 
 
@@ -411,9 +422,10 @@ def _token_format_analysis(
     newline_policy: NewlinePolicy,
     *,
     display_slots: bool,
+    dialect: FormatDialect = "compatible",
 ) -> FormatAnalysis:
-    source_occurrences = _token_occurrences(source)
-    target_occurrences = _token_occurrences(translated)
+    source_occurrences = _token_occurrences(source, dialect)
+    target_occurrences = _token_occurrences(translated, dialect)
     return FormatAnalysis(
         source_occurrences=source_occurrences,
         target_occurrences=target_occurrences,
@@ -1043,15 +1055,22 @@ def _new_unresolved_diagnostics(
 
 
 def guide_literal_diagnostics(
-    source: str, translated: str, kind: str | None, reported: Iterable[str] = ()
+    source: str,
+    translated: str,
+    kind: str | None,
+    reported: Iterable[str] = (),
+    *,
+    dialect: FormatDialect = "compatible",
 ) -> tuple[FormatDiagnostic, ...]:
     """手冊範例文字（行內程式碼、連結目標）內的格式 token 數量差異。
 
     範例與執行期參數分開比對：譯文改寫執行期參數的同時刪掉範例中的同一個 token，
     合計數量不變，仍要回報範例的差異。``reported`` 中已回報的 token 不重複。
+    只有 compatible 方言區分範例：指定 java／minecraft 時整段文字都交給格式器。
     """
     if (
-        format_kind_policy(kind).analyzer_name != "guide"
+        dialect != "compatible"
+        or format_kind_policy(kind).analyzer_name != "guide"
         or "%" not in source + translated
     ):
         return ()
@@ -1084,6 +1103,7 @@ def relaxed_positional_identifiers(
     contract: PrintfContract | None = None,
     *,
     kind: str | None = None,
+    dialect: FormatDialect = "compatible",
 ) -> frozenset[str]:
     """``differing`` 中只是編號寫法或語序不同、參數契約完全相同的 printf 格式符號。
 
@@ -1093,11 +1113,12 @@ def relaxed_positional_identifiers(
     提示人工確認。字面百分號與其他類別的差異不受影響；無法可靠解析時不放寬。
     """
     if contract is None:
-        contract = printf_contract_for_kind(source, translated, kind)
+        contract = printf_contract_for_kind(source, translated, kind, dialect=dialect)
     if contract is None:
         return frozenset()
     candidates = frozenset(differing) & _argument_tokens(contract)
-    if candidates and format_kind_policy(kind).analyzer_name == "guide":
+    guide = format_kind_policy(kind).analyzer_name == "guide"
+    if candidates and guide and dialect == "compatible":
         # 手冊的範例文字不參與契約，數量差異不能被執行期參數的等價抵銷
         source_literal = _markdown_literal_tokens(source)
         target_literal = _markdown_literal_tokens(translated)
@@ -1122,6 +1143,8 @@ def _analyze_guide_format(
     source: str,
     translated: str,
     newline_policy: NewlinePolicy,
+    *,
+    dialect: FormatDialect = "compatible",
 ) -> FormatAnalysis:
     from translation_tool.core.guide_format import (
         collect_guide_diagnostics,
@@ -1129,7 +1152,9 @@ def _analyze_guide_format(
         guide_issues,
     )
 
-    token_result = _analyze_token_format(source, translated, newline_policy)
+    token_result = _analyze_token_format(
+        source, translated, newline_policy, dialect=dialect
+    )
     if not source:
         # 原文是空的就沒有結構可對照；只檢查一般 token（與舊的 guide_structure_issues 相同）
         return token_result
@@ -1530,24 +1555,47 @@ def _markdown_literal_tokens(text: str) -> Counter[str]:
     return found
 
 
+def runtime_printf_text(
+    text: str, kind: str | None, *, dialect: FormatDialect = "compatible"
+) -> str:
+    """實際交給格式器的參數範圍：手冊類型把原樣顯示的範例文字換成等長空白，位置不變。
+
+    參數契約、AI 提示詞的 printf 判定都依這個範圍，不各自判斷哪些 ``%`` 是範例。
+    指定 java／minecraft 方言時字串整段交給格式器，不遮罩。
+    """
+    if dialect == "compatible" and format_kind_policy(kind).analyzer_name == "guide":
+        return _mask_markdown_literals(text)
+    return text
+
+
 def printf_contract_for_kind(
-    source: str, translated: str, kind: str | None
+    source: str,
+    translated: str,
+    kind: str | None,
+    *,
+    dialect: FormatDialect = "compatible",
 ) -> PrintfContract | None:
     """依類型建立兩側的參數契約；沒有 ``%`` 時回傳 None。
 
     手冊類型（``guide``、``patchouli`` 分析器）的行內程式碼（`` `%s` ``）與連結目標是原樣
-    顯示的範例文字，不參與參數比對；它們的 token 數量仍由手冊分析器檢查。
+    顯示的範例文字，不參與參數比對；它們的 token 數量仍由手冊分析器檢查（見
+    ``runtime_printf_text``）。
     """
     if "%" not in source and "%" not in translated:
         return None
-    if format_kind_policy(kind).analyzer_name == "guide":
-        source = _mask_markdown_literals(source)
-        translated = _mask_markdown_literals(translated)
-    return compare_printf_contract(source, translated)
+    return compare_printf_contract(
+        runtime_printf_text(source, kind, dialect=dialect),
+        runtime_printf_text(translated, kind, dialect=dialect),
+        dialect=dialect,
+    )
 
 
 def _printf_contract_for(
-    policy: FormatKindPolicy, analysis: FormatAnalysis, source: str, translated: str
+    policy: FormatKindPolicy,
+    analysis: FormatAnalysis,
+    source: str,
+    translated: str,
+    dialect: FormatDialect = "compatible",
 ) -> PrintfContract | None:
     """有 ``%`` 時建立兩側的參數契約（即使 token 數量相同也要比對，``%s %d`` → ``%d %s``）。
 
@@ -1556,7 +1604,7 @@ def _printf_contract_for(
     del analysis  # 參數契約與 token 分析共用同一份掃描快取（``scan_text``），不必傳遞
     if "%" not in source and "%" not in translated:
         return None
-    return printf_contract_for_kind(source, translated, policy.kind)
+    return printf_contract_for_kind(source, translated, policy.kind, dialect=dialect)
 
 
 def analyze_format_diagnostics(
@@ -1565,12 +1613,17 @@ def analyze_format_diagnostics(
     *,
     kind: str = "lang",
     repair: bool = False,
+    dialect: FormatDialect = "compatible",
 ) -> FormatDiagnosticsResult:
     """Analyze one translation using the registered kind policy.
 
     ``repair`` is part of the common contract so callers do not need separate
     token/guide gates.  Current policies share the same diagnostics for repair
     and normal validation; the flag is reserved for future repair-only rules.
+
+    ``dialect`` 指定 token 掃描與參數契約的方言（預設 compatible）。只有確知字串直接交給
+    Java Formatter 或 Minecraft 原生 translatable 時才指定；token 計數、參數契約、放寬與
+    手冊範例檢查都使用同一個方言。
     """
     del repair
     source = source or ""
@@ -1579,7 +1632,10 @@ def analyze_format_diagnostics(
     analyzer = policy.analyzer
     if isinstance(analyzer, str):  # Defensive guard for hand-built policies.
         analyzer, _ = _resolve_analyzer(analyzer)
-    analysis = analyzer(source, translated, policy.newline_policy)
+    if dialect == "compatible":
+        analysis = analyzer(source, translated, policy.newline_policy)
+    else:
+        analysis = analyzer(source, translated, policy.newline_policy, dialect=dialect)
     diagnostics = analysis.diagnostics
     relaxed = relaxed_reset_identifiers(
         source,
@@ -1588,7 +1644,7 @@ def analyze_format_diagnostics(
         kind=policy.kind,
     )
     # 有 % 才可能有參數：即使 token 數量完全相同也要比對契約（``%s %d`` → ``%d %s``）
-    contract = _printf_contract_for(policy, analysis, source, translated)
+    contract = _printf_contract_for(policy, analysis, source, translated, dialect)
     positional = (
         relaxed_positional_identifiers(
             source,
@@ -1596,6 +1652,7 @@ def analyze_format_diagnostics(
             {item.identifier for item in diagnostics},
             contract,
             kind=policy.kind,
+            dialect=dialect,
         )
         if contract is not None
         else frozenset()
@@ -1611,7 +1668,11 @@ def analyze_format_diagnostics(
             contract, source, translated, (item.identifier for item in diagnostics)
         )
     diagnostics += guide_literal_diagnostics(
-        source, translated, policy.kind, (item.identifier for item in diagnostics)
+        source,
+        translated,
+        policy.kind,
+        (item.identifier for item in diagnostics),
+        dialect=dialect,
     )
     source_counts = Counter(item.token for item in analysis.source_occurrences)
     target_counts = Counter(item.token for item in analysis.target_occurrences)
@@ -1634,6 +1695,7 @@ def analyze_format_diagnostics(
         soft_newline_counts=soft_newline_counts,
         relaxed_resets=tuple(sorted(relaxed)),
         printf_contract=contract,
+        dialect=dialect,
     )
 
 
@@ -1661,4 +1723,5 @@ __all__ = [
     "register_format_kind",
     "relaxed_positional_identifiers",
     "relaxed_reset_identifiers",
+    "runtime_printf_text",
 ]

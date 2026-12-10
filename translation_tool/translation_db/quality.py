@@ -14,6 +14,7 @@ from translation_tool.core.format_diagnostics import (
     has_format_structure_marks,
 )
 from translation_tool.core.format_tokens import (
+    FormatDialect,
     format_token_spans,
     format_tokens,
     token_category,
@@ -63,7 +64,11 @@ _TOKEN_ISSUE_CATEGORIES = frozenset(
 
 
 def token_issues_for_kind(
-    source: str, translated: str, *, kind: str | None = None
+    source: str,
+    translated: str,
+    *,
+    kind: str | None = None,
+    dialect: FormatDialect = "compatible",
 ) -> list[str]:
     """AI 重試判定用的 token 問題（受保護 token 與 printf 參數契約）。
 
@@ -71,7 +76,7 @@ def token_issues_for_kind(
     硬錯誤和最終寫入檢查完全相同，不另外維護一套規則。
     """
     result = analyze_format_diagnostics(
-        source or "", translated or "", kind=kind or "lang"
+        source or "", translated or "", kind=kind or "lang", dialect=dialect
     )
     return [
         item.legacy_message
@@ -168,10 +173,11 @@ def repair_output_issues_for_kind(
     *,
     kind: str | None = None,
     allow_actual_newlines: bool = True,
+    dialect: FormatDialect = "compatible",
 ) -> list[str]:
     """Validate repair output with an explicit actual-newline policy."""
     result = analyze_format_diagnostics(
-        source, translated, kind=kind or "lang", repair=True
+        source, translated, kind=kind or "lang", repair=True, dialect=dialect
     )
     return [
         issue.legacy_message
@@ -190,6 +196,7 @@ def translation_issues(
     *,
     kind: str | None = None,
     repair: bool = False,
+    dialect: FormatDialect = "compatible",
 ) -> list[str]:
     """Return common format and Guide structure diagnostics as stable messages."""
     if repair:
@@ -198,8 +205,11 @@ def translation_issues(
             translated,
             kind=kind,
             allow_actual_newlines=True,
+            dialect=dialect,
         )
-    result = analyze_format_diagnostics(source, translated, kind=kind or "lang")
+    result = analyze_format_diagnostics(
+        source, translated, kind=kind or "lang", dialect=dialect
+    )
     return _result_messages(result, source)
 
 

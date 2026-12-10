@@ -90,6 +90,13 @@ def java_accepts_spec(
 
 # 格式方言：compatible（預設，來源未知時的保守規則）、java（確定使用 Java Formatter）、
 # minecraft（原生 translatable 文字，只認 ``%s``、``%n$s`` 與 ``%%``）
+# 掃描方言：
+# - compatible（預設）：混合文件的掃描政策。來源不確定的模組文字可能夾雜網址、Patchouli 巨集與
+#   一般百分比文字，網址內的百分號編碼不是格式符號、巨集整段是一個 token，模糊寫法另外標示。
+# - java：字串確定直接交給 ``java.util.Formatter``，依純格式器語法掃描每個 ``%``；網址、巨集等
+#   外層格式不會遮住其中的 ``%``（``https://example.com/my%20file`` 的 ``%20f`` 是浮點參數）。
+# - minecraft：Minecraft 原生 translatable 的格式（語系載入後）：``%s``、``%n$s``、``%%``；
+#   不模擬各版本載入語系檔時的預處理。外層格式同樣不遮住 ``%``。
 FormatDialect = Literal["compatible", "java", "minecraft"]
 # 一個 ``%`` 寫法的角色：參數引用、字面百分號、換行（``%n``）、明確但不合法的格式寫法、
 # 無法解析的寫法（非 ASCII 數字編號）、可能是參數也可能是一般文字的寫法，以及形狀像格式
@@ -182,8 +189,10 @@ def _classify_percent(
 ) -> PercentItem | None:
     """``scan[position]`` 的 ``%``：回傳它的角色，一般文字回傳 None。
 
-    - java：每個 ``%`` 都是格式寫法，Java 不接受的寫法是 malformed。
-    - minecraft：只有 ``%s``、``%n$s`` 是參數、``%%`` 是字面百分號；其他字母寫法是 malformed。
+    - java：每個 ``%`` 都是格式寫法，Java 不接受的寫法是 malformed（非 ASCII 數字編號
+      ``%١$s`` 也是：Java 拋 UnknownFormatConversionException）。
+    - minecraft：只有 ``%s``、``%n$s`` 是參數、``%%`` 是字面百分號；其他每個 ``%`` 都是
+      malformed（見 ``_classify_minecraft``）。
     - compatible：
       - 帶編號（``%1$S``）或相對參照（``%<s``）的寫法一定是格式寫法；不合法時是 malformed。
       - 空白旗標（``% d``）：後面不接英數字、且帶寬度精度或不接在數字後時是參數，否則可能是
@@ -193,17 +202,20 @@ def _classify_percent(
       - 其他 conversion（``%S``、``%o``、``%tY``）：後面不接英數字時才是格式寫法，
         「50%Speed」「5%off」仍是一般文字；``%n`` 只有接在數字後又接英數字時是文字。
     """
+    if dialect == "minecraft":
+        return _classify_minecraft(scan, position)
     opaque = _OPAQUE_NUMBERED_RE.match(scan, position)
     if opaque is not None and not opaque.group(1).isascii():
-        return PercentItem(
-            "opaque", scan[position : opaque.end()], position, opaque.end()
-        )
+        raw = scan[position : opaque.end()]
+        if dialect == "java":
+            # 整段仍是一個受保護的 token；例外類別取自 Java 的解析（``%`` 後不是合法描述）
+            spec = parse_java_spec(scan, position)
+            return PercentItem("malformed", raw, position, opaque.end(), spec)
+        return PercentItem("opaque", raw, position, opaque.end())
     spec = parse_java_spec(scan, position)
     indexed = spec.index_mode in ("explicit", "relative") or "$" in spec.raw
     if not spec.conversion:
         return _classify_incomplete(scan, spec, dialect)
-    if dialect == "minecraft":
-        return _classify_minecraft(spec)
     if spec.error is not None:
         if dialect == "java" or indexed:
             return _item("malformed", spec)
@@ -272,25 +284,29 @@ def _classify_compatible_argument(scan: str, spec: JavaSpec) -> PercentItem | No
     return _item("argument", spec) if boundary else None
 
 
-def _classify_minecraft(spec: JavaSpec) -> PercentItem | None:
-    """Minecraft 原生 translatable：``%(\\d+\\$)?`` 加一個字母或 ``%``，只接受 ``s`` 與 ``%%``。"""
-    plain = not spec.flags and spec.width is None and spec.precision is None
-    if spec.raw == "%%":
-        return PercentItem("literal", spec.raw, spec.start, spec.end, spec)
-    if (
-        spec.conversion == "s"
-        and plain
-        and spec.index_mode in ("ordinary", "explicit")
-        and spec.error is None
-    ):
-        return PercentItem("argument", spec.raw, spec.start, spec.end, spec)
-    if (
-        len(spec.conversion) == 1
-        and spec.conversion.isalpha()
-        and (plain or "$" in spec.raw)
-    ):
-        return PercentItem("malformed", spec.raw, spec.start, spec.end, spec)
-    return None
+# Minecraft 原生 translatable 的格式樣式（``TranslatableContents``）：編號只收 ASCII 數字
+_MINECRAFT_FORMAT_RE = re.compile(r"%(?:([0-9]+)\$)?([A-Za-z%]|$)")
+
+
+def _classify_minecraft(scan: str, position: int) -> PercentItem:
+    """Minecraft 原生 translatable（語系載入後）：每個 ``%`` 都是格式寫法。
+
+    只有 ``%s``、``%n$s``（n ≥ 1）是參數、``%%`` 是字面百分號。其他字母（``%d``、``%n``）
+    是不支援的格式；不成格式的 ``%``（``%5d``、``%<s``、``50% de``）會讓整個翻譯格式失效，
+    兩者都是 malformed。不模擬各版本載入語系檔時的預處理。
+    """
+    spec = parse_java_spec(scan, position)
+    native = _MINECRAFT_FORMAT_RE.match(scan, position)
+    if native is None:
+        raw = spec.raw if spec.conversion else "%"
+        return PercentItem("malformed", raw, position, position + len(raw), spec)
+    raw, conversion = native.group(0), native.group(2)
+    if conversion == "%":
+        return PercentItem("literal", raw, position, native.end(), spec)
+    index = native.group(1)
+    if conversion == "s" and (index is None or int(index) > 0):
+        return PercentItem("argument", raw, position, native.end(), spec)
+    return PercentItem("malformed", raw, position, native.end(), spec)
 
 
 _TOOLTIP_PREFIX = "$(t:"
@@ -552,11 +568,17 @@ scan_text.cache_clear = _SCAN_CACHE.clear  # type: ignore[attr-defined]
 
 
 def _scan_text(text: str, dialect: FormatDialect) -> TextScan:
-    """實際的掃描（不經快取）。"""
+    """實際的掃描（不經快取）。
+
+    只有 compatible 方言遮罩網址內的百分號編碼、讓巨集整段蓋住其中的 ``%``；java 與
+    minecraft 方言的字串直接交給格式器，``%`` 的意義不受網址或巨集影響（巨集仍記成 token，
+    但繼續掃描其中的 ``%``）。
+    """
     text = text or ""
     if not text:
         return TextScan((), ())
-    scan = mask_url_percent_escapes(text)
+    mixed = dialect == "compatible"
+    scan = mask_url_percent_escapes(text) if mixed else text
     tokens: list[tuple[str, int, int]] = []
     percent: list[PercentItem] = []
     position = 0
@@ -588,7 +610,7 @@ def _scan_text(text: str, dialect: FormatDialect) -> TextScan:
                 position = match.end()
                 continue
             tokens.append((_normalize_token(text[start:end]), start, end))
-            position = end
+            position = end if mixed else match.end()
         else:
             tokens.append((_normalize_token(found), start, match.end()))
             position = match.end()

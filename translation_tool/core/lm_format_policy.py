@@ -7,6 +7,7 @@ import re
 from collections.abc import Iterable
 from typing import Any
 
+from translation_tool.core.format_tokens import FormatDialect
 from translation_tool.core.guide_format import format_spec
 from translation_tool.core.printf_contract import parse_printf
 
@@ -152,6 +153,21 @@ def _has_printf(item: dict[str, Any]) -> bool:
     return bool(parsed.references or parsed.literals)
 
 
+_DIALECTS: frozenset[str] = frozenset({"compatible", "java", "minecraft"})
+
+
+def format_dialect_for_item(item: dict[str, Any]) -> FormatDialect:
+    """項目指定的格式方言（``_format_dialect``）；沒有指定時是 compatible。
+
+    只有確知字串直接交給 Java Formatter 或 Minecraft 原生 translatable 的呼叫端才設定；
+    提示詞、AI 重試與最終寫入檢查都讀同一個值。未知的值直接拋錯，不默默改用 compatible。
+    """
+    dialect = item.get("_format_dialect") or "compatible"
+    if dialect not in _DIALECTS:
+        raise ValueError(f"未知的格式方言：{dialect!r}")
+    return dialect  # type: ignore[return-value]
+
+
 def kind_for_item(item: dict[str, Any]) -> str | None:
     """解析項目所帶的資料庫種類，包含獨立 Markdown 項目。"""
     kind = item.get("_kind")
@@ -247,6 +263,7 @@ __all__ = [
     "build_payload_item",
     "build_translation_payload",
     "estimate_format_spec_tokens",
+    "format_dialect_for_item",
     "format_policy_for_items",
     "format_spec_for_item",
     "kind_for_item",
