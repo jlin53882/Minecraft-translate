@@ -61,6 +61,38 @@ def pytest_configure(config):
     )
 
 
+def _isolate_translation_db_path(tmp_path, monkeypatch):
+    """資料庫路徑不在暫存資料夾時改用 ``tmp_path``：專案 ``config.json`` 可能指向使用者的實際資料庫，
+    頁面建構時開啟它會改寫資料（例如品質旗標重算）。測試自行指定的暫存路徑不受影響。
+    """
+    from translation_tool.translation_db import settings as db_settings
+
+    original = db_settings.DbSettings.resolved_path
+    temp_roots = [Path(tempfile.gettempdir()).resolve(), tmp_path.resolve()]
+
+    def resolved_path(self):
+        path = original(self)
+        absolute = path.resolve()
+        if any(absolute.is_relative_to(root) for root in temp_roots):
+            return path
+        return tmp_path / db_settings.DEFAULT_DB_FILE
+
+    monkeypatch.setattr(db_settings.DbSettings, "resolved_path", resolved_path)
+
+    # 不經設定、直接以路徑開啟的資料庫：暫存資料夾以外一律拒絕，避免測試改到實際資料
+    from translation_tool.translation_db import repository
+
+    original_init = repository.TranslationDB.__init__
+
+    def guarded_init(self, path, *args, **kwargs):
+        absolute = Path(path).resolve()
+        if not any(absolute.is_relative_to(root) for root in temp_roots):
+            raise PermissionError(f"測試不可開啟暫存資料夾以外的資料庫：{path}")
+        original_init(self, path, *args, **kwargs)
+
+    monkeypatch.setattr(repository.TranslationDB, "__init__", guarded_init)
+
+
 @pytest.fixture(autouse=True)
 def _isolate_test_runtime_writes(tmp_path, monkeypatch, request):
     """將測試執行期的相對路徑與已知固定快取導向 tmp_path。
@@ -69,6 +101,7 @@ def _isolate_test_runtime_writes(tmp_path, monkeypatch, request):
     import-time 唯讀；本 fixture 只處理測試函式實際執行時的寫入。
     """
     monkeypatch.chdir(tmp_path)
+    _isolate_translation_db_path(tmp_path, monkeypatch)
     if request.node.path.name.startswith("test_icon_preview_"):
         module = importlib.import_module("app.views.icon_preview.icon_cache")
         entries_module = importlib.import_module("app.views.icon_preview.entries_cache")
