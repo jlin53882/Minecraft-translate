@@ -57,9 +57,9 @@ printf 格式分三層，都是純 Python（執行時不需要 JDK）：
 | --- | --- | --- |
 | `compatible` | 所有分析的預設：來源不確定的模組文字（混合文件掃描政策） | 網址內的百分號編碼不是格式、Patchouli 巨集整段是一個 token、可能是一般文字的寫法標為 `ambiguous`；手冊類型的行內程式碼、圍欄與連結目標是範例，不參與參數契約 |
 | `java` | 確知字串直接交給 `java.util.Formatter` | 純格式器語法：每個 `%` 都是格式寫法，Java 不接受的是 `malformed`；網址、巨集、色碼與手冊範例都不遮住其中的 `%`（`https://example.com/my%20file` 的 `%20f` 是浮點參數） |
-| `minecraft` | 確知字串是 Minecraft 原生 translatable（語系載入後） | 依原生 translatable 的格式樣式（`format_tokens._MINECRAFT_FORMAT_RE`，編號只收 ASCII 數字）：只有 `%s`、`%n$s`（n ≥ 1）是參數、`%%` 是字面百分號，其他每個 `%`（`%d`、`%n`、`%5d`、`%<s`、`50% de`）都是 `malformed`。不模擬各版本載入語系檔時的預處理，也不以 Java 對照測試驗證 |
+| `minecraft` | 確知字串是 Minecraft 原生 translatable（語系載入後） | 依原生 translatable 的格式樣式（`format_tokens._MINECRAFT_FORMAT_RE`，編號只收 ASCII 數字）：只有 `%s`、`%n$s`（n ≥ 1）是參數、`%%` 是字面百分號，其他每個 `%`（`%d`、`%n`、`%5d`、`%<s`、`%1$%`、`50% de`）都是 `malformed`。不模擬各版本載入語系檔時的預處理，也不以 Java 對照測試驗證 |
 
-`analyze_format_diagnostics`、`printf_contract_for_kind`、`relaxed_positional_identifiers`、`guide_literal_diagnostics` 與 `quality.translation_issues`／`token_issues_for_kind` 都有 keyword-only 的 `dialect`（預設 `compatible`）；指定後 token 計數、參數契約、放寬、手冊範例檢查與結果的 `dialect` 欄位都用同一方言。AI 翻譯的批次項目以 `_format_dialect` 指定（`lm_format_policy.format_dialect_for_item`），printf 提示詞、AI 重試與最終寫入檢查讀同一個值；未知的值直接拋錯。登錄的自訂分析器要接受 `dialect` 關鍵字參數才能指定非預設方言，否則直接失敗，不回退 `compatible`。
+`analyze_format_diagnostics`、`printf_contract_for_kind`、`relaxed_positional_identifiers`、`guide_literal_diagnostics` 與 `quality.translation_issues`／`token_issues_for_kind` 都有 keyword-only 的 `dialect`（預設 `compatible`）；指定後 token 計數、參數契約、放寬、手冊範例檢查與結果的 `dialect` 欄位都用同一方言。AI 翻譯的批次項目以 `_format_dialect` 指定（`lm_format_policy.format_dialect_for_item`），printf 提示詞、AI 重試、最終寫入檢查、快取與資料庫命中驗證（`cache_quality_issues`）以及 Mod DB 寫回前的檢查讀同一個值；未知的值直接拋錯。登錄的自訂分析器要接受 `dialect` 關鍵字參數才能指定非預設方言，否則直接失敗，不回退 `compatible`。
 
 正式流程沒有可信的格式器來源資訊，資料庫、品質旗標與畫面一律使用 `compatible`；方言只在呼叫端確知來源時指定，不依檔案類型、語系或單一 placeholder 形狀自動判斷。原文本身在嚴格方言下不合法、譯文原樣保留時，仍只產生原文側的 `format_uncertain`，不是譯文的硬錯誤。
 
