@@ -158,6 +158,20 @@ def test_many_ambiguous_items_stop_widening_and_proving():
     ).has_issues
 
 
+def test_saturated_side_still_compares_exact_references():
+    # 模糊寫法超過上限後，編號確定的引用仍逐一比較；只有候選被截斷的引用改比格式描述
+    from translation_tool.core.printf_contract import MAX_AMBIGUOUS
+
+    prose = "50% de " * (MAX_AMBIGUOUS + 1)
+    result = analyze_format_diagnostics(prose + "%1$s", prose + "%2$s", kind="lang")
+    assert result.has_issues
+    assert {item.identifier for item in result.diagnostics} >= {"%1$s", "%2$s"}
+    # 候選被截斷的 %s 對到沒有出現過的格式描述：任何解讀下都不存在
+    source = "5% d " * (MAX_AMBIGUOUS + 4) + "%s"
+    mutated = source[:-2] + f"%{MAX_AMBIGUOUS + 5}$x"
+    assert analyze_format_diagnostics(source, mutated, kind="lang").has_issues
+
+
 def test_long_inputs_stay_linear():
     import time
 

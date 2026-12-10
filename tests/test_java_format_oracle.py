@@ -249,24 +249,48 @@ def _fixed_cases() -> list[tuple[str, list[OracleArg]]]:
     ]
 
 
+def _coverage(fmt: str) -> set[str]:
+    """成功案例涵蓋的 conversion 與編號模式（``conv:s``、``mode:relative``）。"""
+    found: set[str] = set()
+    for item in scan_text(fmt, "java").percent:
+        if item.spec is None or not item.spec.conversion:
+            continue
+        found.add(f"conv:{item.spec.conversion[0]}")
+        found.add(f"mode:{item.spec.index_mode}")
+    return found
+
+
+# 成功輸出的案例必須涵蓋的 conversion 與編號模式（避免對照測試只驗證到例外）
+_REQUIRED_COVERAGE = {f"conv:{c}" for c in "sSbBhHcCdoxXeEfgGaAtT%n"} | {
+    f"mode:{m}" for m in ("ordinary", "explicit", "relative", "none")
+}
+
+
 def test_python_parser_matches_java_formatter(oracle):
     cases = _fixed_cases() + _generated_cases()
     results = oracle.run(cases)
     mismatches = []
+    compared = 0
+    covered: set[str] = set()
     rewrites: list[tuple[int, tuple[str, list[OracleArg]]]] = []
     for number, ((fmt, args), result) in enumerate(zip(cases, results, strict=True)):
         if result.status == "SKIP":
             continue
+        compared += 1
         actual = "OK" if result.ok else result.exception
         predicted = _predict(fmt, args)
         if actual != predicted:
             mismatches.append((fmt, [a.encode() for a in args], predicted, actual))
         elif result.ok:
+            covered |= _coverage(fmt)
             rewrites.append((number, (_explicit_rewrite(fmt), args)))
     rewritten = oracle.run([case for _number, case in rewrites])
+    rewrite_ok = 0
     for (number, (fmt, _args)), result in zip(rewrites, rewritten, strict=True):
         original = results[number]
-        if not result.ok or result.output != original.output:
+        if result.ok and result.output == original.output:
+            rewrite_ok += 1
+        else:
             mismatches.append(
                 (
                     cases[number][0],
@@ -275,9 +299,14 @@ def test_python_parser_matches_java_formatter(oracle):
                     result.output or result.exception,
                 )
             )
-    executed = len(cases) + len(rewrites)
     print(
-        f"Java oracle（{oracle.jdk.version}）：{len(cases)} 個格式案例、"
-        f"{len(rewrites)} 個明確編號改寫，共執行 {executed} 次；不一致 {len(mismatches)}"
+        f"Java oracle（{oracle.jdk.version}）：{len(cases)} 個格式案例、實際比對 {compared} 個"
+        f"（成功輸出 {len(rewrites)} 個）、明確編號改寫 {rewrite_ok} 個相同；"
+        f"不一致 {len(mismatches)}"
     )
     assert not mismatches, mismatches[:20]
+    # 對照必須真的執行：SKIP 不算比對，成功輸出與改寫要有足夠數量並涵蓋所有 conversion
+    assert compared >= len(cases) * 0.95, (compared, len(cases))
+    assert len(rewrites) >= len(cases) * 0.2, (len(rewrites), len(cases))
+    assert rewrite_ok == len(rewrites)
+    assert _REQUIRED_COVERAGE <= covered, sorted(_REQUIRED_COVERAGE - covered)

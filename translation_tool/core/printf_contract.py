@@ -35,8 +35,8 @@ from translation_tool.core.format_tokens import (
 ContractStatus = Literal["none", "equivalent", "mismatch", "uncertain"]
 Descriptor = tuple[int, str]
 _LITERAL_PERCENT_RE = re.compile(LITERAL_PERCENT)
-# 模糊寫法超過這個數量時不再擴大候選範圍、也不做「所有解讀下都不存在」的證明：
-# 候選範圍隨模糊寫法數量成長，不設上限時比對成本是平方級
+# 模糊寫法超過這個數量時不再擴大候選範圍（候選範圍隨模糊寫法數量成長，不設上限時比對
+# 成本是平方級）；候選被截斷的引用只比較格式描述，編號確定的引用仍逐一比較
 MAX_AMBIGUOUS = 16
 
 
@@ -108,7 +108,7 @@ class PrintfParse:
     ambiguous_descriptors: frozenset[Descriptor] = frozenset()
     # 形狀像格式、但 Java 不接受且不受保護的未編號寫法（``%,x``）
     invalid: tuple[PercentItem, ...] = ()
-    # 模糊寫法超過 MAX_AMBIGUOUS：候選範圍不完整，不能用來證明參數不存在
+    # 模糊寫法超過 MAX_AMBIGUOUS：編號不確定的引用候選不完整，只能比較格式描述
     saturated: bool = False
 
     @cached_property
@@ -142,6 +142,13 @@ class PrintfParse:
         found = set(self.ambiguous_descriptors)
         for item in self.references:
             found.update(item.possible())
+        return frozenset(found)
+
+    @cached_property
+    def open_specs(self) -> frozenset[str]:
+        """編號不確定的引用與模糊寫法用到的格式描述（這些描述可能出現在任何編號）。"""
+        found = {item.spec for item in self.references if not item.exact}
+        found.update(item.spec.descriptor for item in self.ambiguous if item.spec)
         return frozenset(found)
 
     @cached_property
@@ -303,12 +310,10 @@ class PrintfContract:
         self, side: PrintfParse, other: PrintfParse
     ) -> tuple[UnmatchedArgument, ...]:
         groups: dict[tuple[int | None, str], list[PrintfReference]] = {}
-        if side.saturated or other.saturated:
-            return ()
         for item in side.references:
             if not item.candidates:
                 continue  # 沒有前一個參數的相對參照：來源問題，另外提示
-            if any(descriptor in other.possible for descriptor in item.possible()):
+            if _may_match(item, side, other):
                 continue
             key = (item.index if item.exact else None, item.spec)
             if key[0] is None:
@@ -483,6 +488,25 @@ class PrintfContract:
                 f"譯文含 Java 不接受的格式寫法（{'、'.join(dict.fromkeys(target_problems))}）"
             )
         return "；".join(notes) or "含無法可靠解析的格式寫法，參數編號與順序未核對"
+
+
+def _may_match(item: PrintfReference, side: PrintfParse, other: PrintfParse) -> bool:
+    """``item`` 在某種解讀下可能對應到 ``other`` 的引用（不能證明不存在）。
+
+    模糊寫法超過上限（``saturated``）的一側，編號不確定的引用候選被截斷：只能比較格式描述，
+    不能比較編號；編號確定的引用不受影響，仍逐一比較。
+    """
+    truncated = side.saturated and not item.exact
+    if other.saturated:
+        if item.spec in other.open_specs:
+            return True
+        exact = {
+            ref.index for ref in other.references if ref.exact and ref.spec == item.spec
+        }
+        return bool(exact) if truncated else any(i in exact for i in item.candidates)
+    if truncated:
+        return any(spec == item.spec for _index, spec in other.possible)
+    return any(descriptor in other.possible for descriptor in item.possible())
 
 
 def _first_occurrences(
