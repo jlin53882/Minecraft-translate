@@ -514,11 +514,13 @@ _CONTROL_TAG_NAMES = frozenset(
         *("color", "imp", "item", "key", "link", "player", "r", "reset", "tooltip"),
     }
 )
-# 指令用法行：去掉行首空白與 Patchouli 巨集後以 ``/`` 開頭（``$(c)/teach <alvo>``）
-_COMMAND_LINE_RE = re.compile(r"^\s*(?:\$\([^)]*\))*\s*/")
+# 指令用法行：去掉行首空白、Patchouli 巨集與短標籤後以 ``/`` 開頭（``$(c)/teach <alvo>``、
+# 譯文加上的「語法：/tbsiege <start|stop>」「Usage: /give <player>」）
+_COMMAND_PREFIX = r"^\s*(?:[^/<>\n:：]{1,16}[:：]\s*)?(?:\$\([^)]*\))*\s*"
+_COMMAND_LINE_RE = re.compile(_COMMAND_PREFIX + "/(?!/)")  # 不含網址的 ``https://``
 # 指令行的指令名稱（``/give``）：欄位要跟著所屬指令比對
 # 指令行的指令與子指令（第一個尖括號欄位之前的文字，``/time set``、``/time query daytime``）
-_COMMAND_NAME_RE = re.compile(r"^\s*(?:\$\([^)]*\))*\s*(/[^<]*)")
+_COMMAND_NAME_RE = re.compile(_COMMAND_PREFIX + "(/(?!/)[^<]*)")
 # 譯文中的一個尖括號欄位（內容可以是中文），不跨行、不含巢狀尖括號
 _BRACKET_SLOT_RE = re.compile(r"<(?=[^<>\n]*[^<>\n\s])[^<>\n/][^<>\n]*>")
 # 指令說明的換行：實際換行、單獨的 CR 與字面 ``\n``（只用來分行比對，不改寫文字）

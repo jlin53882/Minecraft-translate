@@ -259,10 +259,11 @@ def _classify_compatible_argument(scan: str, spec: JavaSpec) -> PercentItem | No
         alone = boundary and not _after_digit(scan, spec.start)
         return _item("argument", spec) if alone and " " not in spec.flags else None
     if " " in spec.flags:
-        # 「% d /」「[% 5d]」單獨出現時是參數；接在數字後（「50% d」）或接英數字（「% de」）
-        # 時可能是一般文字，是模糊寫法
+        # 「% d /」「[% 5d]」單獨出現時是參數；接在英數字後（「50% d」、「%1$s% e」的
+        # 百分比）或後面接英數字（「% de」）時可能是一般文字，是模糊寫法
         sized = spec.width is not None or spec.precision is not None
-        alone = boundary and (sized or not _after_digit(scan, spec.start))
+        previous = scan[spec.start - 1 : spec.start]
+        alone = boundary and (sized or not previous.isalnum())
         return _item("argument" if alone else "ambiguous", spec)
     if spec.conversion in _CORE_CONVERSIONS:
         return None if _percentage_prose(scan, spec) else _item("argument", spec)

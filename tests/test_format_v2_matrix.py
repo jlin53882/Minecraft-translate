@@ -103,6 +103,15 @@ MATRIX = [
     ("10%-20% %s", "10%-20% %1$s", OK, (), (), LANG),
     ("100%+damage %s", "100%+傷害 %1$s", OK, (), (), LANG),
     ("Build 0%05d", "建置 0%05d", OK, (), (), LANG),
+    # 參數後面的百分號（真實語料，葡萄牙文「%1$s% e」是「…% 且」）：不當成 % e 參數
+    (
+        "Aumenta em %1$s% e sua regeneração em %2$s%, mas",
+        "提高 %1$s%，回復 %2$s%。",
+        UNCERTAIN,
+        (),
+        (),
+        KUBEJS,
+    ),
     # ---- P2-A：明確但舊版不支援的寫法：原樣保留沒有疑義，刪除是硬錯誤 ----
     ("Value %S", "數值 %S", OK, (), (), LANG),
     ("Line%nBreak", "第一行%n第二行", OK, (), (), LANG),
@@ -171,6 +180,23 @@ MATRIX = [
         (),
         KUBEJS,
     ),
+    # 譯文在指令前加上短標籤（真實語料：「語法：/tbteleport …」）仍是同一指令
+    (
+        "Teleports\n/tbteleport pos [entity] <x> <y> <z> [dim]",
+        "傳送\n語法：/tbteleport pos [entity] <x> <y> <z> [dim]",
+        OK,
+        (),
+        (),
+        LANG + KUBEJS,
+    ),
+    (
+        "/give <destination>\n/time set day",
+        "語法：/give\n/time set day <destination>",
+        HARD,
+        (),
+        (),
+        KUBEJS,
+    ),
     # 字面選項原樣保留
     ("/mode <show|set>", "/mode <show|set>", OK, (), (), KUBEJS),
     ("<Desligado>", "<關閉>", OK, (), (), KUBEJS),
@@ -214,4 +240,6 @@ def test_format_matrix(source, target, expected, required, forbidden, kind):
     mismatch = QualityFilter(status="mismatch")
     consistent = QualityFilter(status="consistent")
     assert matches_quality(source, target, mismatch, kind=kind) is result.has_issues
-    assert matches_quality(source, target, consistent, kind=kind) is not result.has_issues
+    assert (
+        matches_quality(source, target, consistent, kind=kind) is not result.has_issues
+    )
