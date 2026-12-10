@@ -209,9 +209,22 @@ def test_scan_cache_is_bounded_by_estimated_size():
     assert format_tokens._SCAN_CACHE.stats() == (0, 0)
 
 
-def test_long_inputs_stay_linear():
+def _best_elapsed(source: str, target: str, kind: str) -> float:
+    """三次中最快的一次（避開長時間執行後的 GC 停頓；平方級的實作每次都要數秒）。"""
     import time
 
+    from translation_tool.core import format_tokens
+
+    best = float("inf")
+    for _ in range(3):
+        format_tokens.scan_text.cache_clear()
+        start = time.perf_counter()
+        analyze_format_diagnostics(source, target, kind=kind)
+        best = min(best, time.perf_counter() - start)
+    return best
+
+
+def test_long_inputs_stay_linear():
     for text in (
         "%" + "0" * 20000 + "q",
         "%-" + "0" * 20000 + "q",
@@ -219,18 +232,14 @@ def test_long_inputs_stay_linear():
         "%1$" + " " * 20000 + "q",
         "%s " * 5000,
     ):
-        start = time.perf_counter()
-        analyze_format_diagnostics(text, text[::-1], kind="lang")
-        assert time.perf_counter() - start < 0.5, text[:10]
+        assert _best_elapsed(text, text[::-1], "lang") < 0.5, text[:10]
     # 沒有閉合的連結目標與巨集：每個開頭都重新掃描到結尾時是平方級
     for text, kind in (
         ("](" * 20000 + " %s", "guide"),
         (" $(" * 20000 + " %s", "patchouli"),
         ("```x\n\n" * 5000, "guide"),  # 每段都是沒有結尾的圍欄開頭
     ):
-        start = time.perf_counter()
-        analyze_format_diagnostics(text, text, kind=kind)
-        assert time.perf_counter() - start < 0.5, (text[:10], kind)
+        assert _best_elapsed(text, text, kind) < 0.5, (text[:10], kind)
 
 
 # ---------- 模擬預覽 ----------
