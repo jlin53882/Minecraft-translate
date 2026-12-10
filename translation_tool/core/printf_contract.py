@@ -118,9 +118,31 @@ class PrintfParse:
     invalid: tuple[PercentItem, ...] = ()
     # 模糊寫法超過 MAX_AMBIGUOUS：編號不確定的引用候選不完整，只能比較格式描述
     saturated: bool = False
-    # 依出現順序的參數寫法 ``(寫法, 明確編號, 格式描述)``，寫法是 ``ambiguous``、
-    # ``ordinary``、``explicit`` 或 ``relative``；整體關聯檢查用來重建每一種解讀
-    sequence: tuple[tuple[str, int, str], ...] = ()
+    # 掃描結果的全部 ``%`` 寫法（依出現順序）；整體關聯檢查用來重建每一種解讀
+    scanned: tuple[PercentItem, ...] = ()
+
+    @cached_property
+    def sequence(self) -> tuple[tuple[str, int, str], ...]:
+        """依出現順序的參數寫法 ``(寫法, 明確編號, 格式描述)``。
+
+        寫法是 ``ambiguous``、``ordinary``、``explicit`` 或 ``relative``（只在需要列舉解讀時
+        才建立，一般路徑不負擔）。
+        """
+        found: list[tuple[str, int, str]] = []
+        for item in self.scanned:
+            if item.role not in ("ambiguous", "argument"):
+                continue  # 字面、換行與不合法的寫法不消耗參數
+            spec = item.spec
+            assert spec is not None
+            if item.role == "ambiguous":
+                found.append(("ambiguous", 0, spec.descriptor))
+            elif spec.index_mode == "explicit":
+                found.append(("explicit", spec.explicit_index or 0, spec.descriptor))
+            elif spec.index_mode == "relative":
+                found.append(("relative", 0, spec.descriptor))
+            else:
+                found.append(("ordinary", 0, spec.descriptor))
+        return tuple(found)
 
     @cached_property
     def interpretations(self) -> frozenset[Interpretation] | None:
@@ -262,7 +284,6 @@ def parse_printf(text: str, dialect: FormatDialect = "compatible") -> PrintfPars
     previous: frozenset[int] = frozenset()  # 前一個引用可能的參數編號
     # 可能還沒有前一個引用（之前只有模糊寫法）：相對參照在那些解讀下沒有參數可指
     previous_may_be_missing = True
-    sequence: list[tuple[str, int, str]] = []
     for item in items:
         if item.role in ("literal", "newline"):
             literals.append((item.raw, item.start, item.end))
@@ -277,7 +298,6 @@ def parse_printf(text: str, dialect: FormatDialect = "compatible") -> PrintfPars
         assert spec is not None
         if item.role == "ambiguous":
             ambiguous.append(item)
-            sequence.append(("ambiguous", 0, spec.descriptor))
             if len(ambiguous) > MAX_AMBIGUOUS:
                 # 候選不再擴大，但之後的相對參照不能沿用之前確定的編號：標成不確定
                 saturated = True
@@ -292,17 +312,14 @@ def parse_printf(text: str, dialect: FormatDialect = "compatible") -> PrintfPars
             continue
         if spec.index_mode == "explicit":
             options: tuple[int, ...] = (spec.explicit_index or 0,)
-            sequence.append(("explicit", spec.explicit_index or 0, spec.descriptor))
         elif spec.index_mode == "relative":
             options = tuple(sorted(previous))
             if options and previous_may_be_missing:
                 options = (0, *options)
-            sequence.append(("relative", 0, spec.descriptor))
         else:
             low += 1
             high += 1
             options = tuple(range(low, high + 1))
-            sequence.append(("ordinary", 0, spec.descriptor))
         if spec.index_mode != "relative":
             previous_may_be_missing = False
         if options:
@@ -326,7 +343,7 @@ def parse_printf(text: str, dialect: FormatDialect = "compatible") -> PrintfPars
         frozenset(ambiguous_descriptors),
         tuple(invalid),
         saturated,
-        tuple(sequence),
+        items,
     )
 
 
@@ -454,9 +471,12 @@ class PrintfContract:
         相容就不是錯誤。相容的定義與逐一比較相同：一側每個確定引用的 (編號, 格式) 都出現在
         另一側（確定引用或當成參數的模糊寫法）；模糊寫法本身是否保留不要求，次數不比較。
 
-        逐一比較已找到差異、兩側編號都確定，或超過列舉上限時回傳 False（不另外判定）。
+        逐一比較已找到差異、兩側都沒有模糊寫法，或超過列舉上限時回傳 False（不另外判定）。
+        沒有模糊寫法時兩側各只有一種解讀，就是確定引用的集合，逐一比較已涵蓋。
         """
-        if self.missing or self.extra or not self.has_ambiguity:
+        if not (self.source.ambiguous or self.target.ambiguous):
+            return False
+        if self.missing or self.extra:
             return False
         sources = self.source.interpretations
         targets = self.target.interpretations

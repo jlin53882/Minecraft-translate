@@ -1117,8 +1117,11 @@ def relaxed_positional_identifiers(
     if contract is None:
         return frozenset()
     candidates = frozenset(differing) & _argument_tokens(contract)
-    guide = format_kind_policy(kind).analyzer_name == "guide"
-    if candidates and guide and dialect == "compatible":
+    if (
+        candidates
+        and dialect == "compatible"
+        and format_kind_policy(kind).analyzer_name == "guide"
+    ):
         # 手冊的範例文字不參與契約，數量差異不能被執行期參數的等價抵銷
         source_literal = _markdown_literal_tokens(source)
         target_literal = _markdown_literal_tokens(translated)
@@ -1563,9 +1566,12 @@ def runtime_printf_text(
     參數契約、AI 提示詞的 printf 判定都依這個範圍，不各自判斷哪些 ``%`` 是範例。
     指定 java／minecraft 方言時字串整段交給格式器，不遮罩。
     """
-    if dialect == "compatible" and format_kind_policy(kind).analyzer_name == "guide":
-        return _mask_markdown_literals(text)
-    return text
+    return _mask_markdown_literals(text) if _masks_examples(kind, dialect) else text
+
+
+def _masks_examples(kind: str | None, dialect: FormatDialect) -> bool:
+    """手冊類型在 compatible 方言下，範例文字不是交給格式器的參數。"""
+    return dialect == "compatible" and format_kind_policy(kind).analyzer_name == "guide"
 
 
 def printf_contract_for_kind(
@@ -1583,11 +1589,10 @@ def printf_contract_for_kind(
     """
     if "%" not in source and "%" not in translated:
         return None
-    return compare_printf_contract(
-        runtime_printf_text(source, kind, dialect=dialect),
-        runtime_printf_text(translated, kind, dialect=dialect),
-        dialect=dialect,
-    )
+    if _masks_examples(kind, dialect):  # 同 ``runtime_printf_text``，兩側只查一次類型
+        source = _mask_markdown_literals(source)
+        translated = _mask_markdown_literals(translated)
+    return compare_printf_contract(source, translated, dialect=dialect)
 
 
 def _printf_contract_for(
