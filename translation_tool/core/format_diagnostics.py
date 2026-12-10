@@ -972,8 +972,43 @@ def printf_contract_diagnostics(
                     display_label=group.label,
                 )
             )
+    if contract.inconsistent:
+        diagnostics.append(
+            _inconsistent_diagnostic(contract, source_newlines, target_newlines)
+        )
     diagnostics.extend(_new_unresolved_diagnostics(contract, target_newlines))
     return tuple(diagnostics)
+
+
+# 「不存在一致的參數編號解讀」沒有單一出錯的參數：以固定識別碼表示，位置標示兩側全部引用
+INCONSISTENT_ARGUMENTS = "%?"
+
+
+def _inconsistent_diagnostic(
+    contract: PrintfContract, source_newlines: list[int], target_newlines: list[int]
+) -> FormatDiagnostic:
+    """兩側不存在一致的參數編號解讀（見 ``PrintfContract.inconsistent``）。
+
+    無法指出是哪一個參數出錯，不捏造編號：位置標示兩側全部參數引用，信心為 ``unknown``。
+    """
+    return FormatDiagnostic(
+        identifier=INCONSISTENT_ARGUMENTS,
+        category="placeholder",
+        direction="extra",
+        source_count=0,
+        target_count=1,
+        delta=1,
+        source_occurrences=tuple(
+            _span(item.token, item.start, item.end, source_newlines)
+            for item in contract.source.references
+        ),
+        target_occurrences=tuple(
+            _span(item.token, item.start, item.end, target_newlines)
+            for item in contract.target.references
+        ),
+        display_label="參數編號解讀",
+        note=contract.inconsistent_note,
+    )
 
 
 def _new_unresolved_diagnostics(
@@ -1074,8 +1109,11 @@ def relaxed_positional_identifiers(
     if contract.equivalent:
         return candidates
     # 局部不確定（「50% de」之後的 %s 編號是候選範圍）：寫法差異無法證明是錯誤，
-    # 改由 format_uncertain 提示；所有解讀下都成立的缺少／新增已在契約的 missing／extra 中
-    if contract.status == "uncertain" and contract.has_ambiguity:
+    # 改由 format_uncertain 提示；所有解讀下都成立的缺少／新增已在契約的 missing／extra 中，
+    # 不存在一致解讀時由單一的 ``INCONSISTENT_ARGUMENTS`` 硬錯誤說明，不逐一回報寫法差異
+    if contract.has_ambiguity and (
+        contract.status == "uncertain" or contract.inconsistent
+    ):
         return candidates
     return frozenset()
 
@@ -1601,6 +1639,7 @@ def analyze_format_diagnostics(
 
 __all__ = [
     "ADVISORY_LABELS",
+    "INCONSISTENT_ARGUMENTS",
     "AdvisoryCategory",
     "DiagnosticDirection",
     "FormatAdvisory",

@@ -239,3 +239,91 @@ def test_scan_cost_grows_linearly():
         small = _elapsed(unit * 300)
         large = _elapsed(unit * 3000)
         assert large < max(small, 0.002) * 30, (unit, small, large)
+
+
+# ---------- 整體關聯檢查：獨立的窮舉參考模型 ----------
+
+# 角色已知的片段（以空白分隔，不會彼此組成新的格式寫法）：(片段, 寫法, 明確編號, 格式描述)
+_PIECES = [
+    ("%s", "ordinary", 0, "s"),
+    ("%d", "ordinary", 0, "d"),
+    ("%1$s", "explicit", 1, "s"),
+    ("%2$s", "explicit", 2, "s"),
+    ("%3$s", "explicit", 3, "s"),
+    ("%1$d", "explicit", 1, "d"),
+    ("%2$d", "explicit", 2, "d"),
+    ("%<s", "relative", 0, "s"),
+    ("%<d", "relative", 0, "d"),
+    ("%%", "directive", 0, ""),
+    ("%n", "directive", 0, ""),
+    ("50% de", "ambiguous", 0, " d"),
+]
+
+
+def _reference_interpretations(pieces):
+    """窮舉每個模糊寫法「是參數／是文字」的所有組合（2^k），依 Java 規則算出每種解讀。"""
+    ambiguous = [i for i, piece in enumerate(pieces) if piece[1] == "ambiguous"]
+    found = set()
+    for mask in range(2 ** len(ambiguous)):
+        consumed = {
+            position for bit, position in enumerate(ambiguous) if mask >> bit & 1
+        }
+        ordinary = last = 0
+        required, optional = set(), set()
+        for position, (_raw, mode, explicit, spec) in enumerate(pieces):
+            if mode == "directive":
+                continue  # %%、%n 不消耗參數，也不改變前一個引用
+            if mode == "ambiguous":
+                if position in consumed:
+                    ordinary += 1
+                    last = ordinary
+                    optional.add((last, spec))
+                continue
+            if mode == "ordinary":
+                ordinary += 1
+                last = ordinary
+            elif mode == "explicit":
+                last = explicit
+            if last:  # 沒有前一個引用的相對參照：Java 拋例外，不列入
+                required.add((last, spec))
+        found.add((frozenset(required), frozenset(optional)))
+    return found
+
+
+def _reference_consistent(source, target) -> bool:
+    return any(
+        rs <= rt | ot and rt <= rs | os
+        for rs, os in _reference_interpretations(source)
+        for rt, ot in _reference_interpretations(target)
+    )
+
+
+_PIECE_LIST = st.lists(st.sampled_from(_PIECES), min_size=1, max_size=6).filter(
+    lambda pieces: sum(piece[1] == "ambiguous" for piece in pieces) <= 3
+)
+
+
+@given(_PIECE_LIST, _PIECE_LIST)
+@example(
+    [_PIECES[11], _PIECES[0], _PIECES[1]], [_PIECES[3], _PIECES[6]]
+)  # 50% de %s %d → %2$s %2$d
+@example([_PIECES[11], _PIECES[0]], [_PIECES[3]])  # 50% de %s → %2$s：可能，不報錯
+@example([_PIECES[11], _PIECES[0], _PIECES[7]], [_PIECES[2], _PIECES[3]])
+# 「50% de %<s」：「% d」是文字時 %<s 沒有前一個參數，與原文的 %<s 相同，不能是硬錯誤
+@example([_PIECES[7]], [_PIECES[11], _PIECES[7]])
+def test_whole_contract_matches_exhaustive_reference(source_pieces, target_pieces):
+    """參考模型有一致的解讀時不能是硬錯誤；沒有時（在列舉上限內）必須是硬錯誤。"""
+    source = " ".join(piece[0] for piece in source_pieces)
+    target = " ".join(piece[0] for piece in target_pieces)
+    for text, pieces in ((source, source_pieces), (target, target_pieces)):
+        # 片段的角色與掃描結果一致（參考模型的前提）
+        assert len(parse_printf(text).ambiguous) == sum(
+            piece[1] == "ambiguous" for piece in pieces
+        )
+    contract = compare_printf_contract(source, target)
+    if _reference_consistent(source_pieces, target_pieces):
+        assert contract.status != "mismatch", (source, target)
+        assert not contract.inconsistent
+    else:
+        assert contract.status == "mismatch", (source, target)
+        assert analyze_format_diagnostics(source, target, kind="lang").has_issues

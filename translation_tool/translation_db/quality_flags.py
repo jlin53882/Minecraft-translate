@@ -29,6 +29,9 @@ from translation_tool.translation_db.quality import (
 
 # 旗標定義版本；``quality.py``／``guide_format.py`` 的判斷結果改變時遞增
 # （``tests/test_translation_db_quality_flags.py`` 的規則快照會在規則改變時失敗提醒）。
+# 18：有「50% de」這類模糊寫法時，兩側在任何解讀下都對不上的參數編號（``50% de %s %d`` →
+#     ``%2$s %2$d``）算不一致；前一個參數只來自模糊寫法的 ``%<s`` 不再當成確定的引用。
+#     17 版旗標把前者判為一致、可能把後者判為不一致，必須重算。
 # 17：printf 格式依 Java Formatter 完整語法解析：``%S``、``%n``、``%tY``、``%<s``、``%o`` 等是受保護的
 #     參數，刪掉算不一致；``%s %<s`` → ``%1$s %1$s`` 等價。「50% de」這類可能是參數的寫法只讓後面的
 #     一般編號成為候選，所有解讀下都成立的編號或型別錯誤算不一致。尖括號欄位挪到別的指令、
@@ -62,7 +65,7 @@ from translation_tool.translation_db.quality import (
 # 4：<link;分類;顯示文字> 的顯示文字可翻譯
 # 3：獨立成行元件不含文字、段落空行不計文字首尾的空行
 # 2：指南條目的結構標記計入「格式不一致／一致」
-SCHEMA_VERSION = "17"
+SCHEMA_VERSION = "18"
 BITS = {
     "missing_translation": 1,
     "whitespace": 2,

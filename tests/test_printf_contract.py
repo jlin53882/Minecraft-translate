@@ -10,7 +10,10 @@ from __future__ import annotations
 
 import pytest
 
-from translation_tool.core.format_diagnostics import analyze_format_diagnostics
+from translation_tool.core.format_diagnostics import (
+    analyze_format_diagnostics,
+    relaxed_positional_identifiers,
+)
 from translation_tool.core.lm_format_retry import quality_issues
 from translation_tool.core.printf_contract import (
     compare_printf_contract,
@@ -18,6 +21,7 @@ from translation_tool.core.printf_contract import (
     parse_printf,
     simulate_printf,
 )
+from translation_tool.translation_db import quality_flags
 from translation_tool.translation_db.quality import (
     token_issues_for_kind,
     translation_issues,
@@ -831,3 +835,155 @@ def test_localized_alternatives_in_source_stay_translatable():
     assert _issues(source, target, "kubejs_lang") == []
     pt = "/%s <informações | reativar | centro>"
     assert _issues(pt, "/%s <資訊 | 重新啟用 | 中心>", "kubejs_lang") == []
+
+
+# ---------- 整體關聯：模糊寫法的取捨同時影響後面所有一般編號 ----------
+
+
+@pytest.mark.parametrize(
+    ("source", "target", "expected"),
+    [
+        # 「% d」是文字時 %s、%d 是參數 1、2；是參數時是 2、3。譯文兩個引用都指參數 2：
+        # 每個引用單獨看都有可能，整體在任何解讀下都對不上
+        ("50% de chance: %s %d", "50% 機率：%2$s %2$d", "inconsistent"),
+        ("50% de chance: %s %d", "50% 機率：%d %s", "mismatch"),
+        ("50% de chance: %s %d", "50% 機率：%1$s %2$d", "uncertain"),
+        ("50% de chance: %s", "50% 機率：%1$s", "uncertain"),
+        # 「% d」是參數 1 時 %s 是參數 2；模糊寫法本身不要求保留，不能因此誤報
+        ("50% de chance: %s", "50% 機率：%2$s", "uncertain"),
+        ("50% de chance: %1$s %2$d", "50% 機率：%1$d %2$s", "mismatch"),
+        # %<s 沿用 %s 的編號：兩個引用永遠指同一個參數，譯文指向 1 與 2
+        ("50% de chance: %s %<s", "50% 機率：%1$s %2$s", "inconsistent"),
+        ("%2$s %s %<s %% %n %d", "%2$s %1$s %1$s %% %n %2$d", "equivalent"),
+        ("%1$s %2$s %1$s", "%2$s %1$s", "equivalent"),
+        ("%<s", "%<s", "uncertain"),
+        # 兩側都有模糊寫法：存在一組相容的解讀
+        ("50% de %s", "50% de %1$s", "uncertain"),
+        ("50% de %s", "50% de %3$s", "mismatch"),
+        # 多個模糊寫法、明確編號穿插與相對參照
+        ("5% d 5% d %s %2$d %<d", "%3$s %2$d %2$d", "uncertain"),
+        ("5% d 5% d %s %2$d %<d", "%4$s %2$d %2$d", "mismatch"),
+        # 每個引用單獨看都可能（%s 是參數 1 或 3），但原文只有一個 %s
+        ("5% d 5% d %s %2$d %<d", "%1$s %2$d %3$s", "inconsistent"),
+        ("5% d %s %<s %d", "%2$s %2$s %3$d", "uncertain"),
+        ("5% d %s %<s %d", "%2$s %1$s %3$d", "inconsistent"),
+    ],
+)
+def test_interpretations_are_checked_as_a_whole(source, target, expected):
+    contract = compare_printf_contract(source, target)
+    result = analyze_format_diagnostics(source, target, kind="lang")
+    if expected == "inconsistent":
+        assert contract.status == "mismatch"
+        assert contract.inconsistent
+        assert [item.identifier for item in result.diagnostics] == ["%?"]
+        assert "任何解讀" in result.diagnostics[0].legacy_message
+        # AI 重試、最終寫入檢查與品質旗標共用同一個硬錯誤
+        assert translation_issues(source, target, kind="lang")
+        assert token_issues_for_kind(source, target, kind="lang")
+        assert (
+            quality_flags.compute("k", source, target, "lang")
+            & (quality_flags.BITS["mismatch"])
+        )
+        assert result.has_advisory("format_uncertain")
+        return
+    assert not contract.inconsistent
+    if expected == "mismatch":
+        assert contract.status == "mismatch"
+        assert result.has_issues
+        return
+    assert contract.status == expected
+    assert not result.has_issues
+    assert not translation_issues(source, target, kind="lang")
+
+
+def test_inconsistency_marks_every_reference_without_inventing_an_index():
+    source, target = "50% de chance: %s %d", "50% 機率：%2$s %2$d"
+    result = analyze_format_diagnostics(source, target, kind="lang")
+    (issue,) = result.diagnostics
+    assert issue.location_confidence == "unknown"
+    assert [item.token for item in issue.source_occurrences] == ["%s", "%d"]
+    assert [item.token for item in issue.target_occurrences] == ["%2$s", "%2$d"]
+    assert issue.location_note == "位置無法可靠判定"
+    # 放寬只移除參數寫法的逐一差異，整體錯誤本身不會被放寬掉
+    relaxed = relaxed_positional_identifiers(
+        source, target, {"%s", "%d", "%2$s", "%2$d", "%?"}
+    )
+    assert "%?" not in relaxed
+    assert relaxed == {"%s", "%d", "%2$s", "%2$d"}
+
+
+def test_inconsistency_keeps_other_structure_diagnostics():
+    # 色碼與字面百分號的差異不受參數放寬影響
+    source, target = "§a50% de chance: %s %d %%", "50% 機率：%2$s %2$d"
+    identifiers = {
+        item.identifier
+        for item in analyze_format_diagnostics(source, target, kind="lang").diagnostics
+    }
+    assert {"%?", "%%", "§a"} <= identifiers
+
+
+def test_interpretation_budget_falls_back_to_uncertain(monkeypatch):
+    from translation_tool.core import printf_contract
+    from translation_tool.core.printf_contract import (
+        MAX_AMBIGUOUS,
+        MAX_INTERPRETATION_PAIRS,
+        MAX_SEQUENCE,
+    )
+
+    # 每個模糊寫法後都接一般參數：不同解讀數隨模糊寫法數量倍增，超過上限就不判定
+    many = "".join(f"5% d %{conversion} " for conversion in "sdfxXeEgGc")
+    assert parse_printf(many).interpretations is None
+    # 兩側都在單側上限內，但配對數超過上限。%s→%2$s、%d→%2$d 單獨看都可能，
+    # 整體不可能（%s 用了參數 2，%d 至少是 3）：放寬上限時可證明，預設上限內只提示
+    half = "".join(f"5% d %{conversion} " for conversion in "sdfxXe")
+    target = half.replace("%s", "%2$s").replace("%d", "%2$d")
+    pairs = len(parse_printf(half).interpretations) * len(
+        parse_printf(target).interpretations
+    )
+    assert pairs > MAX_INTERPRETATION_PAIRS
+    contract = compare_printf_contract(half, target)
+    assert not contract.inconsistent
+    assert contract.status == "uncertain"
+    assert not analyze_format_diagnostics(half, target, kind="lang").has_issues
+    monkeypatch.setattr(printf_contract, "MAX_INTERPRETATION_PAIRS", pairs)
+    assert compare_printf_contract(half, target).inconsistent
+    monkeypatch.undo()
+    # 參數寫法超過上限、模糊寫法超過上限（saturated）也不列舉
+    assert parse_printf("5% d " + "%s " * (MAX_SEQUENCE + 1)).interpretations is None
+    saturated = "50% de " * (MAX_AMBIGUOUS + 1) + "%s %d"
+    assert parse_printf(saturated).interpretations is None
+    # 已能逐一證明的硬錯誤不因超過上限而消失
+    assert compare_printf_contract(many, many.replace("%s", "%99$s")).missing
+    assert analyze_format_diagnostics(
+        many, many.replace("%s", "%99$s"), kind="lang"
+    ).has_issues
+
+
+def test_repeated_ambiguity_merges_states():
+    # 相同的模糊寫法連續出現：解讀只差在消耗了幾個，狀態合併後數量是線性的
+    text = "5% d " * 12 + "%s %d"
+    parsed = parse_printf(text)
+    assert parsed.interpretations is not None
+    assert len(parsed.interpretations) <= 13
+    assert compare_printf_contract(text, "%2$s %2$d").inconsistent
+    assert not compare_printf_contract(text, "%13$s %14$d").inconsistent
+
+
+def test_interpretation_check_worst_case_is_bounded():
+    import time
+
+    from translation_tool.core.printf_contract import MAX_SEQUENCE
+
+    worst = []
+    # 解讀數接近上限、寫法數接近上限的兩側
+    unit = "".join(f"5% d %{conversion} " for conversion in "sdfxX")
+    worst.append(unit + "%1$s " * (MAX_SEQUENCE - 12))
+    worst.append("5% d " * 12 + "%s " * (MAX_SEQUENCE - 13))
+    for text in worst:
+        target = text.replace("%s", "%2$s", 1)
+        best = float("inf")
+        for _ in range(3):
+            start = time.perf_counter()
+            assert compare_printf_contract(text, target).status
+            best = min(best, time.perf_counter() - start)
+        assert best < 0.2, (text[:30], best)

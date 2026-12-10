@@ -647,6 +647,60 @@ def test_full_java_syntax_flags_are_rebuilt_from_older_versions(
         reopened.close()
 
 
+def test_whole_contract_flags_are_rebuilt_from_version_17(tmp_path):
+    """18 版整體檢查模糊寫法的解讀：17 版存的旗標開啟時重算，再開一次不再變動。"""
+    path = tmp_path / "stale-17.db"
+    first = TranslationDB(path)
+    first.ingest(
+        "1.21.1",
+        [
+            ScanItem(
+                KIND_LANG,
+                "foo",
+                "inconsistent",
+                "50% de chance: %s %d",
+                "50% 機率：%2$s %2$d",
+                "",
+                SRC_AI,
+            ),
+            ScanItem(KIND_LANG, "foo", "relative", "%<s", "50% de %<s", "", SRC_AI),
+        ],
+    )
+    rows = {row.key: row for row in first.list_entries("1.21.1", limit=10)[0]}
+    with first._tx() as conn:
+        conn.execute(
+            "UPDATE entry SET qflags=? WHERE id=?",
+            (quality_flags.BITS["consistent"], rows["inconsistent"].id),
+        )
+        conn.execute(
+            "UPDATE entry SET qflags=? WHERE id=?",
+            (quality_flags.BITS["mismatch"], rows["relative"].id),
+        )
+        conn.execute("UPDATE meta SET value='17' WHERE key='quality_schema_version'")
+    first.close()
+
+    def mismatched(db) -> set[str]:
+        criteria = EntryFilter(
+            version="1.21.1", quality=QualityFilter(status="mismatch")
+        )
+        return {row.key for row in db.list_entries(criteria=criteria, limit=10)[0]}
+
+    reopened = TranslationDB(path)
+    try:
+        assert reopened.verify_quality_flags() == []
+        assert mismatched(reopened) == {"inconsistent"}
+    finally:
+        reopened.close()
+    before = _content_snapshot(path)
+    again = TranslationDB(path)
+    try:
+        assert again.verify_quality_flags() == []
+        assert mismatched(again) == {"inconsistent"}
+    finally:
+        again.close()
+    assert _content_snapshot(path) == before
+
+
 def _content_snapshot(path) -> dict[str, list[tuple]]:
     """品質旗標以外的所有資料（衍生的旗標、品質索引、統計快取與 meta 不算）。"""
     conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
@@ -677,7 +731,7 @@ def _content_snapshot(path) -> dict[str, list[tuple]]:
         conn.close()
 
 
-@pytest.mark.parametrize("stale_version", ["14", "15", "16"])
+@pytest.mark.parametrize("stale_version", ["14", "15", "16", "17"])
 def test_rebuild_from_older_versions_keeps_human_data_and_history(
     tmp_path, stale_version
 ):
@@ -1066,7 +1120,7 @@ def test_reviewed_lang_glossary_matches_case_and_outer_space_variants(db):
 
 # 規則快照：判斷結果改變時這個測試會失敗。失敗代表已存的 entry.qflags 與新規則不一致，
 # 請遞增 quality_flags.SCHEMA_VERSION，並同步更新下面的版本與預期結果。
-_RULE_SNAPSHOT_VERSION = "17"
+_RULE_SNAPSHOT_VERSION = "18"
 _RULE_SNAPSHOT_CASES = (
     ("$(italic)HOT! DO NOT EAT$()", "$(italic)燙！請勿食用$()", "patchouli", False),
     ("A$(br2)B\n\n", "甲\n$(br2)乙", "patchouli", False),
@@ -1129,6 +1183,10 @@ _RULE_SNAPSHOT_CASES = (
     ("Use §aMixer", "使用§a混合機§r即可", "lang", False),
     ("Use &aMixer&r now", "&a現在使用混合機", "ftb_quest_lang", True),
     ("Use §aMixer§r now", "現在使用§a混合機", "lang", True),
+    # 模糊寫法的解讀整體檢查（旗標版本 18）
+    ("50% de chance: %s %d", "50% 機率：%2$s %2$d", "lang", True),
+    ("50% de chance: %s %d", "50% 機率：%1$s %2$d", "lang", False),
+    ("%<s", "50% de %<s", "lang", False),
 )
 
 

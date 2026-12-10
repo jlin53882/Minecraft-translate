@@ -34,10 +34,17 @@ from translation_tool.core.format_tokens import (
 
 ContractStatus = Literal["none", "equivalent", "mismatch", "uncertain"]
 Descriptor = tuple[int, str]
+# 一種解讀：(確定引用的描述集合, 模糊寫法當成參數時的描述集合)
+Interpretation = tuple[frozenset[Descriptor], frozenset[Descriptor]]
 _LITERAL_PERCENT_RE = re.compile(LITERAL_PERCENT)
 # 模糊寫法超過這個數量時不再擴大候選範圍（候選範圍隨模糊寫法數量成長，不設上限時比對
 # 成本是平方級）；候選被截斷的引用只比較格式描述，編號確定的引用仍逐一比較
 MAX_AMBIGUOUS = 16
+# 整體關聯檢查的上限：模糊寫法的每種取捨都要列舉，超過任一上限就不判定（只提示不確定）。
+# 參數寫法數量、每一步的不同解讀數、兩側解讀的配對數
+MAX_SEQUENCE = 256
+MAX_INTERPRETATIONS = 64
+MAX_INTERPRETATION_PAIRS = 1024
 
 
 @dataclass(frozen=True)
@@ -46,7 +53,8 @@ class PrintfReference:
 
     ``candidates`` 是可能的參數編號；只有一個時編號確定（``exact``）。前面有無法確定是否
     消耗參數的寫法時，一般編號會有多個候選；沒有前一個參數的相對參照（``%<s`` 在開頭）
-    沒有候選，``index`` 為 0。
+    沒有候選，``index`` 為 0。前一個參數只來自模糊寫法的相對參照（「50% de %<s」）在某些
+    解讀下沒有前一個參數，候選含 0。
     """
 
     index: int
@@ -110,6 +118,49 @@ class PrintfParse:
     invalid: tuple[PercentItem, ...] = ()
     # 模糊寫法超過 MAX_AMBIGUOUS：編號不確定的引用候選不完整，只能比較格式描述
     saturated: bool = False
+    # 依出現順序的參數寫法 ``(寫法, 明確編號, 格式描述)``，寫法是 ``ambiguous``、
+    # ``ordinary``、``explicit`` 或 ``relative``；整體關聯檢查用來重建每一種解讀
+    sequence: tuple[tuple[str, int, str], ...] = ()
+
+    @cached_property
+    def interpretations(self) -> frozenset[Interpretation] | None:
+        """每一種解讀下的 (確定引用的描述集合, 模糊寫法當成參數時的描述集合)。
+
+        依 Java Formatter 的規則逐一走過參數寫法：模糊寫法各自分成「一般文字」與「參數」
+        兩支，參數支消耗下一個一般編號並成為前一個引用；明確編號不推進一般編號；相對參照
+        沿用前一個引用（沒有前一個引用時 Java 會拋例外，這個引用不列入）。相同狀態合併，
+        只列舉實際可能的解讀。模糊寫法超過上限，或寫法、解讀數超過上限時回傳 None（不判定）。
+        """
+        if self.saturated or len(self.sequence) > MAX_SEQUENCE:
+            return None
+        # 狀態：(已用的一般編號, 前一個引用的編號（0 為沒有）, 確定引用, 模糊寫法)
+        states = {(0, 0, frozenset(), frozenset())}
+        for mode, explicit, spec in self.sequence:
+            following: set[tuple[int, int, frozenset, frozenset]] = set()
+            for count, previous, required, optional in states:
+                if mode == "ambiguous":
+                    following.add((count, previous, required, optional))
+                    descriptor = (count + 1, spec)
+                    following.add(
+                        (count + 1, count + 1, required, optional | {descriptor})
+                    )
+                    continue
+                if mode == "ordinary":
+                    count += 1
+                    index = count
+                elif mode == "explicit":
+                    index = explicit
+                else:
+                    index = previous
+                if index:
+                    descriptor = (index, spec)
+                    if descriptor not in required:
+                        required = required | {descriptor}
+                following.add((count, index or previous, required, optional))
+            if len(following) > MAX_INTERPRETATIONS:
+                return None
+            states = following
+        return frozenset((required, optional) for _c, _p, required, optional in states)
 
     @cached_property
     def unresolved(self) -> tuple[PrintfReference, ...]:
@@ -209,6 +260,9 @@ def parse_printf(text: str, dialect: FormatDialect = "compatible") -> PrintfPars
     low = high = 0  # 一般編號計數的可能範圍
     saturated = False
     previous: frozenset[int] = frozenset()  # 前一個引用可能的參數編號
+    # 可能還沒有前一個引用（之前只有模糊寫法）：相對參照在那些解讀下沒有參數可指
+    previous_may_be_missing = True
+    sequence: list[tuple[str, int, str]] = []
     for item in items:
         if item.role in ("literal", "newline"):
             literals.append((item.raw, item.start, item.end))
@@ -223,6 +277,7 @@ def parse_printf(text: str, dialect: FormatDialect = "compatible") -> PrintfPars
         assert spec is not None
         if item.role == "ambiguous":
             ambiguous.append(item)
+            sequence.append(("ambiguous", 0, spec.descriptor))
             if len(ambiguous) > MAX_AMBIGUOUS:
                 # 候選不再擴大，但之後的相對參照不能沿用之前確定的編號：標成不確定
                 saturated = True
@@ -237,14 +292,21 @@ def parse_printf(text: str, dialect: FormatDialect = "compatible") -> PrintfPars
             continue
         if spec.index_mode == "explicit":
             options: tuple[int, ...] = (spec.explicit_index or 0,)
+            sequence.append(("explicit", spec.explicit_index or 0, spec.descriptor))
         elif spec.index_mode == "relative":
             options = tuple(sorted(previous))
+            if options and previous_may_be_missing:
+                options = (0, *options)
+            sequence.append(("relative", 0, spec.descriptor))
         else:
             low += 1
             high += 1
             options = tuple(range(low, high + 1))
+            sequence.append(("ordinary", 0, spec.descriptor))
+        if spec.index_mode != "relative":
+            previous_may_be_missing = False
         if options:
-            previous = frozenset(options)
+            previous = frozenset(options) - {0}
         references.append(
             PrintfReference(
                 index=options[0] if options else 0,
@@ -264,6 +326,7 @@ def parse_printf(text: str, dialect: FormatDialect = "compatible") -> PrintfPars
         frozenset(ambiguous_descriptors),
         tuple(invalid),
         saturated,
+        tuple(sequence),
     )
 
 
@@ -327,8 +390,9 @@ class PrintfContract:
     ) -> tuple[UnmatchedArgument, ...]:
         groups: dict[tuple[int | None, str], list[PrintfReference]] = {}
         for item in side.references:
-            if not item.candidates:
-                continue  # 沒有前一個參數的相對參照：來源問題，另外提示
+            if not item.candidates or 0 in item.candidates:
+                # 沒有（或在某些解讀下沒有）前一個參數的相對參照：無法證明缺少，另外提示
+                continue
             if _may_match(item, side, other):
                 continue
             key = (item.index if item.exact else None, item.spec)
@@ -368,7 +432,7 @@ class PrintfContract:
     @cached_property
     def status(self) -> ContractStatus:
         has_references = bool(self.source.references or self.target.references)
-        if self.missing or self.extra:
+        if self.missing or self.extra or self.inconsistent:
             return "mismatch"
         if self.source.determined and self.target.determined:
             if not has_references:
@@ -380,6 +444,46 @@ class PrintfContract:
             return "uncertain" if self._source_problem else "equivalent"
         unmistakable = self.source.unmistakable or self.target.unmistakable
         return "uncertain" if has_references or unmistakable else "none"
+
+    @cached_property
+    def inconsistent(self) -> bool:
+        """有模糊寫法時，可證明兩側不存在任何一致的參數解讀（硬錯誤）。
+
+        逐一引用的比較（``missing``／``extra``）把各候選當成獨立；但同一個模糊寫法是否消耗
+        參數，會同時改變後面所有一般編號與相對參照。這裡列舉兩側實際可能的解讀，任一組解讀
+        相容就不是錯誤。相容的定義與逐一比較相同：一側每個確定引用的 (編號, 格式) 都出現在
+        另一側（確定引用或當成參數的模糊寫法）；模糊寫法本身是否保留不要求，次數不比較。
+
+        逐一比較已找到差異、兩側編號都確定，或超過列舉上限時回傳 False（不另外判定）。
+        """
+        if self.missing or self.extra or not self.has_ambiguity:
+            return False
+        sources = self.source.interpretations
+        targets = self.target.interpretations
+        if sources is None or targets is None:
+            return False
+        if len(sources) * len(targets) > MAX_INTERPRETATION_PAIRS:
+            return False
+        return not any(
+            source_required <= target_required | target_optional
+            and target_required <= source_required | source_optional
+            for source_required, source_optional in sources
+            for target_required, target_optional in targets
+        )
+
+    @property
+    def inconsistent_note(self) -> str:
+        if not self.inconsistent:
+            return ""
+        samples = "、".join(
+            dict.fromkeys(
+                item.raw for item in (*self.source.ambiguous, *self.target.ambiguous)
+            )
+        )
+        return (
+            f"參數編號在任何解讀下都對不上原文（已考慮「{samples}」是參數或一般文字的"
+            "所有情況）：請依原文參數的出現順序改用明確編號（%1$s、%2$d）並保留原格式"
+        )
 
     @property
     def _source_problem(self) -> bool:
