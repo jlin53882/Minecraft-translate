@@ -35,7 +35,67 @@ printf 參數契約由 `translation_tool/core/printf_contract.py` 解析與比�
 
 位置標示：缺少的標在原文、多出的標在譯文（`highlight_occurrences`）。該側同一標記的出現次數等於差異數時
 位置是確定的；`&` 色碼與自訂標記（`<tag>`）數量只差一部分時，標示全部候選位置並註明無法確定是哪一個。
-色碼與標記只比對數量，不檢查順序與開闔配對。
+色碼與一般標記只比對數量；已知成對標記的開闔順序與指令行的欄位位置另有結構檢查（見下方「結構檢查」）。
+
+## printf 格式（Java Formatter）
+
+printf 格式分三層，都是純 Python（執行時不需要 JDK）：
+
+| 模組 | 責任 |
+| --- | --- |
+| `translation_tool/core/java_format.py` | `parse_java_spec`：依 Java Formatter 語法 `%[編號$][旗標][寬度][.精度][t|T]conversion` 解析單一寫法為 `JavaSpec`，並依 Java 的檢查順序（編號 → 重複旗標 → 寬度 → 精度 → 各 conversion 的規則）回報靜態錯誤；`runtime_error`、`accepted_arg_types` 描述參數型別造成的執行期例外 |
+| `translation_tool/core/format_tokens.py` | `scan_text`：掃描整段文字，替每個 `%` 決定角色（`PercentRole`），`format_tokens` 回傳受保護的 token |
+| `translation_tool/core/printf_contract.py` | `parse_printf` 建立參數引用清單，`compare_printf_contract` 比較兩側的 `PrintfContract`；`simulate_printf` 供校對畫面預覽 |
+
+支援 conversion `b B h H s S c C d o x X e E f g G a A`、日期時間 `t`／`T` 與全部後綴、`%n`、`%%`、明確編號 `n$`（不推進未編號的計數）與相對參照 `<`（沿用前一個參數）。基準規格是 Java 17 與 21（Minecraft 1.18–1.20.4 跑 Java 17，1.20.5 起跑 Java 21）；Formatter 規格在 17、21、25 相同。
+
+### 方言
+
+`FormatDialect` 決定哪些寫法算格式：`compatible`（所有分析預設）、`java`（完整 Java 語法）、`minecraft`（原生 translatable 文字只支援 `%s`、`%n$s`、`%%`）。
+
+### 角色
+
+`scan_text` 為每個 `%` 指定 `PercentRole`：
+
+| 角色 | 意義 | 是否保護 |
+| --- | --- | --- |
+| `argument` | 參數引用 | 是 |
+| `literal`、`newline` | `%%`、`%n` | 是 |
+| `malformed` | 明顯是格式、但 Java 不接受（`%0$s`、`%1$q`、結尾的 `%1$`） | 是 |
+| `opaque` | 非 ASCII 數字編號，無法解析 | 是 |
+| `ambiguous` | 空白旗標等可能是一般文字的寫法（`50% de`、`%1$s% e`） | 否，帶入契約的不確定性 |
+| `invalid` | 未編號、Java 不接受、常見於一般文字（`%,x`） | 否，只產生提示 |
+
+不是格式的文字：`50%Speed`、`5% off`、`100%+damage`、`10%-20%`、網址的百分號編碼（`%20`、完整的 UTF-8 序列 `%E4%B8%AD`）。單獨出現的空白旗標寫法（`% d /`、`[% 5d]`）是 `argument`，接在字母或數字後、或後面接字母時是 `ambiguous`。
+
+### 契約與不確定性
+
+`compare_printf_contract` 回傳 `PrintfContract`：每個引用有一組候選參數編號，`ambiguous` 項目排在一般引用之前時會擴大該引用的候選。**硬錯誤只在每一種解讀都成立時才回報**（引用的每個候選（編號、描述）在另一側都不存在，或兩側都完全確定時描述／型別不同）；其餘改產生不阻擋的提示 `format_uncertain`。`ambiguous` 項目超過 `MAX_AMBIGUOUS`（16）時，候選不再擴大、也不做缺少證明，成本維持線性。
+
+受保護的 token（`%S`、`%n`、`%tY`、`%<s`、`%o`、`%h`、`%B` 等）原樣通過比對，刪除是硬錯誤。`%s %<s` 與 `%1$s %1$s` 等價。引用次數與順序提示（`argument_count`、`argument_order`）可同時出現；數量不同時，順序比較兩側共有描述各自第一次出現的先後。原文本身的問題（`%<s` 前面沒有參數、結尾的 `%3$`、`% s`、`%0.3f`）在譯文原樣保留時只產生原文側的 `format_uncertain`，不觸發 AI 重試。
+
+### 結構檢查
+
+`analyze_format_diagnostics` 另外檢查兩項結構（硬錯誤，標記類）：
+
+- 指令用法行的尖括號欄位依指令與子指令比對。指令行是去掉行首空白後以 `/` 開頭的行，可先有 Patchouli 巨集，或譯者加上、以冒號結尾的短標籤（`語法：/tbsiege <start|stop>`）；`https://` 不是指令行。欄位挪到別的指令時識別為 `slot-layout:<指令>`。
+- 已知成對標籤必須依序闔上：`<b><i>Text</i></b>` 寫成 `<b><i>文字</b></i>` 識別為 `tag-order:…`。
+
+### 與 AI 翻譯與品質旗標
+
+AI 翻譯送出前**不遮蔽** printf 參數，模型看到原樣文字，由共用的品質檢查（`lm_format_retry.quality_issues`，最終把關 `translation_issues`）判定；非阻擋提示不消耗 AI 重試，硬錯誤才帶 `format_issues` 重試。指南與 Patchouli 富文字仍使用既有的遮蔽。品質旗標的判定規則改變時遞增 `quality_flags.SCHEMA_VERSION`（目前為 `"17"`）；任何較舊版本標記的旗標都會在開啟資料庫時重算，內容、人工審核狀態與歷史不修改。
+
+### 校對畫面的參數對應面板
+
+`app/views/moddb/printf_mapping_panel.py` 的 `PrintfMappingPanel` 只讀取 `printf_contract`。為避免控制項數量隨參數成長，有上限：`MAX_ARGUMENT_ROWS`（40 個參數列與輸入框）、`MAX_ORDER_SPANS`（每側 60 段順序色塊）、`MAX_GRADE_LINES`（12 行硬錯誤／提示）、`MAX_PREVIEW_CHARS`（預覽 4000 字，截斷會註明）。超出的部分以「顯示其餘 N …」按鈕展開成一段可選取的文字，展開只重建面板、不重新分析。引用編號不確定的以 `[?]` 標示，`%n` 在預覽中顯示為換行，模擬值標示為「模擬參數，非遊戲實際傳入值」。
+
+### 官方 Formatter 對照測試
+
+- `tests/test_java_format_oracle.py` 透過 `tools/java_format_validator/`（`FormatOracle.java` 與 `oracle_client.py`）執行真正的 `java.util.Formatter`：比對 Python 預測的結果（成功或例外類別），並檢查把每個引用改寫成明確編號加標準化描述後，Java 的輸出完全相同。沒有 JDK 時略過，`REQUIRE_JAVA_ORACLE=1` 時改為失敗；`JAVA_ORACLE_PROFILE=full` 跑 12,000 個產生的案例（固定 seed 20261210）與固定案例。
+- `tests/test_format_properties.py` 使用 Hypothesis；`HYPOTHESIS_PROFILE=full` 時每個性質跑 2,000 個案例（derandomized）。
+- CI 的 `format-oracle` job（`.github/workflows/ci.yml`）在 JDK 17 與 21 跑對照測試，並跑完整的 Hypothesis 設定。
+
+第三方資料與授權見專案根目錄的 `THIRD_PARTY_NOTICES.md`。
 
 ## reset 政策
 
@@ -98,3 +158,14 @@ reset 數量不同，且符合任一情況：
 
 `tests/test_minecraft_format.py`（解析與 reset 政策）、`tests/test_minecraft_format_surfaces.py`
 （畫面高亮、旗標重算、批次比對）、`tests/test_moddb_stale_diagnostics.py`（編輯框與診斷對應同一份資料）。
+
+printf 格式：`tests/test_format_v2_matrix.py`（回歸矩陣）、`tests/test_format_v2_ai_flow.py`（以模擬 provider 驅動 AI 批次）、
+`tests/test_java_format_oracle.py`（真 Java Formatter 對照）、`tests/test_format_properties.py`（Hypothesis 性質測試）。
+執行方式：
+
+```text
+python -m pytest tests/test_format_v2_matrix.py tests/test_format_v2_ai_flow.py -q
+python -m pytest tests/test_java_format_oracle.py -q          # 需要 JDK，沒有時略過
+REQUIRE_JAVA_ORACLE=1 JAVA_ORACLE_PROFILE=full python -m pytest tests/test_java_format_oracle.py -q
+HYPOTHESIS_PROFILE=full python -m pytest tests/test_format_properties.py -q
+```
