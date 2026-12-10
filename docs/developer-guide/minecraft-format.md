@@ -25,11 +25,16 @@
 | 欄位 | 意義 | 是否阻擋 |
 | --- | --- | --- |
 | `diagnostics`、`guide_issues` | 佔位符、色碼、標記、換行、指南結構的差異；`has_issues` 為真 | 是 |
-| `advisory_items`（文字版 `advisories`） | 非阻擋提示，每項帶穩定類別 `FormatAdvisory.category`：`reset`（樣式疑點）、`argument_count`（參數引用次數變動）、`argument_order`（參數順序調換）、`format_uncertain`（printf 格式無法可靠解析） | 否 |
+| `advisory_items`（文字版 `advisories`） | 非阻擋提示，每項帶穩定類別 `FormatAdvisory.category`：`reset`（樣式疑點）、`argument_count`（參數引用次數變動）、`argument_order`（參數順序調換）、`format_uncertain`（printf 格式無法可靠解析）、`argument_conversion`（參數格式改為 %s）、`literal_percent`（新增字面百分號） | 否 |
 | `soft_newline_note` | 可重排換行的數量差異 | 否 |
 
 阻擋問題影響品質旗標（`mismatch`）、修復候選、沿用與輸出把關，以及人工儲存／審核的二次確認。
-`advisories` 只顯示在畫面（「需人工確認：【類別】…」），不影響上述任何一項，第一次讀取時才計算。參數相關的三種提示另有品質旗標位元（`argument_count`、`argument_order`、`format_uncertain`），可在條目清單篩選，與 `mismatch`／`consistent` 獨立。
+`advisories` 只顯示在畫面（「需人工確認：【類別】…」），不影響上述任何一項，第一次讀取時才計算。參數相關的提示另有品質旗標位元（`argument_count`、`argument_order`、`format_uncertain`、`argument_conversion`、`literal_percent`），可在條目清單篩選，與 `mismatch`／`consistent` 獨立。
+
+兩種格式改變只算提示：
+
+- `argument_conversion`：某個參數在原文只以純 `%d` 引用、譯文只以純 `%s` 引用（兩側編號都確定，見 `PrintfContract.conversions`）。`%s` 接受任何參數，遊戲照常顯示，但數字不再依地區格式化。反向（`%s` → `%d`）、帶旗標寬度精度（`%,d`、`%5d`）、其他 conversion，以及同一參數在任一側還有其他格式時，仍是硬錯誤；其他參數的差異照常回報（`%d %d` 寫成 `%s` 仍缺第 2 個參數）。
+- `literal_percent`：原文至少有一個參數引用，譯文在執行期範圍內多出字面 `%%`（`FormatDiagnosticsResult.added_literal_percent`）。原文的 `%%` 被刪除、原文沒有參數，或差異落在手冊範例文字中，仍是硬錯誤。
 
 printf 參數契約由 `translation_tool/core/printf_contract.py` 解析與比較（`parse_printf`、`compare_printf_contract`），`analyze_format_diagnostics` 在任一側含 `%` 時建立 `printf_contract`：契約等價時放寬 raw token 的差異並產生提示；契約不同而 raw token 沒有差異時（`%s %d` → `%d %s`）由 `printf_contract_diagnostics` 補上以 `%編號$格式` 識別的硬錯誤。AI 重試的 `token_issues_for_kind` 呼叫同一個函式，所以最終寫入檢查與重試判定一致。
 

@@ -65,7 +65,7 @@ from translation_tool.translation_db.quality import (
 # 4：<link;分類;顯示文字> 的顯示文字可翻譯
 # 3：獨立成行元件不含文字、段落空行不計文字首尾的空行
 # 2：指南條目的結構標記計入「格式不一致／一致」
-SCHEMA_VERSION = "18"
+SCHEMA_VERSION = "19"
 BITS = {
     "missing_translation": 1,
     "whitespace": 2,
@@ -77,6 +77,8 @@ BITS = {
     "argument_count": 128,
     "argument_order": 256,
     "format_uncertain": 512,
+    "argument_conversion": 1024,
+    "literal_percent": 2048,
 }
 # 生效譯文與非空原文逐字相同（「同原文」狀態與 AI 同原文重翻）；不是品質狀態，不在 BITS
 SAME_AS_SOURCE = 64
@@ -148,7 +150,7 @@ def compute(
     for status in ("missing_translation", "whitespace"):
         if matches_quality(source, translated, _FILTERS[status], key, kind=kind):
             flags |= BITS[status]
-    # 「不一致／一致」互斥，與三個參數提示共用一次格式分析
+    # 「不一致／一致」互斥，與參數提示共用一次格式分析
     # （結果與逐狀態呼叫 ``matches_quality`` 相同，見 ``_reference`` 與 ``verify``）
     statuses = format_flag_statuses(source, translated, kind=kind)
     for status in statuses:

@@ -23,6 +23,7 @@ from translation_tool.core.printf_contract import (
 )
 from translation_tool.translation_db import quality_flags
 from translation_tool.translation_db.quality import (
+    format_flag_statuses,
     token_issues_for_kind,
     translation_issues,
 )
@@ -1167,3 +1168,98 @@ def test_minecraft_indexed_percent_is_not_a_literal():
         assert [item.raw for item in parsed.malformed][-1].endswith("$%"), text
         assert all(token == "%%" for token, *_ in parsed.literals), text
     assert parse_printf("%%", "minecraft").literals
+
+
+@pytest.mark.parametrize(
+    ("source", "translated", "conversions"),
+    [
+        ("Rejected %d files", "已拒絕 %s 個檔案", {1}),
+        ("%d out of %d: %s", "已從 %2$s 項中選擇第 %1$s 項：%3$s", {1, 2}),
+        ("%d %s", "%s %s", {1}),
+        ("Lv %1$d", "等級 %<s", set()),  # 相對參照沒有前一個參數，不是同一個參數
+    ],
+)
+def test_plain_integer_to_string_is_an_advisory(source, translated, conversions):
+    contract = compare_printf_contract(source, translated)
+    assert set(contract.conversions) == conversions
+    if conversions:
+        assert contract.equivalent
+        assert not translation_issues(source, translated, kind="lang")
+        result = analyze_format_diagnostics(source, translated, kind="lang")
+        assert result.has_advisory("argument_conversion")
+        statuses = format_flag_statuses(source, translated, kind="lang")
+        assert {"consistent", "argument_conversion"} <= statuses
+
+
+@pytest.mark.parametrize(
+    ("source", "translated"),
+    [
+        ("%s", "%d"),  # 反向：%d 不接受字串
+        ("%,d", "%s"),  # 旗標、寬度、精度改變輸出
+        ("%5d", "%s"),
+        ("%.2f", "%s"),
+        ("%x", "%s"),
+        ("%d (%1$05d)", "%s"),  # 同一參數在原文還有其他格式
+        ("%d %d", "%s"),  # 第二個參數仍然缺少
+    ],
+)
+def test_other_conversion_changes_stay_hard_errors(source, translated):
+    assert translation_issues(source, translated, kind="lang")
+
+
+def test_conversion_does_not_hide_other_errors_on_the_same_string():
+    # 參數 2 只是 %d → %s，參數 1 的型別錯置照常回報
+    source, translated = "%s %d", "%d %s"
+    contract = compare_printf_contract(source, translated)
+    assert contract.conversions == {2}
+    assert contract.status == "mismatch"
+    assert translation_issues(source, translated, kind="lang")
+
+
+@pytest.mark.parametrize(
+    ("source", "translated", "added"),
+    [
+        (
+            "Percentiles: P50: %sms P95: %sms",
+            "百分位數：50%%：%s 毫秒，95%%：%s 毫秒",
+            2,
+        ),
+        ("%s", "%s %%%%", 2),
+    ],
+)
+def test_added_literal_percent_is_an_advisory(source, translated, added):
+    result = analyze_format_diagnostics(source, translated, kind="lang")
+    assert result.added_literal_percent == added
+    assert not result.diagnostics
+    assert result.has_advisory("literal_percent")
+    assert "literal_percent" in format_flag_statuses(source, translated, kind="lang")
+
+
+@pytest.mark.parametrize(
+    ("source", "translated", "kind"),
+    [
+        ("50%% off %s", "五折 %s", "lang"),  # 原文的 %% 被刪除
+        ("No arguments", "加上 %%", "lang"),  # 原文沒有參數：可能不經格式化
+        ("Use %s", "使用 %s 與 `50%%`", "guide"),  # 範例文字中的 %% 差異
+    ],
+)
+def test_other_literal_percent_changes_stay_hard_errors(source, translated, kind):
+    result = analyze_format_diagnostics(source, translated, kind=kind)
+    assert result.added_literal_percent == 0
+    assert result.diagnostics
+
+
+def test_advisory_projection_matches_advisory_items():
+    # 品質旗標的提示類別與畫面上的提示來自同一個分析結果
+    from translation_tool.translation_db.quality import printf_advisory_categories
+
+    for source, translated in [
+        ("Rejected %d files", "已拒絕 %s 個檔案"),
+        ("P50: %sms", "50%%：%s 毫秒"),
+        ("Crafted %s in %s", "已在 %2$s 內合成 %1$s"),
+        ("%1$s and %1$s", "%1$s 與 %1$s 與 %1$s"),
+        ("50% de chance: %s", "50% 機率：%s"),
+    ]:
+        result = analyze_format_diagnostics(source, translated, kind="lang")
+        items = {item.category for item in result.advisory_items} - {"reset"}
+        assert printf_advisory_categories(source, translated, kind="lang") == items

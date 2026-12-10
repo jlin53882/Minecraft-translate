@@ -49,8 +49,11 @@ SPECIES = [
     ("tip", "Energy usage"),
     ("tip2", " Spaced  name "),
 ]
-# 參數提示：順序調換、引用次數變動、無法可靠解析（都不是「不一致」），以及型別錯置（不一致）
+# 參數提示：順序調換、引用次數變動、無法可靠解析、格式改為 %s、新增字面百分號（都不是
+# 「不一致」），以及型別錯置（不一致）
 PRINTF = [
+    ("Rejected %d files", "已拒絕 %s 個檔案"),
+    ("Percentiles: P50: %sms", "百分位數：50%%：%s 毫秒"),
     ("Crafted %s in %s", "已在 %2$s 內合成 %1$s"),
     ("%1$s and %1$s", "%1$s 與 %1$s 與 %1$s"),
     ("50% de chance: %s", "50% 機率：%s"),
@@ -701,6 +704,46 @@ def test_whole_contract_flags_are_rebuilt_from_version_17(tmp_path):
     assert _content_snapshot(path) == before
 
 
+def test_conversion_and_literal_percent_flags_are_rebuilt_from_version_18(tmp_path):
+    """19 版把 %d → %s 與新增字面 %% 改成提示：18 版存的旗標開啟時重算，只改衍生欄位。"""
+    path = tmp_path / "stale-18.db"
+    first = TranslationDB(path)
+    first.ingest(
+        "1.21.1",
+        [
+            ScanItem(
+                KIND_LANG,
+                "foo",
+                "conv",
+                "Rejected %d files",
+                "已拒絕 %s 個檔案",
+                "",
+                SRC_AI,
+            ),
+            ScanItem(KIND_LANG, "foo", "pct", "P50: %sms", "50%%：%s 毫秒", "", SRC_AI),
+        ],
+    )
+    with first._tx() as conn:
+        conn.execute("UPDATE entry SET qflags=?", (quality_flags.BITS["mismatch"],))
+        conn.execute("UPDATE meta SET value='18' WHERE key='quality_schema_version'")
+    first.close()
+    before = _content_snapshot(path)
+
+    def keys(db, status) -> set[str]:
+        criteria = EntryFilter(version="1.21.1", quality=QualityFilter(status=status))
+        return {row.key for row in db.list_entries(criteria=criteria, limit=10)[0]}
+
+    reopened = TranslationDB(path)
+    try:
+        assert reopened.verify_quality_flags() == []
+        assert keys(reopened, "mismatch") == set()
+        assert keys(reopened, "argument_conversion") == {"conv"}
+        assert keys(reopened, "literal_percent") == {"pct"}
+    finally:
+        reopened.close()
+    assert _content_snapshot(path) == before
+
+
 def _content_snapshot(path) -> dict[str, list[tuple]]:
     """品質旗標以外的所有資料（衍生的旗標、品質索引、統計快取與 meta 不算）。"""
     conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
@@ -1120,7 +1163,7 @@ def test_reviewed_lang_glossary_matches_case_and_outer_space_variants(db):
 
 # 規則快照：判斷結果改變時這個測試會失敗。失敗代表已存的 entry.qflags 與新規則不一致，
 # 請遞增 quality_flags.SCHEMA_VERSION，並同步更新下面的版本與預期結果。
-_RULE_SNAPSHOT_VERSION = "18"
+_RULE_SNAPSHOT_VERSION = "19"
 _RULE_SNAPSHOT_CASES = (
     ("$(italic)HOT! DO NOT EAT$()", "$(italic)燙！請勿食用$()", "patchouli", False),
     ("A$(br2)B\n\n", "甲\n$(br2)乙", "patchouli", False),
@@ -1187,6 +1230,12 @@ _RULE_SNAPSHOT_CASES = (
     ("50% de chance: %s %d", "50% 機率：%2$s %2$d", "lang", True),
     ("50% de chance: %s %d", "50% 機率：%1$s %2$d", "lang", False),
     ("%<s", "50% de %<s", "lang", False),
+    # 純 %d 改為純 %s、原文有參數時新增字面 %%：只是提示（旗標版本 19）
+    ("Rejected %d files", "已拒絕 %s 個檔案", "lang", False),
+    ("Rejected %,d files", "已拒絕 %s 個檔案", "lang", True),
+    ("%s", "%d", "lang", True),
+    ("P50: %sms", "50%%：%s 毫秒", "lang", False),
+    ("No arguments", "加上 %%", "lang", True),
 )
 
 

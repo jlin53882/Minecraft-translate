@@ -23,6 +23,8 @@ QUALITY_ADVISORY_STATUSES: tuple[str, ...] = (
     "argument_count",
     "argument_order",
     "format_uncertain",
+    "argument_conversion",
+    "literal_percent",
 )
 QUALITY_TOKEN_CATEGORIES: tuple[str, ...] = (
     "all",

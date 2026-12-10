@@ -154,6 +154,8 @@ class AdvancedFilters:
                 ("argument_order", "參數順序調換（提示）"),
                 ("argument_count", "參數引用次數變動（提示）"),
                 ("format_uncertain", "格式無法可靠解析（提示）"),
+                ("argument_conversion", "參數格式改為 %s（提示）"),
+                ("literal_percent", "新增字面百分號（提示）"),
                 ("unknown_source", "原文未知"),
                 ("missing_translation", "尚無譯文"),
                 ("species_name", "疑似學名文字"),
