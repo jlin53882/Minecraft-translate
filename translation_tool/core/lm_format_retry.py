@@ -69,8 +69,13 @@ def quality_issues(source_item: dict, translated_text: str) -> list[str]:
     else:
         raw_translated = candidate
         shield_issues = []
-    issues = token_issues_for_kind(source_item.get("text"), candidate, kind=kind)
     raw_source = str(source_item.get("source_text") or "")
+    if shielded is not None and raw_source and not shield_issues:
+        # 保護標記都完整還原時，在原文空間比對：遮蔽會改變相鄰文字（``&a% d`` 遮蔽成
+        # ``$C0$% d`` 後，``% d`` 從可能是一般文字變成確定的參數），與最終把關不一致
+        issues = token_issues_for_kind(raw_source, raw_translated, kind=kind)
+    else:
+        issues = token_issues_for_kind(source_item.get("text"), candidate, kind=kind)
     # 最終寫入前的驗證（translation_issues）涵蓋色碼、自訂標記等更多類別；
     # 重試判定必須使用同一套規則，否則這些項目永遠不會被重試，卻在驗證時被擋下。
     final_gate = _final_gate_issues(source_item, raw_source, raw_translated, kind)

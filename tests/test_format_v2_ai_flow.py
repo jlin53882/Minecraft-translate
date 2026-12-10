@@ -144,3 +144,22 @@ def test_guide_shield_damage_is_retried_and_never_accepted(
     )
     # 重試仍錯：保留第一次的回應，由共用的快取閘門拒絕寫入（test_translate_flow_fixes）
     assert result[0]["text"] == broken
+
+
+def test_shield_context_does_not_turn_prose_percent_into_retry():
+    # 遮蔽把 ``&a% d`` 變成 ``$C0$% d``：原文空間的 ``% d`` 是可能的一般文字（不阻擋），
+    # 重試判定必須與還原後的最終把關一致，不能因遮蔽多消耗一次重試
+    from translation_tool.core.lm_format_retry import quality_issues
+    from translation_tool.translation_db.quality import translation_issues
+
+    source = "&a% d"
+    shielded = shield_text(source)
+    assert shielded.shields
+    item = _item(shielded.clean, 0, source_text=source, _shielded=shielded)
+    item["kind"] = "ftb_quests"
+    candidate = shielded.clean.replace("% d", "")
+    restored = "&a"
+    assert translation_issues(source, restored, kind="ftb_quests") == []
+    assert quality_issues(item, candidate) == []
+    # 保護標記遺失時仍在遮蔽空間判定並重試
+    assert quality_issues(item, "") != []

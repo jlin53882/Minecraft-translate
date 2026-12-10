@@ -647,6 +647,77 @@ def test_full_java_syntax_flags_are_rebuilt_from_older_versions(
         reopened.close()
 
 
+def _content_snapshot(path) -> dict[str, list[tuple]]:
+    """品質旗標以外的所有資料（衍生的旗標、品質索引、統計快取與 meta 不算）。"""
+    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    try:
+        tables = [
+            name
+            for (name,) in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' "
+                "AND name NOT LIKE 'sqlite_%' ORDER BY name"
+            )
+            if name not in ("meta", "stat_cache")
+            and "quality" not in name
+            and "qflag" not in name
+        ]
+        snapshot: dict[str, list[tuple]] = {}
+        for table in tables:
+            columns = [
+                row[1]
+                for row in conn.execute(f'PRAGMA table_info("{table}")')
+                if row[1] != "qflags"
+            ]
+            listed = ", ".join(f'"{column}"' for column in columns)
+            snapshot[table] = sorted(
+                conn.execute(f'SELECT {listed} FROM "{table}"').fetchall(), key=repr
+            )
+        return snapshot
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("stale_version", ["14", "15", "16"])
+def test_rebuild_from_older_versions_keeps_human_data_and_history(
+    tmp_path, stale_version
+):
+    """重建旗標只改衍生資料：原文、人工譯文、審核狀態、審核者與歷史完全不變。"""
+    path = tmp_path / f"keep-{stale_version}.db"
+    first = TranslationDB(path)
+    first.ingest(
+        "1.21.1",
+        [
+            ScanItem(KIND_LANG, "foo", "human", "Value %S", "數值", "", SRC_AI),
+            ScanItem(KIND_LANG, "foo", "ai", "%s %S", "%2$S %1$s", "", SRC_AI),
+        ],
+    )
+    rows = {row.key: row for row in first.list_entries("1.21.1", limit=10)[0]}
+    first.save_manual(rows["human"].id, "數值 %S", actor="tester")
+    first.review_manual(rows["human"].id, expected_zh_tw="數值 %S", actor="tester")
+    first.save_manual(rows["ai"].id, "%2$S %1$s 人工", actor="tester")
+    with first._tx() as conn:
+        conn.execute("UPDATE entry SET qflags=0")
+        conn.execute(
+            "UPDATE meta SET value=? WHERE key='quality_schema_version'",
+            (stale_version,),
+        )
+    first.close()
+    before = _content_snapshot(path)
+    assert any("history" in name for name in before) or len(before) > 1
+
+    reopened = TranslationDB(path)
+    try:
+        assert reopened.verify_quality_flags() == []
+        reviewed = {
+            row.key: row for row in reopened.list_entries("1.21.1", limit=10)[0]
+        }
+        assert reviewed["human"].zh_tw == "數值 %S"
+        assert reviewed["human"].review_status == "reviewed"
+    finally:
+        reopened.close()
+    assert _content_snapshot(path) == before
+
+
 def test_guide_link_breakage_is_mismatch_in_flags_pages_and_rows(db):
     """指南連結目標被改壞時，條目清單的「格式不一致」要列出它，不能顯示為「一致」。"""
     _seed(db)
