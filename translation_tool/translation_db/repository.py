@@ -73,6 +73,7 @@ from translation_tool.translation_db.history_retention import (
     prune_history_for_entries,
 )
 from translation_tool.translation_db.models import (
+    QUALITY_ADVISORY_STATUSES,
     AITranslationReplaceResult,
     BatchReplaceChange,
     BatchReplacePlan,
@@ -2487,6 +2488,10 @@ class TranslationDB(
             )
         if status == "consistent":
             return has_text
+        if status in QUALITY_ADVISORY_STATUSES:
+            return (
+                f"{has_text} AND (instr(e.en_us, '%') > 0 OR instr(f.zh_tw, '%') > 0)"
+            )
         if status == "mismatch":
             token_like = " OR ".join(
                 f"{column} GLOB {_TOKEN_CHAR_GLOB_SQL} OR instr({column}, char(10)) > 0"

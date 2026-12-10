@@ -75,3 +75,6 @@ config.json
 # === Scratch / test output ===
 subdir/
 .artifacts/
+
+# Hypothesis 範例資料庫
+.hypothesis/

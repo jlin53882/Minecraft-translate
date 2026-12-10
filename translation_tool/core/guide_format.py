@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from collections.abc import Iterator
 from dataclasses import dataclass
 
 from translation_tool.core.format_tokens import macro_end
@@ -15,6 +16,26 @@ from translation_tool.core.format_tokens import macro_end
 # 標籤必須以英文字母或 / 開頭；「<0°C = 0, >」這類比較符號文字不是標籤。
 _TAG = re.compile(r"<[A-Za-z/][^<>\n]*>")
 _LINK_TARGET = re.compile(r"\]\(([^)\n]*)\)")
+
+
+def _link_target_matches(line: str) -> Iterator[re.Match[str]]:
+    """與 ``_LINK_TARGET.finditer(line)`` 相同的結果（``line`` 不含換行）。
+
+    正規表示式會對每個 ``](`` 重新掃描到行尾，大量沒有閉合的 ``](`` 是平方級；
+    後面已經沒有 ``)`` 時，之後的 ``](`` 都不可能成功，直接結束。
+    """
+    position = line.find("](")
+    while position >= 0:
+        if line.find(")", position + 2) < 0:
+            return
+        match = _LINK_TARGET.match(line, position)
+        if match:
+            yield match
+            position = line.find("](", match.end())
+        else:
+            position = line.find("](", position + 1)
+
+
 # <link;分類;顯示文字[;start]>：第三欄是玩家看到的文字，可以翻譯；其餘欄位是硬結構。
 _LINK_TAG = re.compile(r"<link;([^;<>\n]*);[^<>\n]*?(;start)?>")
 _HEADING = re.compile(r"^\s{0,3}(#{1,6})\s")
@@ -157,7 +178,12 @@ def collect_guide_marks(text: str) -> tuple[GuideMark, ...]:
             (_TAG, "tag", 0),
             (_LINK_TARGET, "link", 1),
         ):
-            for match in pattern.finditer(content):
+            found = (
+                _link_target_matches(content)
+                if pattern is _LINK_TARGET
+                else pattern.finditer(content)
+            )
+            for match in found:
                 value = match.group(group)
                 if kind == "tag":
                     value = _tag_identity(value)

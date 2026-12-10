@@ -37,7 +37,7 @@ def editor_hint_notes(result: FormatDiagnosticsResult | None) -> list[str]:
         notes.append(result.soft_newline_note)
     if result.extra_guide_issues:
         notes.append("指南標記與原文不一致：" + "、".join(result.extra_guide_issues))
-    notes.extend(f"需人工確認：{note}" for note in result.advisories)
+    notes.extend(f"需人工確認：{item.display}" for item in result.advisory_items)
     return notes
 
 

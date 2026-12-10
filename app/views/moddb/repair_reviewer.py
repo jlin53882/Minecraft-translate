@@ -450,7 +450,7 @@ class RepairReviewer:
             self.format_status.color = C.GOLD
         elif diff_result.advisories:
             self.format_status.value = "格式檢查通過；需人工確認：" + "；".join(
-                diff_result.advisories
+                item.display for item in diff_result.advisory_items
             )
             self.format_status.color = C.GOLD
         else:

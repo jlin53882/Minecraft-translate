@@ -458,7 +458,9 @@ class VariantEditor:
                 notes.append(
                     "與這份原文的特殊字元不一致（流水線不會採用）：" + "、".join(issues)
                 )
-            notes.extend(f"需人工確認：{note}" for note in result.advisories)
+            notes.extend(
+                f"需人工確認：{item.display}" for item in result.advisory_items
+            )
         space = whitespace_note(text)
         if space:
             notes.append(space)

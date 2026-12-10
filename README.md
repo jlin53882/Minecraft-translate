@@ -192,4 +192,4 @@ uv run pytest -q --basetemp=.pytest-tmp\full -o cache_dir=.pytest-cache\full
 
 ## 授權
 
-MIT License，詳見 [`LICENSE`](LICENSE)。
+MIT License，詳見 [`LICENSE`](LICENSE)。第三方資料與授權說明見 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。

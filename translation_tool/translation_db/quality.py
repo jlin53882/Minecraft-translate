@@ -12,15 +12,16 @@ from translation_tool.core.format_diagnostics import (
     format_identifier_label,
     format_kind_policy,
     has_format_structure_marks,
-    relaxed_reset_identifiers,
 )
 from translation_tool.core.format_tokens import (
+    FormatDialect,
     format_token_spans,
     format_tokens,
     token_category,
 )
 from translation_tool.core.guide_format import guide_issues
 from translation_tool.translation_db.models import (
+    QUALITY_ADVISORY_STATUSES,
     QUALITY_TOKEN_CATEGORIES,
     QualityFilter,
     QualityIssueDelta,
@@ -56,19 +57,32 @@ def token_issues(source: str, translated: str) -> list[str]:
     return token_issues_for_kind(source, translated, kind="lang")
 
 
+# token 類診斷（AI 重試檢查的範圍）；標記與色碼由最終寫入檢查（``translation_issues``）負責
+_TOKEN_ISSUE_CATEGORIES = frozenset(
+    {"placeholder", "minecraft", "patchouli", "newline", "other"}
+)
+
+
 def token_issues_for_kind(
-    source: str, translated: str, *, kind: str | None = None
+    source: str,
+    translated: str,
+    *,
+    kind: str | None = None,
+    dialect: FormatDialect = "compatible",
 ) -> list[str]:
-    """Validate protected tokens while applying the kind newline policy."""
-    wanted = _token_counts_for_kind(source, kind)
-    actual = _token_counts_for_kind(translated, kind)
-    differing = {t for t in {*wanted, *actual} if wanted[t] != actual[t]}
-    for token in relaxed_reset_identifiers(
-        source or "", translated or "", differing, kind=kind
-    ):
-        wanted.pop(token, None)
-        actual.pop(token, None)
-    return _token_issues_from_counts(wanted, actual)
+    """AI 重試判定用的 token 問題（受保護 token 與 printf 參數契約）。
+
+    直接取自共用的 ``analyze_format_diagnostics``：reset 碼、參數換序的放寬與參數契約的
+    硬錯誤和最終寫入檢查完全相同，不另外維護一套規則。
+    """
+    result = analyze_format_diagnostics(
+        source or "", translated or "", kind=kind or "lang", dialect=dialect
+    )
+    return [
+        item.legacy_message
+        for item in result.diagnostics
+        if item.category in _TOKEN_ISSUE_CATEGORIES
+    ]
 
 
 def guide_structure_issues(
@@ -159,10 +173,11 @@ def repair_output_issues_for_kind(
     *,
     kind: str | None = None,
     allow_actual_newlines: bool = True,
+    dialect: FormatDialect = "compatible",
 ) -> list[str]:
     """Validate repair output with an explicit actual-newline policy."""
     result = analyze_format_diagnostics(
-        source, translated, kind=kind or "lang", repair=True
+        source, translated, kind=kind or "lang", repair=True, dialect=dialect
     )
     return [
         issue.legacy_message
@@ -181,6 +196,7 @@ def translation_issues(
     *,
     kind: str | None = None,
     repair: bool = False,
+    dialect: FormatDialect = "compatible",
 ) -> list[str]:
     """Return common format and Guide structure diagnostics as stable messages."""
     if repair:
@@ -189,8 +205,11 @@ def translation_issues(
             translated,
             kind=kind,
             allow_actual_newlines=True,
+            dialect=dialect,
         )
-    result = analyze_format_diagnostics(source, translated, kind=kind or "lang")
+    result = analyze_format_diagnostics(
+        source, translated, kind=kind or "lang", dialect=dialect
+    )
     return _result_messages(result, source)
 
 
@@ -263,10 +282,16 @@ _RESET_HINT_RE = re.compile(r"[§&][rR]")
 
 
 def _token_text_without_marks(text: str, kind: str) -> bool:
-    """一般 token 分析器的類型，且文字沒有格式符號、自訂標記或色碼。"""
-    return format_kind_policy(
-        kind
-    ).analyzer_name == "token" and not has_format_structure_marks(text or "")
+    """一般 token 分析器的類型，且文字沒有格式符號、自訂標記、色碼或尖括號。
+
+    譯文的尖括號欄位（``<關閉>``）會影響標記比對，即使不是 ASCII 標記也不能略過分析。
+    """
+    text = text or ""
+    return (
+        format_kind_policy(kind).analyzer_name == "token"
+        and "<" not in text
+        and not has_format_structure_marks(text)
+    )
 
 
 def format_quality_comparison(
@@ -333,6 +358,61 @@ def quality_state(
     return ("whitespace" if note else "consistent"), issues, note
 
 
+def printf_advisory_categories(
+    source: str, translated: str, *, kind: str | None = None
+) -> frozenset[str]:
+    """參數相關的非阻擋提示類別（次數變動、順序調換、無法可靠解析），一次分析取得全部。
+
+    沒有 ``%`` 時直接回傳空集合，不做完整分析。
+    """
+    if not source or not translated or ("%" not in source and "%" not in translated):
+        return frozenset()
+    result = analyze_format_diagnostics(source, translated, kind=kind or "lang")
+    return _contract_advisory_categories(result.printf_contract)
+
+
+def _contract_advisory_categories(contract) -> frozenset[str]:
+    """參數契約的提示類別（與 ``advisory_items`` 的參數部分相同），不計算 reset 提示。"""
+    if contract is None:
+        return frozenset()
+    categories = set()
+    if contract.count_changes:
+        categories.add("argument_count")
+    if contract.reordered:
+        categories.add("argument_order")
+    if contract.has_uncertainty:
+        categories.add("format_uncertain")
+    return frozenset(categories & set(QUALITY_ADVISORY_STATUSES))
+
+
+def format_flag_statuses(
+    source: str, translated: str, *, kind: str | None = None
+) -> frozenset[str]:
+    """品質旗標重算用：``mismatch`` 或 ``consistent``，加上參數提示類別，一次分析取得。
+
+    與 ``matches_quality`` 對這些狀態的判斷相同（含沒有任何格式標記時的快速路徑），
+    只是不必為每個狀態各分析一次。
+    """
+    if not source or not translated:
+        return frozenset()
+    policy = format_kind_policy(kind)
+    marked = policy.has_structured_marks or (
+        has_format_structure_marks(source) or has_format_structure_marks(translated)
+    )
+    if not marked and "%" not in source and "%" not in translated:
+        return frozenset({"consistent"})
+    result = analyze_format_diagnostics(source, translated, kind=kind or "lang")
+    mismatch = marked and bool(result.diagnostics or result.guide_issues)
+    advisories = _contract_advisory_categories(result.printf_contract)
+    return frozenset({"mismatch" if mismatch else "consistent", *advisories})
+
+
+def has_printf_advisory(
+    source: str, translated: str, category: str, *, kind: str | None = None
+) -> bool:
+    return category in printf_advisory_categories(source, translated, kind=kind)
+
+
 def matches_quality(
     source: str,
     translated: str,
@@ -355,6 +435,8 @@ def matches_quality(
         return bool(source) and not translated
     if status == "whitespace":
         return bool(translated) and bool(whitespace_note(translated))
+    if status in QUALITY_ADVISORY_STATUSES:
+        return has_printf_advisory(source, translated, status, kind=kind)
     if status not in {"consistent", "mismatch"} or not source or not translated:
         return False
 

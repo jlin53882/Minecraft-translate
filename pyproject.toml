@@ -19,6 +19,7 @@ dependencies = [
 
 [dependency-groups]
 dev = [
+    "hypothesis>=6.170",
     "playwright>=1.63.0",
     "pytest>=9.0.2",
     "pytest-xdist>=3.8.0",
@@ -27,7 +28,7 @@ dev = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-norecursedirs = ["backups"]
+norecursedirs = ["backups", ".hypothesis"]
 pythonpath = ["."]
 
 [tool.ruff]

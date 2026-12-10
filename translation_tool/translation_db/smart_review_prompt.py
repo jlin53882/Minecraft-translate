@@ -45,7 +45,7 @@ SMART_REVIEW_SYSTEM_PROMPT = """你是 Minecraft 繁體中文翻譯的本地校�
 5. 每筆都必須提供非空且具體的 reason，不可填空字串、null、「無」、「N/A」、只有標點或泛稱。suggest_revision 要指出原文／目前譯文哪裡造成語意或專有名詞錯誤，以及建議如何修正；不能只寫「翻譯錯誤」、「更自然」或「建議優化」。
 6. no_change 要說明原文與目前譯文為何可以保留，至少指出可核對的詞句或語意；suggest_revision 要在 reason 中引用可核對的原文或目前譯文片段；needs_context 要明確指出仍缺少哪一項資料。
 7. needs_context 要說明缺少什麼本地資料；沒有可靠佐證時不得寫成「已確認」或宣稱查過網路。
-8. 保留 Minecraft § 格式碼、佔位符、Patchouli／指南結構與原文語意。
+8. 保留 Minecraft § 格式碼、佔位符、Patchouli／指南結構與原文語意；printf 參數換序要改用明確編號（%2$s）並保留原格式。
 9. evidence_ids 只能引用該筆 context 中已有的 id；沒有引用時使用空陣列。衝突 evidence 不可當成唯一正解。
 10. 輸出前逐筆自我檢查：reason 非空、decision 與 suggested_zh_tw 相符、reason 能支持 decision，且 evidence_ids 都存在於該筆 context。
 """
@@ -60,7 +60,7 @@ SMART_REVIEW_REPAIR_SYSTEM_PROMPT = """你是 Minecraft 繁體中文翻譯的本
 4. no_change 的 suggested_zh_tw 必須是空字串；suggest_revision 必須提供不同且通過格式檢查的完整繁體中文；needs_context 的 suggested_zh_tw 必須是空字串。
 5. suggest_revision 的 reason 必須指出原文或目前譯文中可核對的差異；不確定時使用 needs_context，不得補造外部資料。
 6. evidence_ids 只能引用該筆 context 已有的 id，不能新增或猜測 id。
-7. 保留 Minecraft § 格式碼、佔位符、Patchouli／指南結構與原文語意。
+7. 保留 Minecraft § 格式碼、佔位符、Patchouli／指南結構與原文語意；printf 參數換序要改用明確編號（%2$s）並保留原格式。
 8. 輸出前逐筆檢查所有 required 欄位、reason、suggested_zh_tw 與 evidence_ids；只回傳 JSON，不要 Markdown 或額外說明。
 """
 
