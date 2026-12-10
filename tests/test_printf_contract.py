@@ -1138,3 +1138,32 @@ def test_retry_and_final_gate_share_the_item_dialect():
     strict = {**item, "_format_dialect": "java"}
     issues = quality_issues(strict, "文件")
     assert issues and any("%20f" in issue for issue in issues)
+
+
+def test_cache_and_db_hits_use_the_item_dialect():
+    # 快取與資料庫命中走 cache_quality_issues，與 AI 重試、最終寫入檢查讀同一個方言
+    from translation_tool.core.lm_translator_shared_cache import cache_quality_issues
+
+    source = "Docs: https://example.com/my%20file"
+    item = {"text": source, "source_text": source, "_kind": "lang"}
+    assert cache_quality_issues(item, "文件") == []
+    strict = {**item, "_format_dialect": "java"}
+    assert any("%20f" in issue for issue in cache_quality_issues(strict, "文件"))
+    assert quality_issues(strict, "文件")
+
+
+def test_moddb_write_back_uses_the_item_dialect():
+    from app.services_impl.moddb_translate_service import _quality_issues_for_item
+
+    source = "Docs: https://example.com/my%20file"
+    item = {"_kind": "lang", "_format_dialect": "java"}
+    assert _quality_issues_for_item(item, source, "文件")
+    assert not _quality_issues_for_item({"_kind": "lang"}, source, "文件")
+
+
+def test_minecraft_indexed_percent_is_not_a_literal():
+    for text in ("%1$%", "%0$%", "%s %1$%"):
+        parsed = parse_printf(text, "minecraft")
+        assert [item.raw for item in parsed.malformed][-1].endswith("$%"), text
+        assert all(token == "%%" for token, *_ in parsed.literals), text
+    assert parse_printf("%%", "minecraft").literals

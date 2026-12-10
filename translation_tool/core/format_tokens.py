@@ -291,7 +291,7 @@ _MINECRAFT_FORMAT_RE = re.compile(r"%(?:([0-9]+)\$)?([A-Za-z%]|$)")
 def _classify_minecraft(scan: str, position: int) -> PercentItem:
     """Minecraft 原生 translatable（語系載入後）：每個 ``%`` 都是格式寫法。
 
-    只有 ``%s``、``%n$s``（n ≥ 1）是參數、``%%`` 是字面百分號。其他字母（``%d``、``%n``）
+    只有 ``%s``、``%n$s``（n ≥ 1）是參數、``%%`` 是字面百分號（``%1$%`` 不是）。其他字母（``%d``、``%n``）
     是不支援的格式；不成格式的 ``%``（``%5d``、``%<s``、``50% de``）會讓整個翻譯格式失效，
     兩者都是 malformed。不模擬各版本載入語系檔時的預處理。
     """
@@ -301,7 +301,7 @@ def _classify_minecraft(scan: str, position: int) -> PercentItem:
         raw = spec.raw if spec.conversion else "%"
         return PercentItem("malformed", raw, position, position + len(raw), spec)
     raw, conversion = native.group(0), native.group(2)
-    if conversion == "%":
+    if raw == "%%":  # 帶編號的 ``%1$%`` 不是字面百分號
         return PercentItem("literal", raw, position, native.end(), spec)
     index = native.group(1)
     if conversion == "s" and (index is None or int(index) > 0):

@@ -11,7 +11,10 @@ from dataclasses import dataclass
 from typing import Any
 
 from translation_tool.core.lm_config_rules import value_fully_translated
-from translation_tool.core.lm_format_policy import kind_for_item
+from translation_tool.core.lm_format_policy import (
+    format_dialect_for_item,
+    kind_for_item,
+)
 from translation_tool.core.source_locale import normalize_source_locale
 from translation_tool.plugins.shared.rich_text_shield import (
     inspect_shielded_translation,
@@ -135,7 +138,10 @@ def cache_quality_issues(
     else:
         shield_issues = []
     return shield_issues + translation_issues(
-        str(item.get("source_text") or ""), candidate, kind=kind
+        str(item.get("source_text") or ""),
+        candidate,
+        kind=kind,
+        dialect=format_dialect_for_item(item),
     )
 
 

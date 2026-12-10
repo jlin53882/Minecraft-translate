@@ -50,6 +50,7 @@ from translation_tool.core.lm_batch_planner import (
     group_items_by_batch_key,
 )
 from translation_tool.core.lm_config_rules import get_translation_provider
+from translation_tool.core.lm_format_policy import format_dialect_for_item
 from translation_tool.core.lm_moddb_context import attach_moddb_context
 from translation_tool.core.lm_translator_main import (
     estimate_batch_fixed_input_tokens,
@@ -761,7 +762,7 @@ def _quality_issues_for_item(
 ) -> list[str] | tuple[str, ...]:
     """Normalize the shared quality rejection before Mod DB write-back."""
     issues = item.get("_quality_issues") or translation_issues(
-        source, text, kind=item.get("_kind")
+        source, text, kind=item.get("_kind"), dialect=format_dialect_for_item(item)
     )
     if item.get("_cache_rejected") and not issues:
         return ("格式驗證失敗",)
@@ -1052,6 +1053,7 @@ def _translate_rows(
                 str(item.get("source_text") or ""),
                 str(item.get("text") or ""),
                 kind=item.get("_kind"),
+                dialect=format_dialect_for_item(item),
             )
             if issues:
                 item = {
