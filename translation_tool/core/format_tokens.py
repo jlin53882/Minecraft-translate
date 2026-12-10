@@ -9,6 +9,7 @@ creating a core-to-database dependency cycle.
 from __future__ import annotations
 
 import re
+from bisect import bisect_left
 from collections import Counter
 from dataclasses import dataclass
 from functools import lru_cache
@@ -296,17 +297,48 @@ _TOOLTIP_TOKEN = "$(t:…)"
 
 
 def macro_end(text: str, start: int) -> int | None:
-    depth = 1
-    for i in range(start, len(text)):
-        char = text[i]
-        if char == "(":
-            depth += 1
-        elif char == ")":
-            depth -= 1
-            if depth == 0:
-                return i + 1
-    first = text.find(")", start)
-    return None if first < 0 else first + 1
+    """``text[start - 1]`` 的 ``(`` 開始的巨集結尾：配對的 ``)`` 之後；沒有配對時取第一個 ``)``。"""
+    if start <= 0 or text[start - 1] != "(":
+        depth = 1
+        for i in range(start, len(text)):
+            char = text[i]
+            if char == "(":
+                depth += 1
+            elif char == ")":
+                depth -= 1
+                if depth == 0:
+                    return i + 1
+        first = text.find(")", start)
+        return None if first < 0 else first + 1
+    pairs, closes = _paren_index(text)
+    close = pairs.get(start - 1)
+    if close is not None:
+        return close + 1
+    slot = bisect_left(closes, start)
+    return closes[slot] + 1 if slot < len(closes) else None
+
+
+@lru_cache(maxsize=8)
+def _paren_index(text: str) -> tuple[dict[int, int], list[int]]:
+    """整段文字的括號配對（``(`` 位置 → ``)`` 位置）與所有 ``)`` 的位置。
+
+    每個巨集共用同一次掃描，大量沒有閉合的 ``$(`` 也是線性時間。
+    """
+    pairs: dict[int, int] = {}
+    closes: list[int] = []
+    stack: list[int] = []
+    for match in _PAREN_RE.finditer(text):
+        position = match.start()
+        if match.group(0) == "(":
+            stack.append(position)
+        else:
+            closes.append(position)
+            if stack:
+                pairs[stack.pop()] = position
+    return pairs, closes
+
+
+_PAREN_RE = re.compile(r"[()]")
 
 
 def _normalize_token(raw: str) -> str:
@@ -364,21 +396,34 @@ def _utf8_escape_end(text: str, position: int, limit: int) -> int | None:
     if lead is None:
         return None
     byte = int(text[position + 1 : position + 3], 16)
-    if 0xC2 <= byte <= 0xDF:
-        follow = 1
-    elif 0xE0 <= byte <= 0xEF:
-        follow = 2
-    elif 0xF0 <= byte <= 0xF4:
-        follow = 3
-    else:
+    ranges = _UTF8_FOLLOW.get(byte)
+    if ranges is None:
         return None
     end = position + 3
-    for _ in range(follow):
+    for low, high in ranges:
         part = _URL_ESCAPE_RE.match(text, end, limit)
-        if part is None or not 0x80 <= int(text[end + 1 : end + 3], 16) <= 0xBF:
+        if part is None or not low <= int(text[end + 1 : end + 3], 16) <= high:
             return None
         end += 3
     return end
+
+
+def _utf8_follow_ranges() -> dict[int, tuple[tuple[int, int], ...]]:
+    """合法 UTF-8 每個開頭位元組之後各位元組的範圍（RFC 3629，排除過長編碼與 surrogate）。"""
+    tail = (0x80, 0xBF)
+    table: dict[int, tuple[tuple[int, int], ...]] = {}
+    for byte in range(0xC2, 0xE0):
+        table[byte] = (tail,)
+    for byte in range(0xE0, 0xF0):
+        second = {0xE0: (0xA0, 0xBF), 0xED: (0x80, 0x9F)}.get(byte, tail)
+        table[byte] = (second, tail)
+    for byte in range(0xF0, 0xF5):
+        second = {0xF0: (0x90, 0xBF), 0xF4: (0x80, 0x8F)}.get(byte, tail)
+        table[byte] = (second, tail, tail)
+    return table
+
+
+_UTF8_FOLLOW = _utf8_follow_ranges()
 
 
 # 只有 conversion 字母的格式寫法（``%d``、``%E``）

@@ -185,6 +185,15 @@ def test_long_inputs_stay_linear():
         start = time.perf_counter()
         analyze_format_diagnostics(text, text[::-1], kind="lang")
         assert time.perf_counter() - start < 0.5, text[:10]
+    # 沒有閉合的連結目標與巨集：每個開頭都重新掃描到結尾時是平方級
+    for text, kind in (
+        ("](" * 20000 + " %s", "guide"),
+        (" $(" * 20000 + " %s", "patchouli"),
+        ("```x\n\n" * 5000, "guide"),  # 每段都是沒有結尾的圍欄開頭
+    ):
+        start = time.perf_counter()
+        analyze_format_diagnostics(text, text, kind=kind)
+        assert time.perf_counter() - start < 0.5, (text[:10], kind)
 
 
 # ---------- 模擬預覽 ----------

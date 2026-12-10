@@ -210,7 +210,9 @@ def parse_printf(text: str, dialect: FormatDialect = "compatible") -> PrintfPars
         if item.role == "ambiguous":
             ambiguous.append(item)
             if len(ambiguous) > MAX_AMBIGUOUS:
+                # 候選不再擴大，但之後的相對參照不能沿用之前確定的編號：標成不確定
                 saturated = True
+                previous = previous | frozenset(range(low + 1, high + 2))
                 continue
             candidates = range(low + 1, high + 2)
             ambiguous_descriptors.update(

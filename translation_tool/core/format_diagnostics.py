@@ -574,11 +574,22 @@ def _display_slot_lines(text: str, *, source_side: bool) -> list[list[str]]:
                 continue
             if command:
                 slots.append(slot)
-            elif slot == stripped and (not source_side or slot[1:2].isupper()):
-                # 原文的單一標籤只在以大寫開頭時（顯示用的字詞，不是 ``<player>`` 這類
-                # 小寫識別字或執行期佔位符）才算；譯文端只要保留外部尖括號
+            elif slot == stripped and (not source_side or _display_word(slot)):
+                # 原文的單一標籤只在像顯示用字詞時（大寫開頭，不是 ``<player>`` 這類小寫
+                # 識別字、``<TargetName>``／``<ITEM_ID>`` 這類程式識別字）才算；譯文端只要
+                # 保留外部尖括號
                 slots.append(slot)
     return lines
+
+
+# 程式識別字的特徵：小寫後接大寫（camelCase）、底線或數字
+_IDENTIFIER_HINT_RE = re.compile(r"[a-z][A-Z]|[_0-9]")
+
+
+def _display_word(slot: str) -> bool:
+    """單一尖括號標籤 ``slot`` 看起來是顯示用字詞（``<Desligado>``、``<ON>``）。"""
+    content = slot[1:-1]
+    return content[:1].isupper() and _IDENTIFIER_HINT_RE.search(content) is None
 
 
 def _slot_layout(
@@ -627,7 +638,8 @@ def _slot_layout_differences(
     differences = [
         (name, source_named.get(name, []), target_named.get(name, []))
         for name in sorted(shared, key=lambda item: item or "")
-        if source_named.get(name, []) != target_named.get(name, [])
+        # 同名指令的各行可以整行換序：比較各行形狀的多重集合
+        if sorted(source_named.get(name, [])) != sorted(target_named.get(name, []))
     ]
     if source_rest != target_rest:
         differences.append((None, source_rest, target_rest))
@@ -1294,32 +1306,42 @@ _BACKTICK_RUN_RE = re.compile(r"`+")
 
 
 def _link_target_regions(text: str) -> list[tuple[int, int]]:
-    """連結目標 ``](...)`` 的範圍：目標內成對的括號與跳脫的括號不結束目標，不跨行。"""
+    """連結目標 ``](...)`` 的範圍：目標內成對的括號與跳脫的括號不結束目標，不跨行。
+
+    目標的結尾就是 ``](`` 的 ``(`` 配對到的 ``)``：整段只做一次括號配對，大量沒有閉合的
+    ``](`` 也是線性時間。
+    """
+    pairs = _markdown_paren_pairs(text)
     regions: list[tuple[int, int]] = []
     start = text.find("](")
     while start >= 0:
-        depth, position, end = 0, start + 2, None
-        while position < len(text):
-            char = text[position]
-            if char == "\\":
-                position += 2
-                continue
-            if char == "\n":
-                break
-            if char == "(":
-                depth += 1
-            elif char == ")":
-                if depth == 0:
-                    end = position + 1
-                    break
-                depth -= 1
-            position += 1
-        if end is None:
+        close = pairs.get(start + 1)
+        if close is None:
             start = text.find("](", start + 2)
             continue
-        regions.append((start, end))
-        start = text.find("](", end)
+        regions.append((start, close + 1))
+        start = text.find("](", close + 1)
     return regions
+
+
+# 括號配對時要看的字元：跳脫序列（連同被跳脫的字元一起略過）、括號與換行
+_MARKDOWN_PAREN_RE = re.compile(r"\\.|[()\n]", re.DOTALL)
+
+
+def _markdown_paren_pairs(text: str) -> dict[int, int]:
+    """同一行內 ``(`` 位置 → 配對的 ``)`` 位置；跳脫的括號不算，換行清空未配對的 ``(``。"""
+    pairs: dict[int, int] = {}
+    stack: list[int] = []
+    for match in _MARKDOWN_PAREN_RE.finditer(text):
+        char = match.group(0)
+        if char == "(":
+            stack.append(match.start())
+        elif char == ")":
+            if stack:
+                pairs[stack.pop()] = match.start()
+        elif char == "\n":
+            stack.clear()
+    return pairs
 
 
 _BLANK_LINE_RE = re.compile(r"\n[ \t]*\n")
@@ -1333,6 +1355,63 @@ def _escaped(text: str, position: int) -> bool:
     return count % 2 == 1
 
 
+def _at_line_start(text: str, start: int) -> bool:
+    """``text[start]`` 前面同一行只有最多三個空白（只看前四個字元，不回頭掃整行）。"""
+    window = text[max(0, start - 4) : start]
+    newline = window.rfind("\n")
+    if newline >= 0:
+        window = window[newline + 1 :]
+    elif start > 3:
+        return False
+    return not window.strip(" ")
+
+
+# 圍欄結尾那段反引號之後，同一行只能有空白
+_FENCE_REST_RE = re.compile(r"[ \t]*(?:\r?\n|\Z)")
+
+
+class _Fences:
+    """圍欄程式碼區塊的開頭與結尾配對。
+
+    開頭是行首三個以上的反引號；結尾是之後行首、長度不短於開頭、同一行後面只有空白的
+    反引號。沒有結尾時不當成圍欄（照行內程式碼規則處理）。可以當結尾的反引號先列好，
+    並記錄每個位置之後最長的結尾：找不到結尾時立即知道，找得到時掃過的範圍不會重複。
+    """
+
+    def __init__(self, text: str, runs: list[tuple[int, int]]) -> None:
+        self._text = text
+        self._runs = runs
+        self._closers = [
+            number
+            for number, (start, end) in enumerate(runs)
+            if end - start >= 3
+            and _at_line_start(text, start)
+            and _FENCE_REST_RE.match(text, end)
+        ]
+        longest = 0
+        self._longest_after = [0] * (len(self._closers) + 1)
+        for slot in range(len(self._closers) - 1, -1, -1):
+            start, end = runs[self._closers[slot]]
+            longest = max(longest, end - start)
+            self._longest_after[slot] = longest
+
+    def close(self, number: int) -> int | None:
+        """``runs[number]`` 是圍欄的開頭時回傳結尾那段反引號的編號，否則回傳 None。"""
+        start, end = self._runs[number]
+        length = end - start
+        if length < 3 or not _at_line_start(self._text, start):
+            return None
+        slot = bisect_right(self._closers, number)
+        if self._longest_after[slot] < length:
+            return None
+        while True:
+            later = self._closers[slot]
+            close_start, close_end = self._runs[later]
+            if close_end - close_start >= length:
+                return later
+            slot += 1
+
+
 def _code_span_regions(text: str) -> list[tuple[int, int]]:
     """行內程式碼的範圍：開闔反引號數量相同，可以跨行但不跨空白行（段落）。
 
@@ -1344,10 +1423,17 @@ def _code_span_regions(text: str) -> list[tuple[int, int]]:
     for number, (start, end) in enumerate(runs):
         by_length.setdefault(end - start, []).append(number)
     blanks = [match.start() for match in _BLANK_LINE_RE.finditer(text)]
+    fences = _Fences(text, runs)
     regions: list[tuple[int, int]] = []
     number = 0
     while number < len(runs):
         start, end = runs[number]
+        fence = fences.close(number)
+        if fence is not None:
+            # 圍欄程式碼區塊可以包含空白行，到同樣長度以上、單獨一行的反引號結束
+            regions.append((start, runs[fence][1]))
+            number = fence + 1
+            continue
         if _escaped(text, start):
             # ``\``` 的第一個反引號是字面字元，不能開啟程式碼（結束的反引號不受跳脫影響）
             start += 1

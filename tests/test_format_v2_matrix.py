@@ -169,8 +169,8 @@ MATRIX = [
         KUBEJS,
     ),
     # 同名指令出現多次：欄位數各自比對
-    ("/tp <a>\n/tp <a> <b>", "/tp <a> <b>\n/tp <a>", OK, (), (), KUBEJS),
-    ("/tp <a>\n/tp <a> <b>", "/tp <a> <b>\n/tp <a> <b>", NOT_OK, (), (), KUBEJS),
+    ("/tp <a>\n/tp <a> <c>", "/tp <a> <c>\n/tp <a>", OK, (), (), KUBEJS),
+    ("/tp <a>\n/tp <a> <c>", "/tp <a> <c>\n/tp <a> <c>", NOT_OK, (), (), KUBEJS),
     # 同一指令的子指令之間移動欄位
     (
         "/time set <value>\n/time add",
@@ -205,6 +205,26 @@ MATRIX = [
     ("<player>", "<玩家>", NOT_OK, (), (), ("lang", "kubejs_lang")),
     ("<b><i>Text</i></b>", "<b><i>文字</b></i>", HARD, (), (), ("lang", "kubejs_lang")),
     ("<b><i>Text</i></b>", "<b><i>文字</i></b>", OK, (), (), ("lang", "kubejs_lang")),
+    # 程式識別字樣式的單一標籤不是顯示欄位
+    ("<TargetName>", "<PlayerName>", HARD, (), (), KUBEJS),
+    ("<ITEM_ID>", "<物品>", HARD, (), (), KUBEJS),
+    ("<ON>", "<開>", OK, (), (), KUBEJS),
+    # ---- Guide：圍欄程式碼可以包含空白行 ----
+    ("```\n%s\n\n%d\n```\n%s", "```\n%s\n\n%d\n```\n%1$s", OK, (), (), ("guide",)),
+    ("```\n%s\n\n%d\n```\n%s", "```\n%s\n\n%d\n```\n%d", HARD, (), (), ("guide",)),
+    # ---- 網址：非法的 UTF-8 編碼（過長、surrogate）不當成編碼位元組 ----
+    ("https://x/%E0%80%80", "https://x/", HARD, (), (), LANG),
+    ("https://x/%ED%A0%80", "https://x/", HARD, (), (), LANG),
+    ("https://x/%F0%9F%98%80", "https://x/", OK, (), (), LANG),
+    # ---- 模糊寫法超過上限後的相對參照 ----
+    (
+        "50% de " * 16 + "%1$s 50% de %<s",
+        "50% de " * 16 + "%1$s 50% de %17$s",
+        UNCERTAIN,
+        (),
+        (),
+        LANG,
+    ),
 ]
 
 
