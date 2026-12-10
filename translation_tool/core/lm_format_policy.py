@@ -8,6 +8,7 @@ from collections.abc import Iterable
 from typing import Any
 
 from translation_tool.core.guide_format import format_spec
+from translation_tool.core.printf_contract import parse_printf
 
 # These are stable DB wire values.  Keep this low-level policy module free of
 # ``translation_db`` imports: that package eagerly imports its repository and
@@ -41,6 +42,14 @@ FORMAT_POLICY_PROMPT = r"""以下格式契約優先於前文任何互相衝突�
 - 不可自行新增大量換行，也不可刪除或合併硬結構。
 - 不可把實際換行轉成文字形式的 \n，也不可把文字形式的 \n 轉成實際換行。
 - 只回傳結構化 JSON，不要輸出說明文字。
+"""
+
+PRINTF_FORMAT_POLICY_PROMPT = r"""【printf 參數契約（程式驗證的硬性規則）】
+- 未編號的參數依出現順序對應第 1、2、3… 個參數；%2$s 指定第 2 個參數；%<s 沿用前一個參數。
+- 每個參數的格式描述必須與原文相同：旗標、寬度、精度、conversion 與大小寫都不能改（%5.2f 不能寫成 %f，%,d 不能寫成 %d，%S 不能寫成 %s）。
+- 中文語序需要調換參數時，改用明確編號並保留原格式，例如 Crafted %s in %s → 已在 %2$s 內合成 %1$s；不可只交換未編號的寫法（%s %d → %d %s 會讓參數型別對調）。
+- 不可刪除原文的任何參數，也不可新增原文沒有的參數編號；%%（字面百分號）與 %n（換行）的數量要保留。
+- 原文的一般百分比文字（如 50% 機率）照常翻譯。
 """
 
 STRUCTURED_FORMAT_POLICY_PROMPT = r"""【Guide/Patchouli 結構補充契約】
@@ -121,6 +130,8 @@ def format_policy_for_items(
     )
 
     sections = [FORMAT_POLICY_PROMPT]
+    if any(_has_printf(item) for item in values):
+        sections.append(PRINTF_FORMAT_POLICY_PROMPT)
     if has_guide_route:
         sections.extend(
             [STRUCTURED_FORMAT_POLICY_PROMPT, PATCHOULI_SEMANTIC_FORMAT_POLICY_PROMPT]
@@ -130,6 +141,15 @@ def format_policy_for_items(
     if has_lang_route:
         sections.append(LANG_SEMANTIC_FORMAT_POLICY_PROMPT)
     return "\n".join(sections)
+
+
+def _has_printf(item: dict[str, Any]) -> bool:
+    """項目原文是否有 printf 參數、``%%`` 或 ``%n``（只有一般百分比文字時不算）。"""
+    source = str(item.get("source_text") or item.get("text") or "")
+    if "%" not in source:
+        return False
+    parsed = parse_printf(source)
+    return bool(parsed.references or parsed.literals)
 
 
 def kind_for_item(item: dict[str, Any]) -> str | None:
@@ -221,6 +241,7 @@ __all__ = [
     "KIND_LANG",
     "LANG_SEMANTIC_FORMAT_POLICY_PROMPT",
     "PATCHOULI_SEMANTIC_FORMAT_POLICY_PROMPT",
+    "PRINTF_FORMAT_POLICY_PROMPT",
     "STRUCTURED_FORMAT_POLICY_PROMPT",
     "STRUCTURED_KINDS",
     "build_payload_item",

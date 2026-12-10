@@ -1094,3 +1094,20 @@ def test_reviewed_lang_glossary_is_injected_for_every_translation_profile() -> N
         assert "Copper Gate → 銅製閘門" in build_translation_prompt(
             "基礎", [{**item}], profile=profile
         ), profile
+
+
+def test_printf_policy_is_added_only_for_printf_items() -> None:
+    from translation_tool.core.lm_format_policy import PRINTF_FORMAT_POLICY_PROMPT
+
+    with_args = build_translation_prompt(
+        "基礎",
+        [{"text": "Crafted %s in %s", "source_text": "Crafted %s in %s"}],
+        profile="lang",
+    )
+    assert PRINTF_FORMAT_POLICY_PROMPT in with_args
+    assert "%2$s" in PRINTF_FORMAT_POLICY_PROMPT  # 說明以明確編號換序
+    for text in ("Hello", "50% de chance", "Line%nBreak"):
+        prompt = build_translation_prompt(
+            "基礎", [{"text": text, "source_text": text}], profile="lang"
+        )
+        assert (PRINTF_FORMAT_POLICY_PROMPT in prompt) == ("%n" in text), text

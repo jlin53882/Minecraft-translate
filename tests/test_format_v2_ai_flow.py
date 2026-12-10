@@ -163,3 +163,23 @@ def test_shield_context_does_not_turn_prose_percent_into_retry():
     assert quality_issues(item, candidate) == []
     # 保護標記遺失時仍在遮蔽空間判定並重試
     assert quality_issues(item, "") != []
+
+
+def test_printf_policy_and_retry_guidance_reach_the_model(
+    monkeypatch,
+    configure_batch,  # noqa: F811
+):
+    # 第一次請求就說明參數契約；重試時另外說明如何依「參數 N 的 …」以明確編號修正
+    from translation_tool.core.lm_format_policy import PRINTF_FORMAT_POLICY_PROMPT
+
+    configure_batch(retry=False)
+    _first, _result, _status, calls = _single(
+        monkeypatch, "%s %d", ["%d %s", "%2$d %1$s"]
+    )
+    assert len(calls) == 2
+    assert PRINTF_FORMAT_POLICY_PROMPT in calls[0]["system_prompt"]
+    assert PRINTF_FORMAT_POLICY_PROMPT in calls[1]["system_prompt"]
+    assert "「參數 2 的 %d」" in calls[1]["system_prompt"]
+    assert "「參數 2 的 %d」" not in calls[0]["system_prompt"]
+    issues = calls[1]["payload"]["items"][0]["format_issues"]
+    assert any("參數 1 的 %s" in issue for issue in issues)
