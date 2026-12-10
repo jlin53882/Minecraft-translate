@@ -24,6 +24,11 @@ KIND_FTB_QUEST_LANG = "ftb_quest_lang"
 STRUCTURED_KINDS = frozenset(
     {KIND_GUIDE, KIND_PATCHOULI, KIND_FTB_QUESTS, KIND_FTB_QUEST_LANG}
 )
+# 語言檔中去掉前後空白後不超過這個字數、且不含空白的原文（``min``、``N``、`` to``）
+# 意思取決於鍵：送 AI 時附上鍵，同原文合併也不跨鍵。固定值，不隨掃描設定變動。
+KEY_CONTEXT_MAX_CHARS = 3
+# 判斷時視為空白的字元；SQL 版本（範圍估算）也只認這幾個，兩邊分組才會一致
+KEY_CONTEXT_SPACES = " \t\n\r"
 
 # These are the exact legacy lines emitted by the previous config schema.  The
 # normalizer is intentionally line-scoped so a user's larger custom paragraph
@@ -76,6 +81,11 @@ PATCHOULI_SEMANTIC_FORMAT_POLICY_PROMPT = r"""【Patchouli 語意換行契約】
 - 禁止出現「了解\n這個」、「護甲和\n武器」這類詞語或短語中間斷行。
 - 保留空白行、段落分隔、Markdown 結構、Patchouli 元件、<br> 與其他硬格式。
 - 不要為了湊足英文原文的行數新增換行。
+"""
+
+LANG_KEY_CONTEXT_PROMPT = r"""【lang 鍵值參考】
+- 項目帶有 key 欄位時，那是語言檔的鍵，只用來判斷很短的原文在介面中的意思（例如 gui.duration.min 的 min 是「分鐘」，gui.limit.min 的 min 是「最小值」）。
+- key 不是要翻譯的內容：不要翻譯、改寫或輸出 key，回傳格式不變。
 """
 
 LANG_SEMANTIC_FORMAT_POLICY_PROMPT = r"""【lang 語意換行契約】
@@ -142,7 +152,73 @@ def format_policy_for_items(
         sections.append(FTB_FORMAT_POLICY_PROMPT)
     if has_lang_route:
         sections.append(LANG_SEMANTIC_FORMAT_POLICY_PROMPT)
+    if any(_key_context(item) for item in values):
+        sections.append(LANG_KEY_CONTEXT_PROMPT)
     return "\n".join(sections)
+
+
+def needs_key_context(kind: str | None, text: object) -> bool:
+    """語言檔中很短、不含空白的原文意思取決於鍵（見 ``KEY_CONTEXT_MAX_CHARS``）。"""
+    if kind != KIND_LANG or not isinstance(text, str):
+        return False
+    core = text.strip(KEY_CONTEXT_SPACES)
+    return 0 < len(core) <= KEY_CONTEXT_MAX_CHARS and not any(
+        ch in KEY_CONTEXT_SPACES for ch in core
+    )
+
+
+def _fragment_edges(item: dict[str, Any], source: object) -> tuple[str, str] | None:
+    """語言檔中帶前後空白的單字片段（`` and ``、`` nand ``、``\u00a0N\u00a0``）的前後空白。
+
+    只看條目本身的原文，不看目前的短字串設定：掃描時補回、資料庫存的是保留空白的寫法，
+    之後調整設定也一樣補回。前後空白以 Unicode 空白判斷（與掃描匯入、資料庫查詢一致）；
+    中間沒有空白、且很短（``needs_key_context``）或整段是字母數字的才算片段；掃描補回的
+    時間格式（``is_duration_value``）也算。
+    """
+    if kind_for_item(item) != KIND_LANG or not isinstance(source, str):
+        return None
+    core = source.strip()
+    if not core or core == source:
+        return None
+    # 掃描補回的時間格式（`` %1$ss ``、`` %s s ``）也是串接用的片段
+    from translation_tool.translation_db.lang_short_text_rescue import (
+        is_duration_value,
+    )
+
+    if not is_duration_value(core) and (
+        any(ch.isspace() for ch in core)
+        or (len(core) > KEY_CONTEXT_MAX_CHARS and not core.isalnum())
+    ):
+        return None
+    return source[: len(source) - len(source.lstrip())], source[len(source.rstrip()) :]
+
+
+def lang_fragment_edges(source: object) -> tuple[str, str] | None:
+    """語言檔原文是帶前後空白的片段時回傳前後空白（規則同 ``_fragment_edges``），否則 None。"""
+    return _fragment_edges({"_kind": KIND_LANG}, source)
+
+
+def with_fragment_edges(item: dict[str, Any], translated: object) -> object:
+    """語言檔中帶前後空白的單字片段（見 ``_fragment_edges``）譯文改用原文的前後空白。
+
+    舊版 ``.lang`` 補回的 `` and ``、`` to `` 是串接在介面文字中間的片段，前後空白是分隔字元；
+    模型常把它們去掉，寫回時依原文補回。不是片段、或譯文不是字串時原樣回傳。
+    """
+    if not isinstance(translated, str) or not translated.strip():
+        return translated
+    edges = _fragment_edges(item, item.get("source_text") or item.get("text"))
+    if edges is None:
+        return translated
+    return f"{edges[0]}{translated.strip()}{edges[1]}"
+
+
+def _key_context(item: dict[str, Any]) -> str | None:
+    """需要附上語言檔鍵的項目回傳鍵，其他回傳 None。"""
+    key = item.get("path")
+    if not key:
+        return None
+    source = item.get("source_text") or item.get("text")
+    return str(key) if needs_key_context(kind_for_item(item), source) else None
 
 
 def _has_printf(item: dict[str, Any]) -> bool:
@@ -216,6 +292,9 @@ def build_payload_item(
         "id": str(item_id),
         "value": str(item.get("text") or ""),
     }
+    key = _key_context(item)
+    if key is not None:
+        payload["key"] = key
     spec = format_spec_for_item(item)
     if spec is not None:
         payload["format_spec"] = spec
@@ -251,6 +330,14 @@ def build_translation_payload(
     }
 
 
+def estimate_key_context_tokens(item: dict[str, Any], estimate_text_tokens) -> float:
+    """估算附上語言檔鍵（``key`` 欄位）額外加入的輸入 Token 數量。"""
+    key = _key_context(item)
+    if key is None:
+        return 0.0
+    return estimate_text_tokens(json.dumps({"key": key}, ensure_ascii=False))
+
+
 def estimate_format_spec_tokens(item: dict[str, Any], estimate_text_tokens) -> float:
     """估算格式規格額外加入的輸入 Token 數量。"""
     spec = format_spec_for_item(item)
@@ -261,8 +348,11 @@ def estimate_format_spec_tokens(item: dict[str, Any], estimate_text_tokens) -> f
 
 __all__ = [
     "FORMAT_POLICY_PROMPT",
+    "KEY_CONTEXT_MAX_CHARS",
+    "KEY_CONTEXT_SPACES",
     "KIND_KUBEJS_LANG",
     "KIND_LANG",
+    "LANG_KEY_CONTEXT_PROMPT",
     "LANG_SEMANTIC_FORMAT_POLICY_PROMPT",
     "PATCHOULI_SEMANTIC_FORMAT_POLICY_PROMPT",
     "PRINTF_FORMAT_POLICY_PROMPT",
@@ -271,10 +361,14 @@ __all__ = [
     "build_payload_item",
     "build_translation_payload",
     "estimate_format_spec_tokens",
+    "estimate_key_context_tokens",
     "format_dialect_for_item",
     "format_policy_for_items",
     "format_spec_for_item",
     "kind_for_item",
+    "lang_fragment_edges",
+    "needs_key_context",
     "normalize_legacy_prompt",
     "structured_kind",
+    "with_fragment_edges",
 ]

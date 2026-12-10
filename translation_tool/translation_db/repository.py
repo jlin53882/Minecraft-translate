@@ -31,6 +31,12 @@ from pathlib import Path
 from typing import Any
 
 from translation_tool.core.lang_merge_dict import contains_cjk
+from translation_tool.core.lm_format_policy import (
+    KEY_CONTEXT_MAX_CHARS,
+    KEY_CONTEXT_SPACES,
+    lang_fragment_edges,
+    needs_key_context,
+)
 from translation_tool.core.source_locale import reviewed_locale_compatible
 from translation_tool.translation_db import (
     change_tracker,
@@ -166,6 +172,19 @@ from translation_tool.utils.text_matching import (
 _LOG = logging.getLogger(__name__)
 
 _ENTRY_COLS = "e.id, e.kind, e.mc_version, e.mod_id, e.key, e.en_us"
+# 同原文合併中依鍵分組的條目（lm_format_policy.needs_key_context 的 SQL 版本）：
+# 語言檔中去掉前後空白後 1～KEY_CONTEXT_MAX_CHARS 字、不含空白的原文（空白字元同 KEY_CONTEXT_SPACES）
+_KEY_CONTEXT_SPACE_SQL = " || ".join(f"char({ord(ch)})" for ch in KEY_CONTEXT_SPACES)
+_KEY_CONTEXT_CORE = f"trim(e.en_us, {_KEY_CONTEXT_SPACE_SQL})"
+_KEY_CONTEXT_GROUP_SQL = (
+    f"CASE WHEN e.kind = 'lang' AND length({_KEY_CONTEXT_CORE}) "
+    f"BETWEEN 1 AND {KEY_CONTEXT_MAX_CHARS} "
+    + "".join(
+        f"AND instr({_KEY_CONTEXT_CORE}, char({ord(ch)})) = 0 "
+        for ch in KEY_CONTEXT_SPACES
+    )
+    + "THEN e.key END"
+)
 _CHUNK = 400  # SQLite 變數上限相容的批次大小
 # 條目最近一次人工活動的時間（逐筆彙總歷史；entry_activity 是它的觸發器維護版本）
 _VERSION_CONDITION = "e.mc_version = ?"  # _filter_sql 的第一個條件
@@ -257,23 +276,28 @@ def _select_reviewed_exact_rows(
 
     先用同種類（``rows``）的唯一對照；同種類沒有該原文時，才退回同模組／版本 lang
     （``lang_rows``）的唯一對照。同種類有候選但譯法不唯一時不重用，也不退回 lang。
+
+    意思取決於鍵的短原文（``needs_key_context``）依「原文＋鍵」各自成組，不同鍵的譯法
+    不算衝突、也不互相沿用。修剪後譯法唯一的組回傳每種原樣譯文各一筆（依查詢順序），
+    前後空白不同時由翻譯入口決定是否重用，這裡不先折疊。
     """
     source_keys = {term_canonical_key(source) for source in source_texts}
 
     def group(
         candidates_rows: Sequence[tuple[int, str, str, str]],
-    ) -> dict[str, list[dict[str, str]]]:
-        grouped: dict[str, list[dict[str, str]]] = {}
+    ) -> dict[tuple[str, str], list[dict[str, str]]]:
+        grouped: dict[tuple[str, str], list[dict[str, str]]] = {}
         for _entry_id, key, en_us, zh_tw in candidates_rows:
             if not all(isinstance(value, str) for value in (key, en_us, zh_tw)):
                 continue
             # 格式一致性以「要翻譯的項目種類」判斷：lang 的譯文也必須符合該種類的規則
-            if quality_state(en_us, zh_tw, kind=kind)[0] != "consistent":
+            if not _reviewed_exact_quality_ok(en_us, zh_tw, kind):
                 continue
             source_key = term_canonical_key(en_us)
             if source_key not in source_keys:
                 continue
-            grouped.setdefault(source_key, []).append(
+            key_part = key if needs_key_context(kind, en_us) else ""
+            grouped.setdefault((source_key, key_part), []).append(
                 {"key": key, "en_us": en_us, "zh_tw": zh_tw}
             )
         return grouped
@@ -283,15 +307,38 @@ def _select_reviewed_exact_rows(
     by_source.update(group(rows))
 
     result: list[dict[str, str]] = []
-    for source_key in sorted(by_source):
-        candidates = by_source[source_key]
+    groups = 0
+    for group_key in sorted(by_source):
+        candidates = by_source[group_key]
         targets = {entry["zh_tw"].strip() for entry in candidates}
         if len(targets) != 1:
             continue
-        result.append(candidates[0])
-        if limit is not None and len(result) >= int(limit):
+        # 同一組可能包含只差前後空白的原文寫法（``nand``／`` nand ``），翻譯入口逐字比對原文，
+        # 所以每種「原文＋譯文」都要留下，否則某個寫法的空白衝突會被另一個寫法的同譯文去重掉
+        unique: dict[tuple[str, str], dict[str, str]] = {}
+        for entry in candidates:
+            unique.setdefault((entry["en_us"], entry["zh_tw"]), entry)
+        result.extend(unique.values())
+        groups += 1
+        if limit is not None and groups >= int(limit):
             break
     return result
+
+
+def _reviewed_exact_quality_ok(en_us: str, zh_tw: str, kind: str) -> bool:
+    """已審核完整句可重用的品質條件：格式一致。
+
+    語言檔帶前後空白的拼句片段（`` and ``，``lang_fragment_edges``）的譯文前後空白是審核過的
+    排版，只有空白提示、沒有格式問題也可以重用；一般長句與其他種類維持只採格式一致的譯文。
+    """
+    status = quality_state(en_us, zh_tw, kind=kind)[0]
+    if status == "consistent":
+        return True
+    return (
+        status == "whitespace"
+        and kind == KIND_LANG
+        and lang_fragment_edges(en_us) is not None
+    )
 
 
 _QUALITY_PAGE_BUFFER_LIMIT = 10_000
@@ -5581,13 +5628,15 @@ class TranslationDB(
         """未翻譯條目依「類型、內容模組識別、原文」合併後的組數（範圍說明的快速估算）。
 
         與機翻的相同原文合併（``app/services_impl/moddb_translate_merge.py``）同一組欄位，
-        但不區分來源語系，也不扣除可沿用其他版本的條目，所以是估算值；精確筆數由預覽計算。
+        語言檔中很短的原文同樣另外依鍵分組（``needs_key_context``）；但不區分來源語系，
+        也不扣除可沿用其他版本的條目，所以是估算值；精確筆數由預覽計算。
         """
         where, extra = self._untranslated_where(mod_ids, kind)
         sql = (
             "SELECT COUNT(*) FROM (SELECT 1 FROM entry e "
             "LEFT JOIN effective f ON f.entry_id = e.id "
-            f"WHERE {where} GROUP BY e.kind, {content_mod_sql('e')}, e.en_us)"
+            f"WHERE {where} GROUP BY e.kind, {content_mod_sql('e')}, e.en_us, "
+            f"{_KEY_CONTEXT_GROUP_SQL})"
         )
         return self._cached_count(sql, [version, *extra])
 

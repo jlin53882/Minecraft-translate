@@ -36,6 +36,7 @@ from translation_tool.core.lm_config_schema import model_output_token_cap
 from translation_tool.core.lm_format_policy import (
     build_translation_payload,
     estimate_format_spec_tokens,
+    estimate_key_context_tokens,
 )
 from translation_tool.utils.log_unit import log_debug, log_info, log_warning
 
@@ -485,9 +486,11 @@ def estimate_input_item_tokens(
             build_translation_payload([item], item_ids=["0"]), estimator=estimator
         )
     estimate_item_text = lambda text: estimate_text_tokens(text, estimator=estimator)
-    return estimate_value_tokens(
-        item, estimator=estimator
-    ) + estimate_format_spec_tokens(item, estimate_item_text)
+    return (
+        estimate_value_tokens(item, estimator=estimator)
+        + estimate_format_spec_tokens(item, estimate_item_text)
+        + estimate_key_context_tokens(item, estimate_item_text)
+    )
 
 
 def _resolve_item_ids(item_count: int, item_ids: Sequence[str] | None) -> list[str]:

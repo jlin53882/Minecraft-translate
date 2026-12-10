@@ -11,7 +11,10 @@ import requests
 
 from translation_tool.core import lm_translator_main as main
 from translation_tool.core.lm_batch_budget import get_tracker
-from translation_tool.core.lm_format_policy import LANG_SEMANTIC_FORMAT_POLICY_PROMPT
+from translation_tool.core.lm_format_policy import (
+    LANG_KEY_CONTEXT_PROMPT,
+    LANG_SEMANTIC_FORMAT_POLICY_PROMPT,
+)
 from translation_tool.core.lm_key_health import (
     get_key_health_registry,
     get_model_quota_registry,
@@ -1088,3 +1091,41 @@ def test_chatgpt_5xx_recovery_waits_for_retry_after(monkeypatch, configure_batch
     assert len(calls) == 3
     assert 12 in waits
     assert result[0]["text"] == "我的世界"
+
+
+def test_ambiguous_short_lang_labels_send_their_keys(monkeypatch, configure_batch):
+    """很短的語言檔原文意思取決於鍵：請求附上鍵與說明，一般原文不附。"""
+    configure_batch(retry=False)
+    items = [
+        _item("min", 0, path="gui.m.duration.min"),
+        _item("min", 1, path="gui.m.limit.min"),
+        _item("Iron Sword", 2),
+    ]
+    result, status, calls = _run_with_api(
+        monkeypatch,
+        items,
+        [lambda call: _reply(call, {"min": "分鐘", "Iron Sword": "鐵劍"})],
+    )
+
+    assert status == "AUTO"
+    sent = calls[0]["payload"]["items"]
+    assert [item.get("key") for item in sent] == [
+        "gui.m.duration.min",
+        "gui.m.limit.min",
+        None,
+    ]
+    assert LANG_KEY_CONTEXT_PROMPT in calls[0]["system_prompt"]
+    assert [item["text"] for item in result] == ["分鐘", "分鐘", "鐵劍"]
+
+
+def test_key_context_prompt_is_omitted_without_short_labels(
+    monkeypatch, configure_batch
+):
+    configure_batch(retry=False)
+    _result, _status, calls = _run_with_api(
+        monkeypatch,
+        [_item("Iron Sword", 0)],
+        [lambda call: _reply(call, {"Iron Sword": "鐵劍"})],
+    )
+    assert "key" not in calls[0]["payload"]["items"][0]
+    assert LANG_KEY_CONTEXT_PROMPT not in calls[0]["system_prompt"]

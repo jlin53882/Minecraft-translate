@@ -98,6 +98,8 @@ class IngestTarget(Protocol):
 
     def adopt_en(self, entry_id: int, en_us: str) -> None: ...
 
+    def translations_keep_edges(self, entry_id: int, en_us: str) -> bool: ...
+
     def add_translation(
         self, entry_id: int, source: int, zh_tw: str, zh_cn: str
     ) -> None: ...
@@ -186,6 +188,7 @@ def ingest_groups(
                         cur[0], new_en, scan_translations(item, convert)
                     )
                     continue
+            translations = scan_translations(item, convert)
             if cur is None:
                 eid = target.add_entry(kind, mod_id, item.key, item.en_us)
                 known[item.key] = (eid, item.en_us)
@@ -194,24 +197,21 @@ def ingest_groups(
                 target.record_src_change(kind, mod_id, item.key, cur[1], item.en_us)
                 # 新原文登記成條目的其他原文；這個項目隨附的譯文是照新原文翻的，
                 # 掛在變體上（不掛到舊的主原文）。主原文與既有譯文不動。
-                target.record_variant(
-                    cur[0], item.en_us, scan_translations(item, convert)
-                )
+                target.record_variant(cur[0], item.en_us, translations)
                 stats.en_changed += 1
                 continue
             else:
                 eid = cur[0]
-                if not cur[1].strip() and item.en_us:
-                    # 原文原本未知或空白（例如先匯入了只有 zh_tw 的翻譯 ZIP）：補上
-                    target.adopt_en(eid, item.en_us)
-                    known[item.key] = (eid, item.en_us)
-                    stats.adopted += 1
                 # 這次沒有原文（item.en_us 為空）時，沿用既有原文，只補譯文
+                incoming = [tw for _src, tw, _cn in translations]
+                _refresh_source_spelling(
+                    target, known, kind, item, cur, stats, incoming
+                )
 
             target.record_origin(item, eid)
 
             added = False
-            for src, tw, cn in scan_translations(item, convert):
+            for src, tw, cn in translations:
                 if (eid, src) in have:
                     continue
                 target.add_translation(eid, src, tw, cn)
@@ -245,6 +245,66 @@ def ingest_groups(
                 time.perf_counter() - groups_started,
             )
     return stats
+
+
+def _refresh_source_spelling(
+    target: IngestTarget,
+    known: Known,
+    kind: str,
+    item: ScanItem,
+    cur: tuple[int, str],
+    stats: IngestStats,
+    incoming: Sequence[str] = (),
+) -> None:
+    """既有條目的原文寫法：原本未知或空白時補上；修剪過的舊版 .lang 片段改存原樣寫法。
+
+    兩種都只改原文寫法，譯文與審核狀態不動。``incoming`` 是這個項目接著要寫入的繁中譯文，
+    與既有譯文一起判斷前後空白。
+    """
+    eid, existing = cur
+    if not existing.strip() and item.en_us:
+        # 原文原本未知或空白（例如先匯入了只有 zh_tw 的翻譯 ZIP）：補上
+        target.adopt_en(eid, item.en_us)
+        known[item.key] = (eid, item.en_us)
+        stats.adopted += 1
+    elif (
+        _adopts_padded_spelling(kind, existing, item.en_us)
+        and all(
+            _edge_whitespace(tw) == _edge_whitespace(item.en_us)
+            for tw in incoming
+            if tw
+        )
+        and target.translations_keep_edges(eid, item.en_us)
+    ):
+        # 舊版 .lang 補回的片段帶前後空白（" to"），既有條目存的是修剪後的寫法：
+        # 改存原樣寫法，輸出時才能逐字命中。既有譯文的前後空白與新寫法不同時不改
+        # （例如 "Distance:" 譯成 "距離："），輸出照舊由寬鬆比對補上空白
+        target.adopt_en(eid, item.en_us)
+        known[item.key] = (eid, item.en_us)
+
+
+def _edge_whitespace(text: str) -> tuple[str, str]:
+    return text[: len(text) - len(text.lstrip())], text[len(text.rstrip()) :]
+
+
+def _translations_keep_edges(query: Query | None, entry_id: int, en_us: str) -> bool:
+    """條目既有的繁中譯文前後空白是否都與 ``en_us`` 相同（沒有譯文也算）。
+
+    改存原樣寫法後輸出會逐字命中、直接使用譯文；譯文的前後空白要已經與原文一致，
+    輸出結果才與改存前（寬鬆命中、補上原文的前後空白）相同。
+    """
+    if query is None or entry_id < 0:
+        return True
+    wanted = _edge_whitespace(en_us)
+    rows = query(
+        "SELECT zh_tw FROM translation WHERE entry_id=? AND zh_tw<>''", (entry_id,)
+    )
+    return all(_edge_whitespace(row[0]) == wanted for row in rows)
+
+
+def _adopts_padded_spelling(kind: str, existing: str, incoming: str) -> bool:
+    """語言檔條目存的是修剪後的原文、這次掃描是同一段文字帶前後空白的原樣寫法。"""
+    return kind == "lang" and existing != incoming and existing == incoming.strip()
 
 
 def _source_changed(kind: str, existing: str, incoming: str) -> bool:
@@ -377,6 +437,9 @@ class DbIngestTarget:
 
     def adopt_en(self, entry_id: int, en_us: str) -> None:
         self.conn.execute("UPDATE entry SET en_us=? WHERE id=?", (en_us, entry_id))
+
+    def translations_keep_edges(self, entry_id: int, en_us: str) -> bool:
+        return _translations_keep_edges(self.conn.execute, entry_id, en_us)
 
     def add_translation(
         self, entry_id: int, source: int, zh_tw: str, zh_cn: str
@@ -571,6 +634,9 @@ class PreviewIngestTarget:
 
     def adopt_en(self, entry_id: int, en_us: str) -> None:
         return None
+
+    def translations_keep_edges(self, entry_id: int, en_us: str) -> bool:
+        return _translations_keep_edges(self.query, entry_id, en_us)
 
     def add_translation(
         self, entry_id: int, source: int, zh_tw: str, zh_cn: str

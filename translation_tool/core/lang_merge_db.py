@@ -12,12 +12,13 @@
 from __future__ import annotations
 
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from typing import Any
 
 from translation_tool.core.lang_merge_provenance import source_provenance
 from translation_tool.core.lm_config_rules import value_fully_translated
+from translation_tool.core.lm_format_policy import lang_fragment_edges
 from translation_tool.translation_db import (
     DbSettings,
     TranslationDB,
@@ -76,6 +77,7 @@ class MergeDbFill:
         self,
         mod_id: str | None,
         source_provenance_by_key: dict[str, dict[str, Any]] | None = None,
+        raw_english: Mapping[str, Any] | None = None,
     ) -> Callable[[str, Any], str | None]:
         """回傳 ``lookup(key, en_us) -> 譯文 | None``：英文原文相同、譯文已翻完、有變化且特殊字元與原文一致才命中。
 
@@ -84,11 +86,20 @@ class MergeDbFill:
         特殊字元（色碼、``%s``、``{0}`` 等）與原文不一致的譯文同樣不採用，也留在待翻譯輸出，
         與目錄翻譯讀取資料庫譯文時的把關相同。
         命中時把來源標記寫進 ``source_provenance_by_key``；沒有 ``mod_id`` 永遠不命中。
+        ``raw_english`` 是舊版 ``.lang`` 保留前後空白的原文：資料庫逐字存有這個原文時
+        （掃描匯入時補回的 `` to``）改用它查詢，譯文的前後空白原樣保留，不受目前設定影響。
         """
 
         def lookup(key: str, en: Any) -> str | None:
             if not mod_id or not isinstance(en, str):
                 return None
+            raw = raw_english.get(key) if raw_english is not None else None
+            if isinstance(raw, str):
+                # 修剪後與保留空白的寫法都拿去查：目標版本已逐字命中修剪後的原文時維持，
+                # 只有保留空白的寫法逐字命中才改用（英文原文可能已經是保留空白的寫法）
+                spellings = tuple(dict.fromkeys((en.strip(), en, raw)))
+                if len(spellings) > 1:
+                    en = self._lookup_spelling(mod_id, key, en, raw, spellings)
             hit = self.resolver.lookup(KIND_LANG, mod_id, key, en)
             if not (hit and hit.zh_tw and value_fully_translated(hit.zh_tw)):
                 return None
@@ -115,6 +126,25 @@ class MergeDbFill:
             return hit.zh_tw
 
         return lookup
+
+    def _lookup_spelling(
+        self, mod_id: str, key: str, en: str, raw: str, spellings: tuple[str, ...]
+    ) -> str:
+        """舊版 ``.lang`` 條目查資料庫用的原文寫法。
+
+        目標版本逐字存有其中一種寫法時用它（譯文原樣，含人工刻意的前後空白）。目標版本沒有、
+        而目前原文是帶前後空白的片段（`` and ``）時，以實際原文查詢：其他版本存的是另一種
+        前後空白（``and``）時由寬鬆命中依實際原文調整譯文的前後空白，兩邊相同時譯文原樣。
+        其他情況維持依序找逐字命中的寫法。
+        """
+        target = self.resolver.exact_spelling(
+            KIND_LANG, mod_id, key, spellings, other_versions=False
+        )
+        if target is not None:
+            return target
+        if lang_fragment_edges(raw) is not None:
+            return raw
+        return self.resolver.exact_spelling(KIND_LANG, mod_id, key, spellings) or en
 
     def close(self) -> None:
         self.db.close()

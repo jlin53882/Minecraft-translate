@@ -6,7 +6,9 @@
   其他類型就是 ``mod_id``），與跨版本沿用對「同一個模組」的定義一致；
 - 類型相同、原文完全相同（大小寫與空白都要一樣）；
 - 來源語系的批次身分相同：預設語系與無法確認的語系視為同一組，其他語系各自一組，
-  與 :func:`moddb_translate_service.build_items` 的批次分組規則一致（同一組會拿到相同的 prompt）。
+  與 :func:`moddb_translate_service.build_items` 的批次分組規則一致（同一組會拿到相同的 prompt）；
+- 語言檔裡只因過短才不送翻譯、由短字串補回的原文（``min``、``N``、`` to``）意思取決於鍵，
+  鍵也要相同：``gui.duration.min``（分鐘）與 ``gui.limit.min``（最小值）各自送 AI。
 
 每組依查詢順序的第一筆是代表條目，只有代表送 AI；代表的譯文通過品質檢查後，同組條目以
 相同譯文一起寫回資料庫。代表被品質檢查拒絕或回填原文時，整組都不寫入。翻譯快取只記錄
@@ -18,6 +20,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 
+from translation_tool.core.lm_format_policy import needs_key_context
 from translation_tool.core.source_locale import is_default_source_locale
 from translation_tool.translation_db.content_identity import content_mod_value
 
@@ -52,11 +55,18 @@ class MergedSelection:
         return self.twins.get(entry_id, ()) if isinstance(entry_id, int) else ()
 
 
-def merge_key(row: EntryRow, locale: str | None) -> tuple[str, str, str, str]:
-    """條目的同原文分組鍵：(類型, 內容模組識別, 來源語系批次身分, 原文)。"""
-    _entry_id, kind, mod_id, _key, en_us = row
+def merge_key(row: EntryRow, locale: str | None) -> tuple[str, ...]:
+    """條目的同原文分組鍵：(類型, 內容模組識別, 來源語系批次身分, 原文[, 鍵])。
+
+    語言檔中很短的原文意思取決於鍵（``needs_key_context``），分組鍵另外加上鍵，
+    不與其他鍵合併；規則固定，不隨掃描設定變動。
+    """
+    _entry_id, kind, mod_id, key, en_us = row
     locale_part = "" if is_default_source_locale(locale) else str(locale)
-    return (str(kind), content_mod_value(kind, mod_id), locale_part, en_us)
+    base = (str(kind), content_mod_value(kind, mod_id), locale_part, en_us)
+    if needs_key_context(str(kind), en_us):
+        return (*base, str(key))
+    return base
 
 
 def select_merged_rows(
@@ -70,7 +80,7 @@ def select_merged_rows(
 
     原文只有空白的條目不納入（沒有可送 AI 的內容）。
     """
-    groups: dict[tuple[str, str, str, str], list[EntryRow]] = {}
+    groups: dict[tuple[str, ...], list[EntryRow]] = {}
     for row in rows:
         if check is not None:
             check()
