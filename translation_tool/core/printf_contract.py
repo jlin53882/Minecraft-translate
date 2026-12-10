@@ -1,16 +1,17 @@
 """printf 參數契約：文字引用了哪些參數、用什麼格式、依什麼順序，以及原文與譯文是否等價。
 
 語系檔的 printf 格式符號在遊戲端依「參數編號 → 傳入值」顯示。譯文可以為了語序改寫
-編號（``%s %s`` → ``%2$s %1$s``），但每個參數的編號與格式描述（旗標、寬度、精度、
-conversion）必須與原文相同。這裡把兩側解析成有序的 :class:`PrintfReference`，
-供格式診斷（硬錯誤）、非阻擋提示、品質旗標與校對畫面的參數預覽共用。
+編號（``%s %s`` → ``%2$s %1$s``、``%s %<s`` → ``%1$s %1$s``），但每個參數的編號與格式
+描述（旗標、寬度、精度、conversion 與大小寫）必須與原文相同。這裡把兩側解析成有序的
+:class:`PrintfReference`，供格式診斷（硬錯誤）、非阻擋提示、品質旗標與校對畫面的參數預覽共用。
 
-支援範圍是 Java ``Formatter`` 的子集：``%[編號$][旗標][寬度][.精度]conversion``，
-conversion 為 ``s d f x X e E g G c b``。Minecraft 原生的 translatable 文字只支援
-``%s``、``%n$s`` 與 ``%%``；其他寫法能否在遊戲中顯示取決於模組使用的格式器，這裡只
-比較契約，不保證能執行。``%S``、``%n``、``%tY``、相對參照 ``%<s``、空白旗標
-（``% d``）、編號 0、超長編號、非 ASCII 數字等寫法無法可靠解析：出現時不判定等價，
-維持逐一比對 token 的既有保護。
+格式描述由 ``java_format`` 依 Java Formatter 完整語法解析（一般、明確 ``n$``、相對 ``<``
+三種編號寫法、所有 conversion 與日期時間後綴、``%%``、``%n``）；文字中哪些 ``%`` 是格式寫法
+由 ``format_tokens.scan_text`` 決定。
+
+局部不確定性：「50% de」的 ``% d`` 可能是 Java 的空白旗標參數，也可能是一般文字。這類寫法
+不讓整段失效，而是讓後面的一般編號成為候選範圍（例如 {1, 2}）；明確編號不受影響。
+兩側比較時只把「所有解讀下都成立」的差異當成硬錯誤，其餘列為「格式無法可靠解析」提示。
 """
 
 from __future__ import annotations
@@ -25,80 +26,131 @@ from typing import Literal
 
 from translation_tool.core.format_tokens import (
     LITERAL_PERCENT,
-    PRINTF_SPEC,
-    format_token_spans,
+    FormatDialect,
+    PercentItem,
     java_accepts_spec,
-    mask_url_percent_escapes,
-    percentage_prose_at,
+    scan_text,
 )
-
-# printf 格式符號（含旗標、寬度與精度）；字面百分號 ``%%`` 不是參數
-PRINTF_ARG_RE = re.compile(PRINTF_SPEC)
-# 支援範圍外、但形狀像 Java Formatter 的寫法。這裡的 ``\d`` 刻意涵蓋非 ASCII 數字
-# （編號、寬度、精度都算）；寬度不以 ASCII 0 開頭，避免一長串 0 反覆回溯。
-# - 一般寫法：``%S``、``%n``、``%tY``、相對參照 ``%<s``、``-`` 沒有寬度、不支援的 conversion
-# - 空白旗標：Java 對數值 conversion 接受 ``% d``（消耗一個參數）。一般文字的「50% de」
-#   因此也算無法可靠解析：不放寬、不產生新的硬錯誤，只維持既有的 token 比對。
-_UNSUPPORTED_FORMAT_RE = re.compile(
-    r"%(?:\d+\$)?[-#+0,(<]*(?:[1-9]\d*|(?![0-9])\d+)?(?:\.\d+)?[tT]?[A-Za-z]"
-    r"|%(?:\d+\$)?[-#+0,(<]* [-#+ 0,(<]*(?:[1-9]\d*|(?![0-9])\d+)?(?:\.\d+)?"
-    r"[deEfgGaAoxX]"
-)
-# 參數編號上限：超過就視為無法解析（避免超長數字轉換失敗或被當成合法編號）
-_MAX_ARGUMENT_INDEX_DIGITS = 4
 
 ContractStatus = Literal["none", "equivalent", "mismatch", "uncertain"]
+Descriptor = tuple[int, str]
+_LITERAL_PERCENT_RE = re.compile(LITERAL_PERCENT)
+# 模糊寫法超過這個數量時不再擴大候選範圍、也不做「所有解讀下都不存在」的證明：
+# 候選範圍隨模糊寫法數量成長，不設上限時比對成本是平方級
+MAX_AMBIGUOUS = 16
 
 
 @dataclass(frozen=True)
 class PrintfReference:
-    """一次參數引用：編號、格式描述（不含編號）與原始 token 位置。"""
+    """一次參數引用：編號、格式描述（不含編號）與原始 token 位置。
+
+    ``candidates`` 是可能的參數編號；只有一個時編號確定（``exact``）。前面有無法確定是否
+    消耗參數的寫法時，一般編號會有多個候選；沒有前一個參數的相對參照（``%<s`` 在開頭）
+    沒有候選，``index`` 為 0。
+    """
 
     index: int
     spec: str
     token: str
     start: int
     end: int
+    candidates: tuple[int, ...] = ()
+    conversion: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.candidates and self.index:
+            object.__setattr__(self, "candidates", (self.index,))
+        if not self.conversion:
+            object.__setattr__(self, "conversion", _conversion_of(self.spec))
 
     @property
-    def descriptor(self) -> tuple[int, str]:
+    def exact(self) -> bool:
+        return len(self.candidates) == 1
+
+    @property
+    def descriptor(self) -> Descriptor:
         return self.index, self.spec
 
     @property
     def canonical(self) -> str:
-        """與寫法無關的識別（``%s``、``%1$s`` 在第 1 個參數時都是 ``%1$s``）。"""
-        return f"%{self.index}${self.spec}"
+        """與寫法無關的識別（``%s``、``%1$s``、``%<s`` 指向第 1 個參數時都是 ``%1$s``）。"""
+        index = str(self.index) if self.exact else "?"
+        return f"%{index}${self.spec}"
 
-    @property
-    def conversion(self) -> str:
-        return self.spec[-1]
+    def possible(self) -> tuple[Descriptor, ...]:
+        return tuple((index, self.spec) for index in self.candidates)
+
+
+def _conversion_of(spec: str) -> str:
+    """格式描述的 conversion（日期時間是兩個字元，``tY``）。"""
+    if len(spec) >= 2 and spec[-2] in "tT":
+        return spec[-2:]
+    return spec[-1:] if spec else ""
 
 
 @dataclass(frozen=True)
 class PrintfParse:
-    """一段文字的解析結果；``reliable`` 為 False 時 ``references`` 只是辨識得出的部分。
+    """一段文字的參數引用與不確定的部分。
 
-    ``unmistakable`` 表示文字含有明確的格式寫法、只是不在支援範圍（``%S``、``%n``、
-    ``%tY``、``%<s``、帶編號的不支援 conversion、非 ASCII 數字編號）；只有「50% de」
-    這類可能是一般百分比文字的寫法時為 False。
+    - ``references``：參數引用（含編號不確定的）。
+    - ``ambiguous``：可能是參數、也可能是一般文字的寫法（「50% de」的 ``% d``）。
+    - ``malformed``：明確是格式寫法、但 Java 不接受（``%0$s``、``%1$q``、非 ASCII 數字編號）。
+    - ``invalid``：形狀像格式、Java 不接受、但也常見於一般文字的未編號寫法（``%,x``）；
+      不受保護，只提示。
+    - ``literals``：字面百分號與換行 ``(token, start, end)``；預覽只換這些位置。
     """
 
     references: tuple[PrintfReference, ...]
-    reliable: bool
-    unmistakable: bool = False
-    # 解析時採用的字面百分號 ``(token, start, end)``；預覽只換這些位置，不重新掃描全文
+    ambiguous: tuple[PercentItem, ...] = ()
+    malformed: tuple[PercentItem, ...] = ()
     literals: tuple[tuple[str, int, int], ...] = ()
+    # 可能是參數的寫法若真的消耗參數，各自可能對應的 (編號, 格式)
+    ambiguous_descriptors: frozenset[Descriptor] = frozenset()
+    # 形狀像格式、但 Java 不接受且不受保護的未編號寫法（``%,x``）
+    invalid: tuple[PercentItem, ...] = ()
+    # 模糊寫法超過 MAX_AMBIGUOUS：候選範圍不完整，不能用來證明參數不存在
+    saturated: bool = False
 
     @cached_property
-    def counts(self) -> Counter[tuple[int, str]]:
-        return Counter(item.descriptor for item in self.references)
+    def unresolved(self) -> tuple[PrintfReference, ...]:
+        """沒有前一個參數可指的相對參照（Java 執行時拋 MissingFormatArgumentException）。"""
+        return tuple(item for item in self.references if not item.candidates)
+
+    @cached_property
+    def determined(self) -> bool:
+        """每個參數引用的編號都確定，也沒有可能消耗參數的模糊寫法。"""
+        return not self.ambiguous and all(item.exact for item in self.references)
+
+    @property
+    def reliable(self) -> bool:
+        """可以完整比較與模擬：編號全部確定，也沒有 Java 不接受的寫法。"""
+        return self.determined and not self.malformed and not self.invalid
+
+    @property
+    def unmistakable(self) -> bool:
+        """含有明確、但 Java 不接受或無法解析的格式寫法。"""
+        return bool(self.malformed or self.unresolved or self.invalid)
+
+    @cached_property
+    def counts(self) -> Counter[Descriptor]:
+        """編號確定的引用：「(參數編號, 格式) → 次數」。"""
+        return Counter(item.descriptor for item in self.references if item.exact)
+
+    @cached_property
+    def possible(self) -> frozenset[Descriptor]:
+        """所有解讀下可能出現的 (參數編號, 格式)。"""
+        found = set(self.ambiguous_descriptors)
+        for item in self.references:
+            found.update(item.possible())
+        return frozenset(found)
 
     @cached_property
     def by_index(self) -> dict[int, tuple[PrintfReference, ...]]:
-        """依參數編號分組的引用（保留出現順序）；長文字也只分組一次。"""
+        """依參數編號分組的引用（保留出現順序，只含編號確定的）。"""
         found: dict[int, list[PrintfReference]] = {}
         for item in self.references:
-            found.setdefault(item.index, []).append(item)
+            if item.exact:
+                found.setdefault(item.index, []).append(item)
         return {index: tuple(items) for index, items in found.items()}
 
     @cached_property
@@ -109,81 +161,90 @@ class PrintfParse:
             found.setdefault(index, set()).add(spec)
         return {index: frozenset(items) for index, items in found.items()}
 
-
-# 明確的格式寫法（不會是一般百分比文字）：大寫字串、換行、日期時間、相對參照、帶編號，
-# 以及後面不接英數字的其他 Java conversion（``%o``、``%h``）；「50%HP」「%C3」不算
-_UNMISTAKABLE_RE = re.compile(
-    r"%<|%\d+\$"
-    r"|%[-#+0,(]*(?:[1-9]\d*)?(?:\.\d+)?"
-    r"(?:[tT][A-Za-z]|[Sn]|[oaAhHBC](?![A-Za-z0-9]))"
-    # 空白旗標帶寬度或精度、後面不接英數字（``[% 5d]``）；「50% de」「50% e 30%」不算
-    r"|% [-#+ 0,(]*(?:[1-9]\d*(?:\.\d+)?|\.\d+)[deEfgGaAoxX](?![A-Za-z0-9])"
-)
-_LITERAL_PERCENT_RE = re.compile(LITERAL_PERCENT)
+    @cached_property
+    def token_layout(self) -> tuple[str, ...]:
+        """格式寫法的原始 token 順序（不含模糊寫法），判斷兩側寫法是否完全相同。"""
+        items = [(item.start, item.token) for item in self.references]
+        items += [(item.start, item.raw) for item in self.malformed]
+        items += [(start, token) for token, start, _end in self.literals]
+        return tuple(token for _start, token in sorted(items))
 
 
-def parse_printf(
-    text: str, spans: Iterable[tuple[str, int, int]] | None = None
-) -> PrintfParse:
-    """依共用 token 掃描結果解析參數引用。
+def parse_printf(text: str, dialect: FormatDialect = "compatible") -> PrintfParse:
+    """依共用掃描結果解析參數引用與編號。
 
-    ``spans`` 是同一段文字已掃描好的 ``(token, start, end)``（格式診斷傳入分析器的結果，
-    避免重複掃描）；省略時自行呼叫 ``format_token_spans``。
-
-    - ``%%`` 與 Patchouli 巨集已被掃描器整段消耗，``%%s`` 的後半與巨集內文字不是參數。
-    - 未編號的符號依出現順序編號，明確編號不推進順序計數（與 Java Formatter、
-      Minecraft 相同）。
-    - 格式描述保留旗標、寬度、精度與 conversion，不忽略大小寫。
+    - 一般編號依出現順序遞增，明確編號（``%2$s``）不推進這個計數；相對參照（``%<s``）
+      沿用前一個引用的參數（與 Java Formatter 相同）。``%%``、``%n`` 不消耗參數。
+    - 可能是參數的模糊寫法之後，一般編號成為候選範圍；相對參照的候選也一併擴大。
+    - 格式描述保留旗標、寬度、精度與 conversion，不忽略大小寫；旗標依固定順序排列。
     """
-    text = text or ""
-    scan = mask_url_percent_escapes(text)  # 網址的 %20、%C3 不算格式寫法
+    items = scan_text(text or "", dialect).percent
     references: list[PrintfReference] = []
+    ambiguous: list[PercentItem] = []
+    malformed: list[PercentItem] = []
+    invalid: list[PercentItem] = []
     literals: list[tuple[str, int, int]] = []
-    reliable = True
-    unmistakable = False
-    sequential = 0
-    position = 0
-
-    def check_gap(start: int, end: int | None = None) -> None:
-        nonlocal reliable, unmistakable
-        gap = (start, len(text) if end is None else end)
-        for found in _UNSUPPORTED_FORMAT_RE.finditer(scan, *gap):
-            if percentage_prose_at(scan, found.start()):
-                continue  # 掃描器已判定為百分比文字（``100%+damage``）
-            reliable = False
-            if not unmistakable and _UNMISTAKABLE_RE.search(scan, *gap):
-                unmistakable = True
-            return
-
-    for token, start, end in format_token_spans(text) if spans is None else spans:
-        check_gap(position, start)
-        position = end
-        match = PRINTF_ARG_RE.fullmatch(token)
-        if match is None:
-            if _LITERAL_PERCENT_RE.fullmatch(token):
-                literals.append((token, start, end))
-            elif token.startswith("%"):
-                reliable = False  # 非 ASCII 數字編號等不透明 token
-                unmistakable = True
+    ambiguous_descriptors: set[Descriptor] = set()
+    low = high = 0  # 一般編號計數的可能範圍
+    saturated = False
+    previous: frozenset[int] = frozenset()  # 前一個引用可能的參數編號
+    for item in items:
+        if item.role in ("literal", "newline"):
+            literals.append((item.raw, item.start, item.end))
             continue
-        explicit = match.group(1)
-        if explicit:
-            if len(explicit) > _MAX_ARGUMENT_INDEX_DIGITS or int(explicit) < 1:
-                reliable = False
-                unmistakable = True
+        if item.role in ("malformed", "opaque"):
+            malformed.append(item)
+            continue
+        if item.role == "invalid":
+            invalid.append(item)
+            continue
+        spec = item.spec
+        assert spec is not None
+        if item.role == "ambiguous":
+            ambiguous.append(item)
+            if len(ambiguous) > MAX_AMBIGUOUS:
+                saturated = True
                 continue
-            index = int(explicit)
-            spec = token[len(explicit) + 2 :]
+            candidates = range(low + 1, high + 2)
+            ambiguous_descriptors.update(
+                (index, spec.descriptor) for index in candidates
+            )
+            previous = previous | frozenset(candidates)
+            high += 1
+            continue
+        if spec.index_mode == "explicit":
+            options: tuple[int, ...] = (spec.explicit_index or 0,)
+        elif spec.index_mode == "relative":
+            options = tuple(sorted(previous))
         else:
-            sequential += 1
-            index = sequential
-            spec = token[1:]
-        references.append(PrintfReference(index, spec, token, start, end))
-    check_gap(position)
-    return PrintfParse(tuple(references), reliable, unmistakable, tuple(literals))
+            low += 1
+            high += 1
+            options = tuple(range(low, high + 1))
+        if options:
+            previous = frozenset(options)
+        references.append(
+            PrintfReference(
+                index=options[0] if options else 0,
+                spec=spec.descriptor,
+                token=item.raw,
+                start=item.start,
+                end=item.end,
+                candidates=options,
+                conversion=spec.conversion,
+            )
+        )
+    return PrintfParse(
+        tuple(references),
+        tuple(ambiguous),
+        tuple(malformed),
+        tuple(literals),
+        frozenset(ambiguous_descriptors),
+        tuple(invalid),
+        saturated,
+    )
 
 
-def printf_arguments(text: str) -> Counter[tuple[int, str]] | None:
+def printf_arguments(text: str) -> Counter[Descriptor] | None:
     """文字引用的「(參數編號, 格式) → 次數」；無法可靠解析時回傳 ``None``。"""
     parsed = parse_printf(text)
     return parsed.counts if parsed.reliable else None
@@ -207,71 +268,181 @@ class CountChange:
 
 
 @dataclass(frozen=True)
+class UnmatchedArgument:
+    """一側有、另一側在任何解讀下都沒有的參數引用（硬錯誤）。
+
+    ``index`` 為 None 表示這側的編號不確定（例如「50% de」之後的 ``%s``），但它可能的
+    每個編號在另一側都不存在。
+    """
+
+    index: int | None
+    spec: str
+    references: tuple[PrintfReference, ...]
+
+    @property
+    def identifier(self) -> str:
+        if self.index is None:
+            return self.references[0].token
+        return f"%{self.index}${self.spec}"
+
+    @property
+    def label(self) -> str:
+        if self.index is None:
+            return f"編號不確定的 {self.references[0].token}"
+        return f"參數 {self.index} 的 %{self.spec}"
+
+
+@dataclass(frozen=True)
 class PrintfContract:
     """原文與譯文的參數契約比較。"""
 
     source: PrintfParse
     target: PrintfParse
 
+    def _unmatched(
+        self, side: PrintfParse, other: PrintfParse
+    ) -> tuple[UnmatchedArgument, ...]:
+        groups: dict[tuple[int | None, str], list[PrintfReference]] = {}
+        if side.saturated or other.saturated:
+            return ()
+        for item in side.references:
+            if not item.candidates:
+                continue  # 沒有前一個參數的相對參照：來源問題，另外提示
+            if any(descriptor in other.possible for descriptor in item.possible()):
+                continue
+            key = (item.index if item.exact else None, item.spec)
+            if key[0] is None:
+                key = (None, item.token + f"@{item.start}")
+            groups.setdefault(key, []).append(item)
+        return tuple(
+            UnmatchedArgument(
+                index if index is not None else None,
+                refs[0].spec,
+                tuple(refs),
+            )
+            for (index, _spec), refs in sorted(
+                groups.items(), key=lambda pair: pair[1][0].start
+            )
+        )
+
+    @cached_property
+    def missing(self) -> tuple[UnmatchedArgument, ...]:
+        """原文有、譯文在任何解讀下都沒有的參數引用。"""
+        return self._unmatched(self.source, self.target)
+
+    @cached_property
+    def extra(self) -> tuple[UnmatchedArgument, ...]:
+        """譯文有、原文在任何解讀下都沒有的參數引用。"""
+        return self._unmatched(self.target, self.source)
+
+    @cached_property
+    def same_layout(self) -> bool:
+        """兩側的格式寫法逐一相同，也都沒有模糊寫法（Java 會以相同方式解讀）。"""
+        return (
+            not self.source.ambiguous
+            and not self.target.ambiguous
+            and self.source.token_layout == self.target.token_layout
+        )
+
     @cached_property
     def status(self) -> ContractStatus:
         has_references = bool(self.source.references or self.target.references)
-        if not (self.source.reliable and self.target.reliable):
-            # 只有「50% de」這類可能是一般文字的寫法、又沒有任何參數時不提示
-            unmistakable = self.source.unmistakable or self.target.unmistakable
-            return "uncertain" if has_references or unmistakable else "none"
-        if not has_references:
-            return "none"
-        return "equivalent" if self.source.specs == self.target.specs else "mismatch"
+        if self.missing or self.extra:
+            return "mismatch"
+        if self.source.determined and self.target.determined:
+            if not has_references:
+                return "uncertain" if self._source_problem else "none"
+            if self.source.specs != self.target.specs:
+                return "mismatch"
+            return "uncertain" if self._source_problem else "equivalent"
+        if self.same_layout and has_references:
+            return "uncertain" if self._source_problem else "equivalent"
+        unmistakable = self.source.unmistakable or self.target.unmistakable
+        return "uncertain" if has_references or unmistakable else "none"
+
+    @property
+    def _source_problem(self) -> bool:
+        return bool(
+            self.source.malformed or self.source.unresolved or self.source.invalid
+        )
 
     @property
     def equivalent(self) -> bool:
-        return self.status == "equivalent"
+        """編號與格式描述可證明相同（原文含 Java 不接受的寫法時另有提示，但仍可放寬）。"""
+        if self.status == "equivalent":
+            return True
+        return (
+            self.status == "uncertain"
+            and self._source_problem
+            and (
+                self.same_layout
+                or (
+                    self.source.determined
+                    and self.target.determined
+                    and self.source.specs == self.target.specs
+                )
+            )
+        )
+
+    @cached_property
+    def comparable(self) -> bool:
+        """兩側的編號都確定，可以比較次數與順序。"""
+        return self.source.determined and self.target.determined
 
     @cached_property
     def count_changes(self) -> tuple[CountChange, ...]:
-        """契約等價時，各格式描述的引用次數變動。"""
-        if not self.equivalent:
+        """兩側都有的格式描述、引用次數不同（非阻擋；完全消失的描述是硬錯誤，不在這裡）。"""
+        if not self.comparable:
             return ()
         before, after = self.source.counts, self.target.counts
         return tuple(
             CountChange(index, spec, before[(index, spec)], after[(index, spec)])
-            for index, spec in sorted(set(before) | set(after))
+            for index, spec in sorted(set(before) & set(after))
             if before[(index, spec)] != after[(index, spec)]
         )
 
     @cached_property
     def reordered(self) -> bool:
-        """契約等價、次數也相同，但實際引用順序改變（例如 ``%s %d`` → ``%2$d %1$s``）。
+        """引用順序改變（可與次數變動同時成立）。
 
-        次數不同時序列長度不同，無法直接比較順序，一律回傳 False。
+        次數完全相同時比較完整的引用順序；次數不同時比較兩側共同格式描述「第一次出現」
+        的先後（``%1$s %2$s %1$s`` → ``%2$s %1$s`` 是換序；``%1$s %2$s`` →
+        ``%1$s %1$s %2$s`` 只是多引用一次，不是換序）。
         """
-        if not self.equivalent or self.count_changes:
+        if not self.comparable:
             return False
-        return [item.descriptor for item in self.source.references] != [
-            item.descriptor for item in self.target.references
-        ]
+        before = [item.descriptor for item in self.source.references]
+        after = [item.descriptor for item in self.target.references]
+        if self.source.counts == self.target.counts:
+            return before != after
+        common = set(self.source.counts) & set(self.target.counts)
+        return _first_occurrences(before, common) != _first_occurrences(after, common)
 
-    @cached_property
-    def missing(self) -> tuple[tuple[tuple[int, str], int], ...]:
-        """契約不同時，原文有、譯文完全沒有的格式描述與原文次數。"""
-        return self._only_in(self.source, self.target)
+    @property
+    def has_ambiguity(self) -> bool:
+        """任一側的參數編號不確定（有模糊寫法或候選不只一個的引用）。
 
-    @cached_property
-    def extra(self) -> tuple[tuple[tuple[int, str], int], ...]:
-        """契約不同時，譯文有、原文完全沒有的格式描述與譯文次數。"""
-        return self._only_in(self.target, self.source)
+        與 ``has_uncertainty`` 不同：Java 不接受的寫法（malformed／invalid）不算，
+        那些是可證明的問題，不能因此放寬寫法差異。
+        """
+        return not (self.source.determined and self.target.determined)
 
-    def _only_in(
-        self, side: PrintfParse, other: PrintfParse
-    ) -> tuple[tuple[tuple[int, str], int], ...]:
-        if self.status != "mismatch":
-            return ()
-        return tuple(
-            (descriptor, count)
-            for descriptor, count in sorted(side.counts.items())
-            if descriptor not in other.counts
-        )
+    @property
+    def has_uncertainty(self) -> bool:
+        """有需要人工確認的不確定處（可與硬錯誤同時成立）。"""
+        if self.status == "uncertain":
+            return True
+        target = self.target
+        if (
+            target.malformed
+            or target.unresolved
+            or target.invalid
+            or self._source_problem
+        ):
+            return True
+        if self.source.ambiguous or self.target.ambiguous:
+            return bool(self.source.references or self.target.references)
+        return False
 
     @property
     def order_note(self) -> str:
@@ -283,20 +454,54 @@ class PrintfContract:
 
     @property
     def uncertain_note(self) -> str:
-        if self.status != "uncertain":
+        if not self.has_uncertainty:
             return ""
-        return "含無法可靠解析的格式寫法（例如 %S、%n、% d、%<s），參數編號與順序未核對"
+        notes: list[str] = []
+        if self.source.ambiguous or self.target.ambiguous:
+            samples = "、".join(
+                dict.fromkeys(
+                    item.raw
+                    for item in (*self.source.ambiguous, *self.target.ambiguous)
+                )
+            )
+            notes.append(
+                f"「{samples}」可能是參數也可能是一般文字，之後的參數編號無法完全核對"
+            )
+        problems = [item.raw for item in (*self.source.malformed, *self.source.invalid)]
+        problems += [item.token for item in self.source.unresolved]
+        if problems:
+            notes.append(
+                f"原文含 Java 不接受的格式寫法（{'、'.join(dict.fromkeys(problems))}），"
+                "譯文照原樣保留即可，不需修正"
+            )
+        target_problems = [item.token for item in self.target.unresolved]
+        target_problems += [
+            item.raw for item in (*self.target.malformed, *self.target.invalid)
+        ]
+        if target_problems and not problems:
+            notes.append(
+                f"譯文含 Java 不接受的格式寫法（{'、'.join(dict.fromkeys(target_problems))}）"
+            )
+        return "；".join(notes) or "含無法可靠解析的格式寫法，參數編號與順序未核對"
+
+
+def _first_occurrences(
+    sequence: list[Descriptor], common: set[Descriptor]
+) -> list[Descriptor]:
+    seen: set[Descriptor] = set()
+    order: list[Descriptor] = []
+    for item in sequence:
+        if item in common and item not in seen:
+            seen.add(item)
+            order.append(item)
+    return order
 
 
 def compare_printf_contract(
-    source: str,
-    translated: str,
-    *,
-    source_spans: Iterable[tuple[str, int, int]] | None = None,
-    target_spans: Iterable[tuple[str, int, int]] | None = None,
+    source: str, translated: str, *, dialect: FormatDialect = "compatible"
 ) -> PrintfContract:
     return PrintfContract(
-        parse_printf(source, source_spans), parse_printf(translated, target_spans)
+        parse_printf(source, dialect), parse_printf(translated, dialect)
     )
 
 
@@ -507,6 +712,9 @@ def simulate_printf(
                 return PrintfPreview(None, f"{token} 的格式無法模擬")
             pieces += [text[position:start], rendered]
             position = end
+        elif token.endswith("n") and token.startswith("%"):
+            pieces += [text[position:start], "\n"]  # %n：Java 輸出換行
+            position = end
         elif _LITERAL_PERCENT_RE.fullmatch(token):
             width = re.sub(r"^%(?:[0-9]+\$)?|%$", "", token)
             if _preview_dimension(width.lstrip("-")) is None:
@@ -519,13 +727,13 @@ def simulate_printf(
 
 
 __all__ = [
-    "PRINTF_ARG_RE",
     "ContractStatus",
     "CountChange",
     "PrintfContract",
     "PrintfParse",
     "PrintfPreview",
     "PrintfReference",
+    "UnmatchedArgument",
     "compare_printf_contract",
     "default_sample_value",
     "parse_printf",

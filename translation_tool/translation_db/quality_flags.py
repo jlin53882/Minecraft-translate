@@ -29,6 +29,10 @@ from translation_tool.translation_db.quality import (
 
 # 旗標定義版本；``quality.py``／``guide_format.py`` 的判斷結果改變時遞增
 # （``tests/test_translation_db_quality_flags.py`` 的規則快照會在規則改變時失敗提醒）。
+# 17：printf 格式依 Java Formatter 完整語法解析：``%S``、``%n``、``%tY``、``%<s``、``%o`` 等是受保護的
+#     參數，刪掉算不一致；``%s %<s`` → ``%1$s %1$s`` 等價。「50% de」這類可能是參數的寫法只讓後面的
+#     一般編號成為候選，所有解讀下都成立的編號或型別錯誤算不一致。尖括號欄位挪到別的指令、
+#     成對標記的開闔順序錯誤算不一致。16 版旗標（只在未發布的開發分支上產生過）判定不同，必須重算。
 # 16：printf 參數改依共用的參數契約判定：保留旗標、寬度、精度與 conversion（``%5.2f``→``%f``
 #     仍算不一致）、字面百分號（``%%``、``%1$%``、``%5%``）不算參數、無法可靠解析（``%S``、
 #     ``%n``、``%tY``、``%<s``、空白旗標、編號 0）時不放寬；token 數量相同但參數編號或型別
@@ -58,7 +62,7 @@ from translation_tool.translation_db.quality import (
 # 4：<link;分類;顯示文字> 的顯示文字可翻譯
 # 3：獨立成行元件不含文字、段落空行不計文字首尾的空行
 # 2：指南條目的結構標記計入「格式不一致／一致」
-SCHEMA_VERSION = "16"
+SCHEMA_VERSION = "17"
 BITS = {
     "missing_translation": 1,
     "whitespace": 2,

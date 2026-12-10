@@ -32,6 +32,10 @@ ACCEPT = [
     ("%1$s and %1$s", "%1$s 與 %1$s 與 %1$s"),  # 只有引用次數不同：非阻擋提示
     ("%1$s %1$s", "%1$s"),
     ("$(item)%s$()", "$(item)%1$s$()"),
+    # 大寫 conversion 與 %n 依 Java 完整語法解析：編號寫法與位置改變但契約相同
+    ("%s %S", "%2$S %1$s"),
+    ("%s %n", "%n %1$s"),
+    ("%s %<s", "%1$s %1$s"),
 ]
 
 REJECT = [
@@ -54,10 +58,8 @@ REJECT = [
     ("%ss", "%d 秒"),
     ("%ss", "%2$s 秒"),
     ("%ss", "%5s 秒"),
-    ("%s %S", "%2$S %1$s"),  # 不支援的 conversion：不放寬
-    ("%s %n", "%n %1$s"),
-    ("%s %tY", "%tY %1$s"),
-    ("%s %<s", "%<s %1$s"),
+    ("%s %tY", "%tY %1$s"),  # 參數 1 變成日期、參數 2 變成字串
+    ("%s %<s", "%<s %1$s"),  # 譯文開頭的 %<s 沒有前一個參數可指
     ("%s", "%" + "9" * 5000 + "$s"),  # 極長編號不得拋出例外
 ]
 
@@ -92,7 +94,13 @@ def test_macro_contents_are_not_printf_arguments():
 
 
 def test_unsupported_or_invalid_formats_are_not_parsed():
-    for text in ("%S", "%n", "%tY", "%<s", "%0$s", "%" + "9" * 50 + "$s"):
+    # 完整 Java 語法：大寫、日期時間與相對參照可以解析；%n 不消耗參數
+    assert printf_arguments("%S") == {(1, "S"): 1}
+    assert printf_arguments("%tY %<tm") == {(1, "tY"): 1, (1, "tm"): 1}
+    assert printf_arguments("%s %<s") == {(1, "s"): 2}
+    assert printf_arguments("%n") == {}
+    # Java 不接受的寫法（沒有前一個參數的相對參照、編號 0、超長編號）不判定
+    for text in ("%<s", "%0$s", "%" + "9" * 50 + "$s"):
         assert printf_arguments(text) is None, text
     # 沒有空白旗標形狀的百分比文字不是格式
     assert printf_arguments("100%, 5%!") == {}

@@ -110,9 +110,10 @@ def test_same_token_counts_still_report_located_type_swap():
     assert "參數 1 的 %s" in missing.legacy_message
 
 
-def test_count_change_hides_order_comparison():
+def test_count_change_and_order_change_are_reported_together():
+    # 次數變動時改比較共同格式描述第一次出現的順序：參數 2 移到參數 1 前面，兩種提示同時成立
     contract = compare_printf_contract("%1$s %2$s %1$s", "%2$s %1$s")
-    assert contract.count_changes and not contract.reordered
+    assert contract.count_changes and contract.reordered
 
 
 def test_plain_percent_text_is_not_a_false_positive():
@@ -128,9 +129,33 @@ def test_plain_percent_text_is_not_a_false_positive():
 
 
 def test_uncertain_format_is_flagged_without_new_hard_error():
-    result = analyze_format_diagnostics("%S got %s", "%S 獲得 %s", kind="lang")
+    # 「50% de」可能是 Java 的 % d：後面的 %s 編號是候選 {1, 2}，無法證明等價也無法證明錯誤
+    result = analyze_format_diagnostics(
+        "50% de chance: %s", "50% 機率：%s", kind="lang"
+    )
     assert not result.has_issues
     assert [item.category for item in result.advisory_items] == ["format_uncertain"]
+
+
+def test_many_ambiguous_items_stop_widening_and_proving():
+    # 超過上限的模糊寫法不再擴大候選範圍：成本維持線性，也不做「不存在」的證明（只提示）
+    from translation_tool.core.printf_contract import MAX_AMBIGUOUS
+
+    source = "5% d " * (MAX_AMBIGUOUS + 4) + "%s"
+    parsed = parse_printf(source)
+    assert parsed.saturated
+    assert len(parsed.references[-1].candidates) == MAX_AMBIGUOUS + 1
+    # 每個「% d」都是參數時 %s 是第 MAX_AMBIGUOUS + 5 個參數：候選被截斷，不能據此判定譯文多出參數
+    last = MAX_AMBIGUOUS + 5
+    result = analyze_format_diagnostics(source, source[:-2] + f"%{last}$s", kind="lang")
+    assert not result.has_issues
+    assert result.has_advisory("format_uncertain")
+    # 未達上限時仍可證明：%s 的候選是 1..MAX_AMBIGUOUS+1，%99$s 不在其中
+    small = "5% d " * MAX_AMBIGUOUS + "%s"
+    assert not parse_printf(small).saturated
+    assert analyze_format_diagnostics(
+        small, small[:-2] + "%99$s", kind="lang"
+    ).has_issues
 
 
 def test_long_inputs_stay_linear():
@@ -189,11 +214,19 @@ def test_round3_opaque_numbered_tokens_stay_protected(source, translated):
     assert token_issues_for_kind(source, translated, kind="lang")
 
 
-@pytest.mark.parametrize("text", ["%S", "Line%nBreak", "%<s", "%tY"])
-def test_round3_unsupported_only_text_is_flagged_uncertain(text):
-    result = analyze_format_diagnostics(text, text, kind="lang")
+def test_round3_relative_reference_without_previous_is_a_source_warning():
+    # Java 對開頭的 %<s 拋 MissingFormatArgumentException：原樣保留只提示，不要求修正原文
+    result = analyze_format_diagnostics("%<s", "%<s", kind="lang")
     assert not result.has_issues
     assert [item.category for item in result.advisory_items] == ["format_uncertain"]
+
+
+@pytest.mark.parametrize("text", ["%S", "Line%nBreak", "%tY"])
+def test_round3_full_java_syntax_is_parsed_and_protected(text):
+    # 大寫 conversion、%n 與日期時間依 Java Formatter 完整解析：原樣保留沒有疑義，刪掉是硬錯誤
+    result = analyze_format_diagnostics(text, text, kind="lang")
+    assert not result.has_issues and not result.advisory_items
+    assert analyze_format_diagnostics(text, "文字", kind="lang").has_issues
 
 
 def test_round3_preview_bounds_width_and_precision():
@@ -221,9 +254,10 @@ def test_round4_overflowing_preview_value_is_reported_not_raised():
 
 
 @pytest.mark.parametrize("text", ["Mode: %o", "Hash %h", "%B"])
-def test_round4_standalone_java_conversions_are_uncertain(text):
+def test_round4_standalone_java_conversions_are_parsed(text):
     result = analyze_format_diagnostics(text, text, kind="lang")
-    assert [item.category for item in result.advisory_items] == ["format_uncertain"]
+    assert not result.advisory_items and not result.has_issues
+    assert analyze_format_diagnostics(text, "文字", kind="lang").has_issues
 
 
 @pytest.mark.parametrize("text", ["5% off", "50% de chance", "100%"])
@@ -317,9 +351,12 @@ def test_round7_format_tokens_inside_urls_stay_protected(source, translated):
 
 
 @pytest.mark.parametrize("text", ["Value: [% 5d]", "Ratio: % .2f%%"])
-def test_round7_standalone_space_flag_is_uncertain(text):
+def test_round7_unmistakable_space_flag_is_a_protected_argument(text):
+    # 帶寬度或精度、後面不接英數字的空白旗標不可能是一般文字：是參數，刪掉是硬錯誤
     result = analyze_format_diagnostics(text, text, kind="lang")
-    assert [item.category for item in result.advisory_items] == ["format_uncertain"]
+    assert not result.advisory_items and not result.has_issues
+    assert parse_printf(text).references[0].spec.startswith(" ")
+    assert analyze_format_diagnostics(text, "數值", kind="lang").has_issues
 
 
 @pytest.mark.parametrize("text", ["50% de chance", "50% e 30%"])
@@ -477,9 +514,11 @@ def test_round10_dropped_placeholder_after_url_escape_is_reported():
 
 
 def test_round10_non_ascii_width_is_unparseable():
+    # 「%1$」後面不是合法的描述：譯文新增 Java 不接受的格式寫法，是硬錯誤並附提示
     result = analyze_format_diagnostics("%s", "%1$s %1$\u0661d", kind="lang")
-    assert result.printf_contract.status == "uncertain"
-    assert result.has_issues or result.has_advisory("format_uncertain")
+    assert result.has_issues
+    assert "%1$" in {item.identifier for item in result.diagnostics}
+    assert result.has_advisory("format_uncertain")
 
 
 # ---- 第 11 輪：百分比文字、落單尖括號、手冊範例文字 ----------------------------------

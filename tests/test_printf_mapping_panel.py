@@ -85,7 +85,7 @@ def test_numeric_preview_and_invalid_input():
 
 def test_unparseable_and_plain_texts():
     panel = PrintfMappingPanel()
-    panel.update(analyze_format_diagnostics("%S got %s", "%S 獲得 %s"))
+    panel.update(analyze_format_diagnostics("50% de chance: %s", "50% 機率：%s"))
     _open(panel)
     assert "無法模擬" in panel.source_preview.value
     panel.update(analyze_format_diagnostics("Plain", "純文字"))

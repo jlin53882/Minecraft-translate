@@ -10,6 +10,18 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from dataclasses import dataclass
+from functools import lru_cache
+from typing import Literal
+
+from translation_tool.core.java_format import (
+    ARGUMENT_CONVERSIONS,
+    DATE_TIME_SUFFIXES,
+    JavaSpec,
+    argument_category,
+    parse_java_spec,
+    runtime_error,
+)
 
 # printf 格式符號：可選的參數編號、旗標、寬度與精度（``%5.2f``、``%1$-10s``）。
 # - 只收 ASCII 數字（Java Formatter 不接受其他數字）。
@@ -31,22 +43,12 @@ LITERAL_PERCENT = (
     r"|%[0-9]+\$-?[1-9][0-9]*%"
     r"|(?<!\d)%-?[1-9][0-9]*%"
 )
-# 非 ASCII 數字編號（``%١$s``、``%١$%``）：不是可解析的參數，但仍當成不透明 token
-# 逐一比對，譯文拿掉或改寫時照樣回報
-_OPAQUE_NUMBERED = r"%\d+\$[sdfxXeEgGcb%]"
-_SCAN_RE = re.compile(
-    r"§[0-9a-fk-orA-FK-OR]|"
-    + LITERAL_PERCENT
-    + "|"
-    + PRINTF_SPEC
-    + "|"
-    + _OPAQUE_NUMBERED
-    + r"|\$\(|\{\d*\}|\\n|\n"
+# 網址判斷用的格式符號（只有網址內的百分號編碼判斷用到；一般掃描交給 ``_classify_percent``）
+_URL_SCAN_RE = re.compile(LITERAL_PERCENT + "|" + PRINTF_SPEC)
+_SPEC_PARTS_RE = re.compile(
+    r"%(?:[0-9]+\$)?([-#+0,(]*)([1-9][0-9]*)?(?:\.([0-9]+))?([sdfxXeEgGcb])"
 )
-_PRINTF_RE = re.compile(PRINTF_SPEC)
-# Java Formatter 對各 conversion 接受的旗標（Integer／Double／String 參數）。
-# 不接受的組合（``%(b``、``%+s``、``%,x``）Java 會拋例外，也多半是一般文字
-# （「50%(base chance)」），不當成格式符號。
+# Java Formatter 對各 conversion 接受的旗標（Integer／Double／String 參數），供預覽判斷
 JAVA_FLAGS_BY_CONVERSION = {
     "s": "-",
     "b": "-",
@@ -60,15 +62,12 @@ JAVA_FLAGS_BY_CONVERSION = {
     "g": "-+0,(",
     "G": "-+0,(",
 }
-_SPEC_PARTS_RE = re.compile(
-    r"%(?:[0-9]+\$)?([-#+0,(]*)([1-9][0-9]*)?(?:\.([0-9]+))?([sdfxXeEgGcb])"
-)
 
 
 def java_accepts_spec(
     flags: str, width: str | None, precision: str | None, conversion: str
 ) -> bool:
-    """Java Formatter 是否接受這組旗標、寬度、精度與 conversion。
+    """Java Formatter 是否接受這組旗標、寬度、精度與 conversion（一般型別的參數）。
 
     旗標必須屬於該 conversion、不可重複；``-`` 與 ``0`` 需要寬度且不能同時出現；
     ``d x X c`` 不接受精度。
@@ -85,42 +84,210 @@ def java_accepts_spec(
     return precision is None or conversion not in "dxXc"
 
 
-def _java_accepts_token(token: str) -> bool:
-    match = _SPEC_PARTS_RE.fullmatch(token)
-    return match is not None and java_accepts_spec(*match.groups())
+# ---------- 文字中的 ``%``：哪些是格式寫法（共用 Java 解析器 ``java_format``） ----------
+
+# 格式方言：compatible（預設，來源未知時的保守規則）、java（確定使用 Java Formatter）、
+# minecraft（原生 translatable 文字，只認 ``%s``、``%n$s`` 與 ``%%``）
+FormatDialect = Literal["compatible", "java", "minecraft"]
+# 一個 ``%`` 寫法的角色：參數引用、字面百分號、換行（``%n``）、明確但不合法的格式寫法、
+# 無法解析的寫法（非 ASCII 數字編號）、可能是參數也可能是一般文字的寫法，以及形狀像格式
+# 但 Java 不接受、也常見於一般文字的未編號寫法（``%,x``、``%(b``：不保護，只提示）
+PercentRole = Literal[
+    "argument", "literal", "newline", "malformed", "opaque", "ambiguous", "invalid"
+]
 
 
-def _percentage_prose(text: str, start: int, token: str) -> bool:
-    """緊接在數字後、未編號且只帶旗標、後面還接著英文字母或數字的寫法是百分比文字。
+@dataclass(frozen=True, slots=True)
+class PercentItem:
+    """文字中的一個 ``%`` 寫法與它的角色；``ambiguous``、``invalid`` 以外都是受保護的 token。"""
 
-    ``100%+damage`` 的 ``%+d`` 後面接著 ``amage``，是文字；``Build 0%05d`` 的 ``%05d``
-    在結尾（或後面是空白、標點、非 ASCII 字元）時仍是參數。與字面百分號的規則一致（「10%-20%」
-    不是 ``%-20%``）；帶編號的 ``%1$+d`` 照常辨識。
+    role: PercentRole
+    raw: str
+    start: int
+    end: int
+    spec: JavaSpec | None = None
+
+    @property
+    def protected(self) -> bool:
+        return self.role not in ("ambiguous", "invalid")
+
+
+# 舊版就支援的 conversion：未編號時沿用既有的判斷規則（百分比文字、一般型別的旗標）
+_CORE_CONVERSIONS = frozenset("sdfxXeEgGcb")
+# 判斷「一般寫法」時代表各類 conversion 的參數型別
+_TYPICAL_ARG = {"general": "S", "c": "C", "integral": "I", "float": "D", "t": "T"}
+# 非 ASCII 數字編號（``%١$s``、``%١$%``）：Java 不接受，但明顯是格式寫法，當成不透明 token
+_OPAQUE_NUMBERED_RE = re.compile(r"%(\d+)\$[A-Za-z%]")
+# 只有編號、後面不是合法 conversion 的寫法（``%1$``、``%1$.``）
+_INDEX_STUB_RE = re.compile(r"%[0-9]+\$")
+
+
+def _plain_accepts(spec: JavaSpec) -> bool:
+    """一般型別的參數（字串、整數、浮點數、字元、日期）可以使用這個寫法。"""
+    typical = _TYPICAL_ARG[argument_category(spec)]
+    return runtime_error(spec, typical, 65) is None
+
+
+def _word_boundary(text: str, end: int) -> bool:
+    """``end`` 後面不是 ASCII 英數字（``%S`` 不是「50%Speed」的一部分）。"""
+    return end >= len(text) or not (text[end].isascii() and text[end].isalnum())
+
+
+def _after_digit(text: str, position: int) -> bool:
+    return position > 0 and text[position - 1].isdigit()
+
+
+def _explicit_invalid(text: str, spec: JavaSpec) -> bool:
+    """未編號、Java 不接受、形狀明顯是格式寫法（``%,x``、``%.3c``、``%0d``）。
+
+    這類寫法不當成受保護的 token（「50%(base chance)」之類的文字也長得很像），只讓參數契約
+    提示「原文含 Java 不接受的格式寫法」並停用預覽。
+
+    conversion 必須是 Java 認得的字母（``%K`` 這類自訂寫法不算），而且不接在數字後、
+    後面也不接英數字：「80%-complete」「50%(base」「100%」仍是一般文字。
     """
-    if start == 0 or not text[start - 1].isdigit() or "$" in token:
-        return False
-    end = start + len(token)
-    if end >= len(text) or not (text[end].isascii() and text[end].isalnum()):
-        # 後面接中文單位（「0%02d秒」）時仍是補零的參數
-        return False
-    match = _SPEC_PARTS_RE.fullmatch(token)
-    # 只有旗標、沒有寬度與精度（``%+d``、``%,d``）才可能是文字；``1%02dA`` 的 ``%02d``
-    # 帶寬度，是補零的參數
+    conversion = spec.conversion
+    known = conversion[:1] in ARGUMENT_CONVERSIONS or conversion in ("%", "n")
+    if len(conversion) == 2:
+        known = conversion[1] in DATE_TIME_SUFFIXES
     return (
-        match is not None
-        and bool(match.group(1))
-        and match.group(2) is None
-        and match.group(3) is None
+        known
+        and len(spec.raw) > 2
+        and not _after_digit(text, spec.start)
+        and _word_boundary(text, spec.end)
     )
 
 
-def percentage_prose_at(text: str, start: int) -> bool:
-    """``text[start]`` 開始的 ``%`` 寫法是否被掃描器當成百分比文字（``100%+damage``）。
+def _percentage_prose(text: str, spec: JavaSpec) -> bool:
+    """緊接在數字後、未編號且只帶旗標、後面還接著英數字的寫法是百分比文字。
 
-    參數契約檢查無法解析的寫法時用它略過掃描器已判定為文字的部分。
+    ``100%+damage`` 的 ``%+d`` 後面接著 ``amage``，是文字；``Build 0%05d`` 的 ``%05d``
+    帶寬度，``0%02d秒`` 後面接中文單位，都仍是參數。
     """
-    match = _PRINTF_RE.match(text, start)
-    return match is not None and _percentage_prose(text, start, match.group(0))
+    start = spec.start
+    return (
+        start > 0
+        and text[start - 1].isdigit()
+        and bool(spec.flags)
+        and spec.width is None
+        and spec.precision is None
+        and not _word_boundary(text, spec.end)
+    )
+
+
+def _classify_percent(
+    scan: str, position: int, dialect: FormatDialect
+) -> PercentItem | None:
+    """``scan[position]`` 的 ``%``：回傳它的角色，一般文字回傳 None。
+
+    - java：每個 ``%`` 都是格式寫法，Java 不接受的寫法是 malformed。
+    - minecraft：只有 ``%s``、``%n$s`` 是參數、``%%`` 是字面百分號；其他字母寫法是 malformed。
+    - compatible：
+      - 帶編號（``%1$S``）或相對參照（``%<s``）的寫法一定是格式寫法；不合法時是 malformed。
+      - 空白旗標（``% d``）：後面不接英數字、且帶寬度精度或不接在數字後時是參數，否則可能是
+        「50% de」這類一般文字（ambiguous）。
+      - 舊版支援的 conversion（``s d f x X e E g G c b``）：一般型別的參數能用、且不是百分比
+        文字（``100%+damage``）時是參數。
+      - 其他 conversion（``%S``、``%o``、``%tY``）：後面不接英數字時才是格式寫法，
+        「50%Speed」「5%off」仍是一般文字；``%n`` 只有接在數字後又接英數字時是文字。
+    """
+    opaque = _OPAQUE_NUMBERED_RE.match(scan, position)
+    if opaque is not None and not opaque.group(1).isascii():
+        return PercentItem(
+            "opaque", scan[position : opaque.end()], position, opaque.end()
+        )
+    spec = parse_java_spec(scan, position)
+    indexed = spec.index_mode in ("explicit", "relative") or "$" in spec.raw
+    if not spec.conversion:
+        return _classify_incomplete(scan, spec, dialect)
+    if dialect == "minecraft":
+        return _classify_minecraft(spec)
+    if spec.error is not None:
+        if dialect == "java" or indexed:
+            return _item("malformed", spec)
+        return _item("invalid", spec) if _explicit_invalid(scan, spec) else None
+    if spec.conversion in ("%", "n"):
+        return _classify_directive(scan, spec, strict=dialect == "java" or indexed)
+    if dialect == "java" or indexed:
+        return _item("argument", spec)
+    return _classify_compatible_argument(scan, spec)
+
+
+def _item(role: PercentRole, spec: JavaSpec) -> PercentItem:
+    return PercentItem(role, spec.raw, spec.start, spec.end, spec)
+
+
+def _classify_incomplete(
+    scan: str, spec: JavaSpec, dialect: FormatDialect
+) -> PercentItem | None:
+    """``%`` 後面不是完整的格式描述（結尾的 ``%``、``%1$``、``%q``）。
+
+    java 方言一律是 malformed；compatible 只有帶編號的殘缺寫法是 malformed，其餘是一般文字。
+    """
+    if dialect == "java":
+        return _item("malformed", spec)
+    stub = _INDEX_STUB_RE.match(scan, spec.start)
+    if stub is not None and dialect == "compatible":
+        return PercentItem("malformed", stub.group(0), spec.start, stub.end(), spec)
+    return None
+
+
+def _classify_directive(
+    scan: str, spec: JavaSpec, *, strict: bool
+) -> PercentItem | None:
+    """不消耗參數的 ``%%``（含帶寬度的 ``%5%``）與 ``%n``。
+
+    ``strict``（java 方言或帶編號）時一律是格式寫法；compatible 時「10%-20%」是百分比範圍，
+    不是 ``%-20%``；「100%nice」這種接在數字後又接英數字的 ``%n`` 是一般文字。
+    """
+    after_digit = _after_digit(scan, spec.start)
+    if spec.conversion == "%":
+        if not strict and spec.width is not None and after_digit:
+            return None
+        return _item("literal", spec)
+    if strict or not (after_digit and not _word_boundary(scan, spec.end)):
+        return _item("newline", spec)
+    return None
+
+
+def _classify_compatible_argument(scan: str, spec: JavaSpec) -> PercentItem | None:
+    """compatible 方言中未編號、Java 接受的參數寫法：是參數、模糊寫法或一般文字。"""
+    boundary = _word_boundary(scan, spec.end)
+    if not _plain_accepts(spec):
+        # ``%+x``（只接受 BigInteger）、``%#s``（只接受 Formattable）：單獨出現時仍是格式寫法，
+        # 接在數字後或後面接英數字時多半是一般文字（「50%(base」）
+        alone = boundary and not _after_digit(scan, spec.start)
+        return _item("argument", spec) if alone and " " not in spec.flags else None
+    if " " in spec.flags:
+        # 「% d /」「[% 5d]」單獨出現時是參數；接在數字後（「50% d」）或接英數字（「% de」）
+        # 時可能是一般文字，是模糊寫法
+        sized = spec.width is not None or spec.precision is not None
+        alone = boundary and (sized or not _after_digit(scan, spec.start))
+        return _item("argument" if alone else "ambiguous", spec)
+    if spec.conversion in _CORE_CONVERSIONS:
+        return None if _percentage_prose(scan, spec) else _item("argument", spec)
+    return _item("argument", spec) if boundary else None
+
+
+def _classify_minecraft(spec: JavaSpec) -> PercentItem | None:
+    """Minecraft 原生 translatable：``%(\\d+\\$)?`` 加一個字母或 ``%``，只接受 ``s`` 與 ``%%``。"""
+    plain = not spec.flags and spec.width is None and spec.precision is None
+    if spec.raw == "%%":
+        return PercentItem("literal", spec.raw, spec.start, spec.end, spec)
+    if (
+        spec.conversion == "s"
+        and plain
+        and spec.index_mode in ("ordinary", "explicit")
+        and spec.error is None
+    ):
+        return PercentItem("argument", spec.raw, spec.start, spec.end, spec)
+    if (
+        len(spec.conversion) == 1
+        and spec.conversion.isalpha()
+        and (plain or "$" in spec.raw)
+    ):
+        return PercentItem("malformed", spec.raw, spec.start, spec.end, spec)
+    return None
 
 
 _TOOLTIP_PREFIX = "$(t:"
@@ -225,7 +392,7 @@ def _url_format_token_end(text: str, position: int, limit: int) -> int | None:
       （``%25%20``、``%20%1$s``）；接 ``/``、``?`` 等分隔字元或網址結尾時才是字面百分號
       （``%10%/guide``）。
     """
-    token = _SCAN_RE.match(text, position, limit)
+    token = _URL_SCAN_RE.match(text, position, limit)
     if token and (
         _INDEXED_FORMAT_RE.match(token.group(0))
         or _BARE_CONVERSION_RE.fullmatch(token.group(0))
@@ -250,46 +417,78 @@ def _ambiguous_url_literal(text: str, literal: re.Match[str], limit: int) -> boo
     return following.isalnum() or following == "%"
 
 
-def _iter_token_spans(text: str):
+# 非 ``%`` 的 token：Minecraft 格式碼、Patchouli 巨集、``{0}`` 佔位符、字面與實際換行
+_TOKEN_START_RE = re.compile(r"§[0-9a-fk-orA-FK-OR]|%|\$\(|\{\d*\}|\\n|\n")
+
+
+@dataclass(frozen=True, slots=True)
+class TextScan:
+    """一段文字的掃描結果：受保護的 token（含位置）與所有 ``%`` 寫法（含 ambiguous）。"""
+
+    tokens: tuple[tuple[str, int, int], ...]
+    percent: tuple[PercentItem, ...]
+
+
+@lru_cache(maxsize=8192)
+def scan_text(text: str, dialect: FormatDialect = "compatible") -> TextScan:
+    """掃描一次文字（相同文字與方言重複呼叫時沿用快取結果）。
+
+    格式診斷、參數契約與品質旗標都從這裡取得 token，不各自重新掃描。
+    """
     text = text or ""
+    if not text:
+        return TextScan((), ())
     scan = mask_url_percent_escapes(text)
-    pos = 0
+    tokens: list[tuple[str, int, int]] = []
+    percent: list[PercentItem] = []
+    position = 0
     while True:
-        match = _SCAN_RE.search(scan, pos)
+        match = _TOKEN_START_RE.search(scan, position)
         if match is None:
-            return
-        if match.group(0) == "$(":
+            break
+        start, found = match.start(), match.group(0)
+        if found == "%":
+            item = _classify_percent(scan, start, dialect)
+            if item is None:
+                position = start + 1
+                continue
+            if item.raw != text[item.start : item.end]:
+                item = PercentItem(
+                    item.role,
+                    text[item.start : item.end],
+                    item.start,
+                    item.end,
+                    item.spec,
+                )
+            percent.append(item)
+            if item.protected:
+                tokens.append((_normalize_token(item.raw), item.start, item.end))
+            position = item.end
+        elif found == "$(":
             end = macro_end(text, match.end())
             if end is None:
-                pos = match.end()
+                position = match.end()
                 continue
-            yield text[match.start() : end], match.start(), end
-            pos = end
-        elif _PRINTF_RE.fullmatch(match.group(0)) and (
-            not _java_accepts_token(match.group(0))
-            or _percentage_prose(scan, match.start(), match.group(0))
-        ):
-            # Java 不接受的旗標組合、或接在數字後的百分比文字：當成一般文字
-            pos = match.start() + 1
+            tokens.append((_normalize_token(text[start:end]), start, end))
+            position = end
         else:
-            yield match.group(0), match.start(), match.end()
-            pos = match.end()
+            tokens.append((_normalize_token(found), start, match.end()))
+            position = match.end()
+    return TextScan(tuple(tokens), tuple(percent))
 
 
-def format_token_spans(text: str) -> tuple[tuple[str, int, int], ...]:
+def format_token_spans(
+    text: str, dialect: FormatDialect = "compatible"
+) -> tuple[tuple[str, int, int], ...]:
     """Return normalized format tokens with source offsets."""
-    return tuple(
-        (_normalize_token(raw), start, end)
-        for raw, start, end in _iter_token_spans(text)
-    )
+    return scan_text(text or "", dialect).tokens
 
 
-def format_tokens(text: str) -> Counter[str]:
+def format_tokens(text: str, dialect: FormatDialect = "compatible") -> Counter[str]:
     """Count placeholders, Minecraft codes, Patchouli macros and line breaks."""
-    tokens: Counter[str] = Counter()
-    for raw, _start, _end in _iter_token_spans(text or ""):
-        tokens[_normalize_token(raw)] += 1
-    return tokens
+    return Counter(
+        token for token, _start, _end in scan_text(text or "", dialect).tokens
+    )
 
 
 def token_category(token: str) -> str:
@@ -309,11 +508,15 @@ __all__ = [
     "JAVA_FLAGS_BY_CONVERSION",
     "LITERAL_PERCENT",
     "PRINTF_SPEC",
+    "FormatDialect",
+    "PercentItem",
+    "PercentRole",
+    "TextScan",
     "format_token_spans",
     "format_tokens",
     "java_accepts_spec",
     "macro_end",
     "mask_url_percent_escapes",
-    "percentage_prose_at",
+    "scan_text",
     "token_category",
 ]

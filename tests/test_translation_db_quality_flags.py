@@ -53,7 +53,7 @@ SPECIES = [
 PRINTF = [
     ("Crafted %s in %s", "已在 %2$s 內合成 %1$s"),
     ("%1$s and %1$s", "%1$s 與 %1$s 與 %1$s"),
-    ("%S got %s", "%S 獲得 %s"),
+    ("50% de chance: %s", "50% 機率：%s"),
     ("%s %d", "%d %s"),
     ("%s %d", "%2$d %1$s"),  # 第二筆順序調換：前面的條目可能被種子的人工譯文覆寫
 ]
@@ -596,6 +596,57 @@ def test_flags_stamped_with_the_previous_version_are_rebuilt_on_open(tmp_path):
         reopened.close()
 
 
+@pytest.mark.parametrize("stale_version", ["14", "15", "16"])
+def test_full_java_syntax_flags_are_rebuilt_from_older_versions(
+    tmp_path, stale_version
+):
+    """17 版依完整 Java 語法判定：舊版存的旗標（兩個方向）開啟時都要重算。
+
+    14 是正式版、15／16 只在開發分支產生過；``%S`` 被刪掉在舊版只是「無法判定」，
+    ``%s %S`` → ``%2$S %1$s`` 在舊版是不一致，17 版分別是不一致與一致。
+    """
+    path = tmp_path / f"stale-{stale_version}.db"
+    first = TranslationDB(path)
+    first.ingest(
+        "1.21.1",
+        [
+            ScanItem(KIND_LANG, "foo", "deleted", "Value %S", "數值", "", SRC_AI),
+            ScanItem(KIND_LANG, "foo", "reordered", "%s %S", "%2$S %1$s", "", SRC_AI),
+        ],
+    )
+    rows = {row.key: row for row in first.list_entries("1.21.1", limit=10)[0]}
+    with first._tx() as conn:
+        conn.execute(
+            "UPDATE entry SET qflags=? WHERE id=?",
+            (quality_flags.BITS["consistent"], rows["deleted"].id),
+        )
+        conn.execute(
+            "UPDATE entry SET qflags=? WHERE id=?",
+            (quality_flags.BITS["mismatch"], rows["reordered"].id),
+        )
+        conn.execute(
+            "UPDATE meta SET value=? WHERE key='quality_schema_version'",
+            (stale_version,),
+        )
+    first.close()
+
+    reopened = TranslationDB(path)
+    try:
+        assert reopened.verify_quality_flags() == []
+        mismatch = EntryFilter(
+            version="1.21.1", quality=QualityFilter(status="mismatch")
+        )
+        found, total = reopened.list_entries(criteria=mismatch, limit=10)
+        assert total == 1 and [row.key for row in found] == ["deleted"]
+        consistent = EntryFilter(
+            version="1.21.1", quality=QualityFilter(status="consistent")
+        )
+        found, _total = reopened.list_entries(criteria=consistent, limit=10)
+        assert "reordered" in {row.key for row in found}
+    finally:
+        reopened.close()
+
+
 def test_guide_link_breakage_is_mismatch_in_flags_pages_and_rows(db):
     """指南連結目標被改壞時，條目清單的「格式不一致」要列出它，不能顯示為「一致」。"""
     _seed(db)
@@ -944,7 +995,7 @@ def test_reviewed_lang_glossary_matches_case_and_outer_space_variants(db):
 
 # 規則快照：判斷結果改變時這個測試會失敗。失敗代表已存的 entry.qflags 與新規則不一致，
 # 請遞增 quality_flags.SCHEMA_VERSION，並同步更新下面的版本與預期結果。
-_RULE_SNAPSHOT_VERSION = "16"
+_RULE_SNAPSHOT_VERSION = "17"
 _RULE_SNAPSHOT_CASES = (
     ("$(italic)HOT! DO NOT EAT$()", "$(italic)燙！請勿食用$()", "patchouli", False),
     ("A$(br2)B\n\n", "甲\n$(br2)乙", "patchouli", False),
@@ -955,7 +1006,14 @@ _RULE_SNAPSHOT_CASES = (
     ("%5.2f%% of %s", "%2$s 的 %1$5.2f%%", "lang", False),
     ("%5.2f", "%f", "lang", True),
     ("%%s %s", "%%s %2$s", "lang", True),
-    ("%s %S", "%2$S %1$s", "lang", True),
+    # 完整 Java 語法與局部不確定性、結構檢查（旗標版本 17）
+    ("%s %S", "%2$S %1$s", "lang", False),
+    ("%s %<s", "%1$s %1$s", "lang", False),
+    ("Mode: %o", "模式", "lang", True),
+    ("a%n b", "a b", "lang", True),
+    ("50% de chance: %1$s %2$d", "50% 機率：%1$d %2$s", "lang", True),
+    ("/give <x>\n/time set day", "/give\n/time set day <x>", "kubejs_lang", True),
+    ("<b><i>Text</i></b>", "<b><i>文字</b></i>", "lang", True),
     (
         "Use <link;chemicals;Nitrate Dust> now",
         "用<link;chemicals;硝酸鹽粉>",
@@ -1057,7 +1115,7 @@ def test_advisory_filters_find_rows_with_identical_raw_tokens(db):
     rows = [
         ("same.tokens", "%1$s %2$s", "%2$s %1$s"),  # raw token 相同：只靠參數契約判定
         ("count", "%1$s %1$s", "%1$s"),
-        ("unsure", "%S got %s", "%S 獲得 %s"),
+        ("unsure", "50% de chance: %s", "50% 機率：%s"),
         ("swap", "%s %d", "%d %s"),  # 硬錯誤，不是提示
         ("plain", "Plain", "純文字"),
     ]

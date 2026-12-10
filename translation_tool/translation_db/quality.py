@@ -11,12 +11,7 @@ from translation_tool.core.format_diagnostics import (
     analyze_format_diagnostics,
     format_identifier_label,
     format_kind_policy,
-    guide_literal_diagnostics,
     has_format_structure_marks,
-    printf_contract_diagnostics,
-    printf_contract_for_kind,
-    relaxed_positional_identifiers,
-    relaxed_reset_identifiers,
 )
 from translation_tool.core.format_tokens import (
     format_token_spans,
@@ -61,44 +56,28 @@ def token_issues(source: str, translated: str) -> list[str]:
     return token_issues_for_kind(source, translated, kind="lang")
 
 
+# token 類診斷（AI 重試檢查的範圍）；標記與色碼由最終寫入檢查（``translation_issues``）負責
+_TOKEN_ISSUE_CATEGORIES = frozenset(
+    {"placeholder", "minecraft", "patchouli", "newline", "other"}
+)
+
+
 def token_issues_for_kind(
     source: str, translated: str, *, kind: str | None = None
 ) -> list[str]:
-    """Validate protected tokens while applying the kind newline policy.
+    """AI 重試判定用的 token 問題（受保護 token 與 printf 參數契約）。
 
-    reset 碼與 printf 參數換序的放寬規則與 ``analyze_format_diagnostics`` 相同，
-    AI 重試判定（``lm_format_retry``）與最終寫入檢查才不會互相矛盾。
+    直接取自共用的 ``analyze_format_diagnostics``：reset 碼、參數換序的放寬與參數契約的
+    硬錯誤和最終寫入檢查完全相同，不另外維護一套規則。
     """
-    source, translated = source or "", translated or ""
-    wanted = _token_counts_for_kind(source, kind)
-    actual = _token_counts_for_kind(translated, kind)
-    differing = {t for t in {*wanted, *actual} if wanted[t] != actual[t]}
-    contract = printf_contract_for_kind(source, translated, kind)
-    relaxed = relaxed_reset_identifiers(source, translated, differing, kind=kind)
-    if contract is not None:
-        relaxed |= relaxed_positional_identifiers(
-            source, translated, differing, contract, kind=kind
-        )
-    for token in relaxed:
-        wanted.pop(token, None)
-        actual.pop(token, None)
-    issues = _token_issues_from_counts(wanted, actual)
-    if contract is not None:
-        # token 數量相同、參數編號或型別卻對不上（``%s %d`` → ``%d %s``）也要重試
-        issues += [
-            item.legacy_message
-            for item in printf_contract_diagnostics(
-                contract, source, translated, differing - relaxed
-            )
-        ]
-    # 手冊範例的 token 數量與執行期參數分開比對（合計相同也要回報）
-    issues += [
+    result = analyze_format_diagnostics(
+        source or "", translated or "", kind=kind or "lang"
+    )
+    return [
         item.legacy_message
-        for item in guide_literal_diagnostics(
-            source, translated, kind, differing - relaxed
-        )
+        for item in result.diagnostics
+        if item.category in _TOKEN_ISSUE_CATEGORIES
     ]
-    return issues
 
 
 def guide_structure_issues(
@@ -391,7 +370,7 @@ def _contract_advisory_categories(contract) -> frozenset[str]:
         categories.add("argument_count")
     if contract.reordered:
         categories.add("argument_order")
-    if contract.status == "uncertain":
+    if contract.has_uncertainty:
         categories.add("format_uncertain")
     return frozenset(categories & set(QUALITY_ADVISORY_STATUSES))
 

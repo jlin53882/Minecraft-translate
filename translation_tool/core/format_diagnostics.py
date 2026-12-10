@@ -26,8 +26,8 @@ from translation_tool.core.minecraft_format import (
     assess_reset_change,
 )
 from translation_tool.core.printf_contract import (
-    PRINTF_ARG_RE,
     PrintfContract,
+    PrintfReference,
     compare_printf_contract,
     printf_arguments,
 )
@@ -100,6 +100,8 @@ class FormatDiagnostic:
     source_occurrences: tuple[FormatSpan, ...] = ()
     target_occurrences: tuple[FormatSpan, ...] = ()
     display_label: str | None = None
+    # 結構問題（欄位挪到別的指令、標記開闔順序錯誤）的完整說明；設定時取代「少了／多了」的句型
+    note: str | None = None
 
     @property
     def token(self) -> str:
@@ -114,6 +116,8 @@ class FormatDiagnostic:
 
     @property
     def legacy_message(self) -> str:
+        if self.note is not None:
+            return self.note
         action = "少了" if self.direction == "missing" else "多了"
         return f"{action} {abs(self.delta)} 個「{self.display_token}」"
 
@@ -138,6 +142,8 @@ class FormatDiagnostic:
     def summary(self) -> str:
         if self.category == "newline" and self.identifier == "\n":
             return f"換行數量不一致：原文 {self.source_count}、譯文 {self.target_count}"
+        if self.note is not None:
+            return f"{self.note}（{self.location_note}）"
         action = "缺少" if self.direction == "missing" else "多出"
         return (
             f"{action} {self.display_token} × {abs(self.delta)}（{self.location_note}）"
@@ -174,7 +180,7 @@ class FormatDiagnosticsResult:
             ]
             if contract.reordered:
                 items.append(FormatAdvisory("argument_order", contract.order_note))
-            if contract.status == "uncertain":
+            if contract.has_uncertainty:
                 items.append(
                     FormatAdvisory("format_uncertain", contract.uncertain_note)
                 )
@@ -368,6 +374,12 @@ def _structure_diagnostics(
         if display_slots
         else _marker_diagnostics(_MARKUP_TAG_RE, "markup", source, translated)
     )
+    if not markup:
+        # 數量一致時另外檢查結構：欄位不能挪到別的指令，成對標記的開闔順序要正確
+        markup = (
+            *_slot_layout_diagnostics(source, translated, display_slots=display_slots),
+            *_tag_nesting_diagnostics(source, translated),
+        )
     return (*markup, *_color_code_diagnostics(source, translated))
 
 
@@ -591,18 +603,146 @@ def _slot_layout(
 
 
 def _slot_layouts_match(source: str, translated: str) -> bool:
-    """兩側每個指令的欄位數是否一致（欄位不能挪到別的指令或別行）。
+    """兩側每個指令的欄位數是否一致（欄位不能挪到別的指令或別行）。"""
+    return not _slot_layout_differences(source, translated, display_slots=True)
+
+
+def _slot_layout_differences(
+    source: str, translated: str, *, display_slots: bool
+) -> list[tuple[str | None, list[_LineShape], list[_LineShape]]]:
+    """逐指令列出欄位形狀不同的地方：``(指令名稱, 原文各行, 譯文各行)``。
 
     兩側都有的指令名稱，每次出現都依名稱比對（``/give``、``/time`` 換了行序也要跟著自己的
     指令；出現次數不同時就是不一致，不能把多出來的一行當成改名）；只有一側有的名稱
-    （原文是翻譯過的指令名稱、譯文改回實際指令）依行序比對。
+    （原文是翻譯過的指令名稱、譯文改回實際指令）依行序比對，名稱記為 None。
+    ``display_slots`` 為 False（一般語系檔）時譯文欄位也用標記規則，翻譯過的欄位不算欄位。
     """
     source_layout = _slot_layout(source, source_side=True)
-    target_layout = _slot_layout(translated, source_side=False)
+    target_layout = _slot_layout(translated, source_side=not display_slots)
     shared = {name for name, _ in source_layout} & {name for name, _ in target_layout}
     source_named, source_rest = _split_layout(source_layout, shared)
     target_named, target_rest = _split_layout(target_layout, shared)
-    return source_named == target_named and source_rest == target_rest
+    differences = [
+        (name, source_named.get(name, []), target_named.get(name, []))
+        for name in sorted(shared, key=lambda item: item or "")
+        if source_named.get(name, []) != target_named.get(name, [])
+    ]
+    if source_rest != target_rest:
+        differences.append((None, source_rest, target_rest))
+    return differences
+
+
+def _slot_layout_diagnostics(
+    source: str, translated: str, *, display_slots: bool
+) -> tuple[FormatDiagnostic, ...]:
+    """標記數量相同、但尖括號欄位被挪到別的指令或別行（``/give <x>`` → ``/time set <x>``）。
+
+    只在有指令用法行（``/`` 開頭）時比對；每個不一致的指令回報一則結構問題，
+    數量是該指令的欄位數，不捏造缺少或多出的 token。
+    """
+    if "<" not in source + translated or "/" not in source + translated:
+        return ()
+    if not any(
+        _COMMAND_LINE_RE.match(line)
+        for text in (source, translated)
+        for line in _command_lines(text)
+    ):
+        return ()
+    diagnostics: list[FormatDiagnostic] = []
+    for name, before, after in _slot_layout_differences(
+        source, translated, display_slots=display_slots
+    ):
+        source_slots = sum(slots for slots, _stray in before)
+        target_slots = sum(slots for slots, _stray in after)
+        label = f"{name} 指令" if name else "指令用法行"
+        if source_slots != target_slots:
+            detail = f"欄位數量不同：原文 {source_slots}、譯文 {target_slots}"
+        elif len(before) != len(after):
+            detail = f"出現的行數不同：原文 {len(before)} 行、譯文 {len(after)} 行"
+        else:
+            detail = "各行的欄位或尖括號分佈與原文不同"
+        delta = target_slots - source_slots
+        diagnostics.append(
+            FormatDiagnostic(
+                identifier=f"slot-layout:{name or ''}",
+                category="markup",
+                direction="extra" if delta > 0 else "missing",
+                source_count=source_slots,
+                target_count=target_slots,
+                delta=delta,
+                display_label=f"{label}的尖括號欄位",
+                note=f"{label}的尖括號欄位與原文不一致（{detail}）",
+            )
+        )
+    return tuple(diagnostics)
+
+
+def _tag_nesting_diagnostics(
+    source: str, translated: str
+) -> tuple[FormatDiagnostic, ...]:
+    """成對標記的開闔順序（``<b><i>文字</b></i>`` 的 ``</b>`` 在 ``<i>`` 關閉前出現）。
+
+    只檢查原文中有結尾標記的名稱，且原文本身的開闔順序正確時才比對；原文已經交錯時
+    不要求譯文修正。標記數量不同時由數量比對回報，這裡不重複。
+    """
+    if "</" not in source or "</" not in translated:
+        return ()
+    source_tags = list(_MARKUP_TAG_RE.finditer(source))
+    paired = {
+        _tag_name(m.group(0)).lower()
+        for m in source_tags
+        if m.group(0).startswith("</")
+    }
+    if not paired or _nesting_error(source_tags, paired) is not None:
+        return ()
+    target_tags = list(_MARKUP_TAG_RE.finditer(translated))
+    found = _nesting_error(target_tags, paired)
+    if found is None:
+        return ()
+    tag, expected = found
+    newlines = _newline_positions(translated)
+    reason = (
+        f"{tag.group(0)} 出現時 <{expected}> 尚未關閉"
+        if expected
+        else f"{tag.group(0)} 前面沒有對應的開頭標記"
+    )
+    return (
+        FormatDiagnostic(
+            identifier=f"tag-order:{tag.group(0)}",
+            category="markup",
+            direction="extra",
+            source_count=0,
+            target_count=1,
+            delta=1,
+            location_confidence="exact",
+            target_occurrences=(_span(tag.group(0), tag.start(), tag.end(), newlines),),
+            display_label=f"開闔順序錯誤的 {tag.group(0)}",
+            note=f"標記開闔順序錯誤：{reason}",
+        ),
+    )
+
+
+def _nesting_error(
+    tags: list[re.Match[str]], paired: set[str]
+) -> tuple[re.Match[str], str] | None:
+    """第一個開闔順序錯誤的結尾標記與當時應關閉的標記名稱（沒有開頭時為空字串）。"""
+    stack: list[str] = []
+    for match in tags:
+        raw = match.group(0)
+        if raw.endswith("/>"):
+            continue
+        name = _tag_name(raw).lower()
+        if name not in paired:
+            continue
+        if not raw.startswith("</"):
+            stack.append(name)
+        elif not stack:
+            return match, ""
+        elif stack[-1] != name:
+            return match, stack[-1]
+        else:
+            stack.pop()
+    return None
 
 
 def _split_layout(
@@ -729,69 +869,127 @@ def relaxed_reset_identifiers(
 # ---------- printf 參數契約（解析與比較在 printf_contract；這裡轉成診斷） ----------
 
 
+def _argument_tokens(contract: PrintfContract) -> frozenset[str]:
+    """兩側被解析成參數引用的原始 token（``%s``、``%2$d``、``%<s``、``%tY``）。"""
+    return frozenset(
+        item.token
+        for parsed in (contract.source, contract.target)
+        for item in parsed.references
+    )
+
+
 def printf_contract_diagnostics(
     contract: PrintfContract,
     source: str,
     translated: str,
     remaining_identifiers: Iterable[str],
 ) -> tuple[FormatDiagnostic, ...]:
-    """token 數量相同、但參數編號或格式描述對應不同時的硬錯誤（例如 ``%s %d`` → ``%d %s``）。
+    """參數編號或格式描述對應不同時的硬錯誤（例如 ``%s %d`` → ``%d %s``，token 數量相同也要抓）。
 
+    只回報所有解讀下都成立的差異（見 ``PrintfContract.missing``／``extra``）。
     ``remaining_identifiers`` 是放寬後仍不一致的 token；只略過那些 token 本身已經說明的
-    參數差異（同一寫法解析出的 ``(編號, 格式)``），其他參數的錯誤照常列出，
-    例如 ``%s %d %3$f`` → ``%d %s`` 同時回報缺 ``%3$f`` 與前兩個參數互換。
-    識別使用與寫法無關的 ``%編號$格式``，位置取自實際解析出的 token。完整文字與只有
-    token 數量的入口（AI 重試）共用這個判斷。
+    參數差異，其他參數的錯誤照常列出，例如 ``%s %d %3$f`` → ``%d %s`` 同時回報缺 ``%3$f``
+    與前兩個參數互換。譯文新增沒有前一個參數可指的相對參照（``%<s``）也是硬錯誤。
     """
-    if contract.status != "mismatch":
-        return ()
-    remaining = {
-        identifier
-        for identifier in remaining_identifiers
-        if PRINTF_ARG_RE.fullmatch(identifier)
-    }
+    remaining = set(remaining_identifiers) & _argument_tokens(contract)
     explained = {
         item.descriptor
         for parsed in (contract.source, contract.target)
         for item in parsed.references
-        if item.token in remaining
+        if item.token in remaining and item.exact
     }
     source_newlines = _newline_positions(source)
     target_newlines = _newline_positions(translated)
 
-    def index_spans(parsed, newlines) -> dict[tuple[int, str], list[FormatSpan]]:
+    def spans(items: Iterable[PrintfReference], newlines) -> tuple[FormatSpan, ...]:
+        return tuple(
+            _span(item.token, item.start, item.end, newlines) for item in items
+        )
+
+    def grouped(parsed) -> dict[tuple[int, str], list[PrintfReference]]:
         # 依 (編號, 格式) 一次分組，長文字也不會對每個不一致描述重掃全部引用
-        grouped: dict[tuple[int, str], list[FormatSpan]] = {}
+        found: dict[tuple[int, str], list[PrintfReference]] = {}
         for item in parsed.references:
-            grouped.setdefault(item.descriptor, []).append(
-                _span(item.token, item.start, item.end, newlines)
-            )
-        return grouped
+            if item.exact:
+                found.setdefault(item.descriptor, []).append(item)
+        return found
 
-    source_spans = index_spans(contract.source, source_newlines)
-    target_spans = index_spans(contract.target, target_newlines)
-
+    source_groups = grouped(contract.source)
+    target_groups = grouped(contract.target)
     diagnostics: list[FormatDiagnostic] = []
-    for direction, items in (("missing", contract.missing), ("extra", contract.extra)):
-        for (index, spec), _count in items:
-            if (index, spec) in explained:
-                continue
-            source_count = contract.source.counts[(index, spec)]
-            target_count = contract.target.counts[(index, spec)]
+    for direction, groups in (("missing", contract.missing), ("extra", contract.extra)):
+        for group in groups:
+            if group.index is None:
+                if group.references[0].token in remaining:
+                    continue
+                count = len(group.references)
+                side_spans = spans(
+                    group.references,
+                    source_newlines if direction == "missing" else target_newlines,
+                )
+                source_count, target_count = (
+                    (count, 0) if direction == "missing" else (0, count)
+                )
+                source_occurrences = side_spans if direction == "missing" else ()
+                target_occurrences = side_spans if direction == "extra" else ()
+            else:
+                descriptor = (group.index, group.spec)
+                if descriptor in explained:
+                    continue
+                source_count = contract.source.counts[descriptor]
+                target_count = contract.target.counts[descriptor]
+                source_occurrences = spans(
+                    source_groups.get(descriptor, ()), source_newlines
+                )
+                target_occurrences = spans(
+                    target_groups.get(descriptor, ()), target_newlines
+                )
             diagnostics.append(
                 FormatDiagnostic(
-                    identifier=f"%{index}${spec}",
+                    identifier=group.identifier,
                     category="placeholder",
                     direction=direction,
                     source_count=source_count,
                     target_count=target_count,
                     delta=target_count - source_count,
                     location_confidence="exact",
-                    source_occurrences=tuple(source_spans.get((index, spec), ())),
-                    target_occurrences=tuple(target_spans.get((index, spec), ())),
-                    display_label=f"參數 {index} 的 %{spec}",
+                    source_occurrences=source_occurrences,
+                    target_occurrences=target_occurrences,
+                    display_label=group.label,
                 )
             )
+    diagnostics.extend(_new_unresolved_diagnostics(contract, target_newlines))
+    return tuple(diagnostics)
+
+
+def _new_unresolved_diagnostics(
+    contract: PrintfContract, target_newlines: list[int]
+) -> tuple[FormatDiagnostic, ...]:
+    """譯文新增、沒有前一個參數可指的相對參照（Java 執行時會拋例外）。"""
+    if not contract.target.unresolved:
+        return ()
+    before = Counter(item.token for item in contract.source.unresolved)
+    added = Counter(item.token for item in contract.target.unresolved) - before
+    diagnostics: list[FormatDiagnostic] = []
+    for token, count in sorted(added.items()):
+        occurrences = tuple(
+            _span(item.token, item.start, item.end, target_newlines)
+            for item in contract.target.unresolved
+            if item.token == token
+        )
+        diagnostics.append(
+            FormatDiagnostic(
+                identifier=token,
+                category="placeholder",
+                direction="extra",
+                source_count=before[token],
+                target_count=before[token] + count,
+                delta=count,
+                location_confidence="exact" if not before[token] else "unknown",
+                target_occurrences=occurrences,
+                display_label=f"沒有前一個參數的 {token}",
+            )
+        )
     return tuple(diagnostics)
 
 
@@ -845,7 +1043,11 @@ def relaxed_positional_identifiers(
     只有既有參數的引用次數改變時也放寬，改由 ``FormatDiagnosticsResult.advisories``
     提示人工確認。字面百分號與其他類別的差異不受影響；無法可靠解析時不放寬。
     """
-    candidates = frozenset(item for item in differing if PRINTF_ARG_RE.fullmatch(item))
+    if contract is None:
+        contract = printf_contract_for_kind(source, translated, kind)
+    if contract is None:
+        return frozenset()
+    candidates = frozenset(differing) & _argument_tokens(contract)
     if candidates and format_kind_policy(kind).analyzer_name == "guide":
         # 手冊的範例文字不參與契約，數量差異不能被執行期參數的等價抵銷
         source_literal = _markdown_literal_tokens(source)
@@ -855,9 +1057,13 @@ def relaxed_positional_identifiers(
         )
     if not candidates:
         return frozenset()
-    if contract is None:
-        contract = printf_contract_for_kind(source, translated, kind)
-    return candidates if contract is not None and contract.equivalent else frozenset()
+    if contract.equivalent:
+        return candidates
+    # 局部不確定（「50% de」之後的 %s 編號是候選範圍）：寫法差異無法證明是錯誤，
+    # 改由 format_uncertain 提示；所有解讀下都成立的缺少／新增已在契約的 missing／extra 中
+    if contract.status == "uncertain" and contract.has_ambiguity:
+        return candidates
+    return frozenset()
 
 
 def _analyze_guide_format(
@@ -1221,16 +1427,10 @@ def _printf_contract_for(
 
     一般 token 分析器的出現位置就是共用掃描結果，直接沿用、不再掃描一次。
     """
+    del analysis  # 參數契約與 token 分析共用同一份掃描快取（``scan_text``），不必傳遞
     if "%" not in source and "%" not in translated:
         return None
-    if policy.analyzer_name != "token":
-        return printf_contract_for_kind(source, translated, policy.kind)
-    return compare_printf_contract(
-        source,
-        translated,
-        source_spans=_raw_spans(analysis.source_occurrences),
-        target_spans=_raw_spans(analysis.target_occurrences),
-    )
+    return printf_contract_for_kind(source, translated, policy.kind)
 
 
 def analyze_format_diagnostics(
