@@ -10,9 +10,10 @@ from __future__ import annotations
 
 import re
 from bisect import bisect_left
-from collections import Counter
+from collections import Counter, OrderedDict
 from dataclasses import dataclass
 from functools import lru_cache
+from threading import Lock
 from typing import Literal
 
 from translation_tool.core.java_format import (
@@ -318,7 +319,7 @@ def macro_end(text: str, start: int) -> int | None:
     return closes[slot] + 1 if slot < len(closes) else None
 
 
-@lru_cache(maxsize=8)
+@lru_cache(maxsize=2)
 def _paren_index(text: str) -> tuple[dict[int, int], list[int]]:
     """整段文字的括號配對（``(`` 位置 → ``)`` 位置）與所有 ``)`` 的位置。
 
@@ -475,9 +476,63 @@ class TextScan:
     percent: tuple[PercentItem, ...]
 
 
-# 超過這個長度的文字另外快取少量幾筆：一般條目很多但很短，長文字的解析結果佔用大，
-# 共用同一個以筆數為上限的快取時，大量不同的長文字會長期佔住記憶體
-_LONG_TEXT = 2000
+# 掃描結果快取的上限：筆數與估計記憶體兩者都要符合。估計值是原文長度加上每個 token／
+# ``%`` 寫法的固定成本（含位置、解析結果的物件），只用來決定何時淘汰，不是精確量測
+_SCAN_CACHE_ENTRIES = 8192
+_SCAN_CACHE_BYTES = 32 * 1024 * 1024
+_SCAN_ITEM_BYTES = 480
+
+
+class _ScanCache:
+    """以筆數與估計記憶體為上限的 LRU 快取（多執行緒共用，以鎖保護）。
+
+    一般條目很短，快取筆數多；密集的長文字解析結果佔用大，只保留少數幾筆，大量不同的
+    長文字或高密度條目不會長期佔住記憶體。超過總上限的單筆結果不快取。
+    """
+
+    def __init__(self, entries: int, budget: int) -> None:
+        self._entries = entries
+        self._budget = budget
+        self._data: OrderedDict[tuple[str, str], tuple[TextScan, int]] = OrderedDict()
+        self._used = 0
+        self._lock = Lock()
+
+    def get(self, key: tuple[str, str]) -> TextScan | None:
+        with self._lock:
+            found = self._data.get(key)
+            if found is None:
+                return None
+            self._data.move_to_end(key)
+            return found[0]
+
+    def put(self, key: tuple[str, str], scan: TextScan) -> None:
+        cost = 2 * len(key[0]) + _SCAN_ITEM_BYTES * (
+            len(scan.tokens) + len(scan.percent)
+        )
+        if cost > self._budget:
+            return
+        with self._lock:
+            old = self._data.pop(key, None)
+            if old is not None:
+                self._used -= old[1]
+            self._data[key] = (scan, cost)
+            self._used += cost
+            while self._used > self._budget or len(self._data) > self._entries:
+                _key, (_scan, dropped) = self._data.popitem(last=False)
+                self._used -= dropped
+
+    def clear(self) -> None:
+        with self._lock:
+            self._data.clear()
+            self._used = 0
+
+    def stats(self) -> tuple[int, int]:
+        """目前的筆數與估計記憶體。"""
+        with self._lock:
+            return len(self._data), self._used
+
+
+_SCAN_CACHE = _ScanCache(_SCAN_CACHE_ENTRIES, _SCAN_CACHE_BYTES)
 
 
 def scan_text(text: str, dialect: FormatDialect = "compatible") -> TextScan:
@@ -485,27 +540,15 @@ def scan_text(text: str, dialect: FormatDialect = "compatible") -> TextScan:
 
     格式診斷、參數契約與品質旗標都從這裡取得 token，不各自重新掃描。
     """
-    if text and len(text) > _LONG_TEXT:
-        return _scan_long_text(text, dialect)
-    return _scan_short_text(text, dialect)
+    key = (text or "", dialect)
+    found = _SCAN_CACHE.get(key)
+    if found is None:
+        found = _scan_text(key[0], dialect)
+        _SCAN_CACHE.put(key, found)
+    return found
 
 
-def _clear_scan_caches() -> None:
-    _scan_short_text.cache_clear()
-    _scan_long_text.cache_clear()
-
-
-scan_text.cache_clear = _clear_scan_caches  # type: ignore[attr-defined]
-
-
-@lru_cache(maxsize=8192)
-def _scan_short_text(text: str, dialect: FormatDialect) -> TextScan:
-    return _scan_text(text, dialect)
-
-
-@lru_cache(maxsize=16)
-def _scan_long_text(text: str, dialect: FormatDialect) -> TextScan:
-    return _scan_text(text, dialect)
+scan_text.cache_clear = _SCAN_CACHE.clear  # type: ignore[attr-defined]
 
 
 def _scan_text(text: str, dialect: FormatDialect) -> TextScan:

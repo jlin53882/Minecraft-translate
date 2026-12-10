@@ -192,17 +192,21 @@ def test_saturated_exact_references_stay_linear():
     assert time.perf_counter() - start < 0.3
 
 
-def test_long_texts_use_a_small_separate_scan_cache():
+def test_scan_cache_is_bounded_by_estimated_size():
+    # 快取以筆數與估計記憶體為上限：大量不同的高密度文字不會全部留在快取
     from translation_tool.core import format_tokens
 
     format_tokens.scan_text.cache_clear()
-    for number in range(40):
-        format_tokens.scan_text(f"{number} " + "%s " * 1000)
-    info = format_tokens._scan_long_text.cache_info()
-    assert info.currsize <= info.maxsize <= 16
-    assert format_tokens._scan_short_text.cache_info().currsize == 0
+    for number in range(500):
+        format_tokens.scan_text(f"{number} " + "%s " * 600)
+    entries, used = format_tokens._SCAN_CACHE.stats()
+    assert used <= format_tokens._SCAN_CACHE_BYTES
+    assert entries < 500
+    # 相同文字仍沿用快取
+    text = "Mined %s"
+    assert format_tokens.scan_text(text) is format_tokens.scan_text(text)
     format_tokens.scan_text.cache_clear()
-    assert format_tokens._scan_long_text.cache_info().currsize == 0
+    assert format_tokens._SCAN_CACHE.stats() == (0, 0)
 
 
 def test_long_inputs_stay_linear():
