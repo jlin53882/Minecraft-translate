@@ -5,8 +5,10 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
+from translation_tool.core.format_tokens import FormatDialect
 from translation_tool.core.lm_format_policy import (
     build_payload_item,
+    format_dialect_for_item,
     kind_for_item,
 )
 from translation_tool.core.official_locale import (
@@ -29,6 +31,8 @@ QUALITY_RETRY_INSTRUCTION = (
     "如果 retry_reasons 表示翻譯結果與原文相同，請重新翻譯，不要直接複製原文。\n"
     "format_issues 是程式依原文與譯文比對產生的硬性問題，不可以忽略或重新解讀；"
     "請依目前 payload 的原文重新翻譯，不要沿用上一版錯誤格式。\n"
+    "printf 參數問題（如「參數 2 的 %d」）指第 2 個參數應有的格式；調整語序時改用明確編號"
+    "（%1$s、%2$d）並保留原文的旗標、寬度、精度與大小寫，不可只交換未編號的參數。\n"
     "合法的同一段落軟折行不需要恢復成英文原本的行數；只有 format_issues 指出的硬結構需要修正。\n"
     "terminology_issues 是程式依已審核或官方術語表找出的漏譯，必須在同一項目譯文中使用指定的目標詞。\n"
     "修復時仍須保留原文的主體、動作、對象、條件、否定、數量、單位、時間、比較與因果；"
@@ -59,6 +63,7 @@ def quality_issues(source_item: dict, translated_text: str) -> list[str]:
     空間比對；指南結構標記則先還原行內保護，與寫入與審查用的規則相同。
     """
     kind = kind_for_item(source_item)
+    dialect = format_dialect_for_item(source_item)
     shielded = source_item.get("_shielded")
     candidate = translated_text
     if shielded is not None and getattr(shielded, "shields", None):
@@ -69,11 +74,22 @@ def quality_issues(source_item: dict, translated_text: str) -> list[str]:
     else:
         raw_translated = candidate
         shield_issues = []
-    issues = token_issues_for_kind(source_item.get("text"), candidate, kind=kind)
     raw_source = str(source_item.get("source_text") or "")
+    if shielded is not None and raw_source and not shield_issues:
+        # 保護標記都完整還原時，在原文空間比對：遮蔽會改變相鄰文字（``&a% d`` 遮蔽成
+        # ``$C0$% d`` 後，``% d`` 從可能是一般文字變成確定的參數），與最終把關不一致
+        issues = token_issues_for_kind(
+            raw_source, raw_translated, kind=kind, dialect=dialect
+        )
+    else:
+        issues = token_issues_for_kind(
+            source_item.get("text"), candidate, kind=kind, dialect=dialect
+        )
     # 最終寫入前的驗證（translation_issues）涵蓋色碼、自訂標記等更多類別；
     # 重試判定必須使用同一套規則，否則這些項目永遠不會被重試，卻在驗證時被擋下。
-    final_gate = _final_gate_issues(source_item, raw_source, raw_translated, kind)
+    final_gate = _final_gate_issues(
+        source_item, raw_source, raw_translated, kind, dialect
+    )
     combined = [
         *shield_issues,
         *issues,
@@ -83,7 +99,11 @@ def quality_issues(source_item: dict, translated_text: str) -> list[str]:
 
 
 def _final_gate_issues(
-    source_item: dict, raw_source: str, raw_translated: str, kind: str | None
+    source_item: dict,
+    raw_source: str,
+    raw_translated: str,
+    kind: str | None,
+    dialect: FormatDialect = "compatible",
 ) -> list[str]:
     """與最終驗證相同的格式診斷；呼叫端可用 ``_quality_gate`` 覆寫（如修復模式）。"""
     gate = source_item.get("_quality_gate")
@@ -91,7 +111,7 @@ def _final_gate_issues(
         return list(gate(raw_source, raw_translated))
     if not raw_source:
         return []
-    return translation_issues(raw_source, raw_translated, kind=kind)
+    return translation_issues(raw_source, raw_translated, kind=kind, dialect=dialect)
 
 
 def build_quality_retry_batch(

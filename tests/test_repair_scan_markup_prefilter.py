@@ -12,7 +12,8 @@ from translation_tool.translation_db import KIND_LANG, TranslationDB, WriteBackI
 from translation_tool.translation_db.models import EntryFilter, QualityFilter
 
 CASES = {
-    "tag": ("<Desligado>", "<已關閉>"),
+    # 單一狀態標籤可以翻譯，但外部尖括號必須保留；拿掉尖括號仍是不一致
+    "tag": ("<Desligado>", "已關閉"),
     "color": ("&aHello", "你好"),
 }
 

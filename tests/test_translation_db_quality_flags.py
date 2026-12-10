@@ -49,6 +49,14 @@ SPECIES = [
     ("tip", "Energy usage"),
     ("tip2", " Spaced  name "),
 ]
+# 參數提示：順序調換、引用次數變動、無法可靠解析（都不是「不一致」），以及型別錯置（不一致）
+PRINTF = [
+    ("Crafted %s in %s", "已在 %2$s 內合成 %1$s"),
+    ("%1$s and %1$s", "%1$s 與 %1$s 與 %1$s"),
+    ("50% de chance: %s", "50% 機率：%s"),
+    ("%s %d", "%d %s"),
+    ("%s %d", "%2$d %1$s"),  # 第二筆順序調換：前面的條目可能被種子的人工譯文覆寫
+]
 # 指南條目：連結目標一致、連結目標被改壞（不含格式符號，只有結構標記）、純文字
 GUIDE = [
     ("[Crafting](../items/crafting.md)", "[合成](../items/crafting.md)"),
@@ -72,6 +80,8 @@ def _seed(db: TranslationDB) -> None:
             items.append(ScanItem(KIND_LANG, "flora", key, en, "譯" if index else ""))
         for gi, (en, tw) in enumerate(GUIDE):
             items.append(ScanItem(KIND_GUIDE, "guidemod", f"g{gi}", en, tw))
+        for pi, (en, tw) in enumerate(PRINTF):
+            items.append(ScanItem(KIND_LANG, "argmod", f"p{pi}", en, tw))
         db.ingest(version, items)
     rows = db.list_entries("1.21.1", limit=500)[0]
     for row in rows[::7]:
@@ -586,6 +596,182 @@ def test_flags_stamped_with_the_previous_version_are_rebuilt_on_open(tmp_path):
         reopened.close()
 
 
+@pytest.mark.parametrize("stale_version", ["14", "15", "16"])
+def test_full_java_syntax_flags_are_rebuilt_from_older_versions(
+    tmp_path, stale_version
+):
+    """17 版依完整 Java 語法判定：舊版存的旗標（兩個方向）開啟時都要重算。
+
+    14 是正式版、15／16 只在開發分支產生過；``%S`` 被刪掉在舊版只是「無法判定」，
+    ``%s %S`` → ``%2$S %1$s`` 在舊版是不一致，17 版分別是不一致與一致。
+    """
+    path = tmp_path / f"stale-{stale_version}.db"
+    first = TranslationDB(path)
+    first.ingest(
+        "1.21.1",
+        [
+            ScanItem(KIND_LANG, "foo", "deleted", "Value %S", "數值", "", SRC_AI),
+            ScanItem(KIND_LANG, "foo", "reordered", "%s %S", "%2$S %1$s", "", SRC_AI),
+        ],
+    )
+    rows = {row.key: row for row in first.list_entries("1.21.1", limit=10)[0]}
+    with first._tx() as conn:
+        conn.execute(
+            "UPDATE entry SET qflags=? WHERE id=?",
+            (quality_flags.BITS["consistent"], rows["deleted"].id),
+        )
+        conn.execute(
+            "UPDATE entry SET qflags=? WHERE id=?",
+            (quality_flags.BITS["mismatch"], rows["reordered"].id),
+        )
+        conn.execute(
+            "UPDATE meta SET value=? WHERE key='quality_schema_version'",
+            (stale_version,),
+        )
+    first.close()
+
+    reopened = TranslationDB(path)
+    try:
+        assert reopened.verify_quality_flags() == []
+        mismatch = EntryFilter(
+            version="1.21.1", quality=QualityFilter(status="mismatch")
+        )
+        found, total = reopened.list_entries(criteria=mismatch, limit=10)
+        assert total == 1 and [row.key for row in found] == ["deleted"]
+        consistent = EntryFilter(
+            version="1.21.1", quality=QualityFilter(status="consistent")
+        )
+        found, _total = reopened.list_entries(criteria=consistent, limit=10)
+        assert "reordered" in {row.key for row in found}
+    finally:
+        reopened.close()
+
+
+def test_whole_contract_flags_are_rebuilt_from_version_17(tmp_path):
+    """18 版整體檢查模糊寫法的解讀：17 版存的旗標開啟時重算，再開一次不再變動。"""
+    path = tmp_path / "stale-17.db"
+    first = TranslationDB(path)
+    first.ingest(
+        "1.21.1",
+        [
+            ScanItem(
+                KIND_LANG,
+                "foo",
+                "inconsistent",
+                "50% de chance: %s %d",
+                "50% 機率：%2$s %2$d",
+                "",
+                SRC_AI,
+            ),
+            ScanItem(KIND_LANG, "foo", "relative", "%<s", "50% de %<s", "", SRC_AI),
+        ],
+    )
+    rows = {row.key: row for row in first.list_entries("1.21.1", limit=10)[0]}
+    with first._tx() as conn:
+        conn.execute(
+            "UPDATE entry SET qflags=? WHERE id=?",
+            (quality_flags.BITS["consistent"], rows["inconsistent"].id),
+        )
+        conn.execute(
+            "UPDATE entry SET qflags=? WHERE id=?",
+            (quality_flags.BITS["mismatch"], rows["relative"].id),
+        )
+        conn.execute("UPDATE meta SET value='17' WHERE key='quality_schema_version'")
+    first.close()
+
+    def mismatched(db) -> set[str]:
+        criteria = EntryFilter(
+            version="1.21.1", quality=QualityFilter(status="mismatch")
+        )
+        return {row.key for row in db.list_entries(criteria=criteria, limit=10)[0]}
+
+    reopened = TranslationDB(path)
+    try:
+        assert reopened.verify_quality_flags() == []
+        assert mismatched(reopened) == {"inconsistent"}
+    finally:
+        reopened.close()
+    before = _content_snapshot(path)
+    again = TranslationDB(path)
+    try:
+        assert again.verify_quality_flags() == []
+        assert mismatched(again) == {"inconsistent"}
+    finally:
+        again.close()
+    assert _content_snapshot(path) == before
+
+
+def _content_snapshot(path) -> dict[str, list[tuple]]:
+    """品質旗標以外的所有資料（衍生的旗標、品質索引、統計快取與 meta 不算）。"""
+    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    try:
+        tables = [
+            name
+            for (name,) in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' "
+                "AND name NOT LIKE 'sqlite_%' ORDER BY name"
+            )
+            if name not in ("meta", "stat_cache")
+            and "quality" not in name
+            and "qflag" not in name
+        ]
+        snapshot: dict[str, list[tuple]] = {}
+        for table in tables:
+            columns = [
+                row[1]
+                for row in conn.execute(f'PRAGMA table_info("{table}")')
+                if row[1] != "qflags"
+            ]
+            listed = ", ".join(f'"{column}"' for column in columns)
+            snapshot[table] = sorted(
+                conn.execute(f'SELECT {listed} FROM "{table}"').fetchall(), key=repr
+            )
+        return snapshot
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("stale_version", ["14", "15", "16", "17"])
+def test_rebuild_from_older_versions_keeps_human_data_and_history(
+    tmp_path, stale_version
+):
+    """重建旗標只改衍生資料：原文、人工譯文、審核狀態、審核者與歷史完全不變。"""
+    path = tmp_path / f"keep-{stale_version}.db"
+    first = TranslationDB(path)
+    first.ingest(
+        "1.21.1",
+        [
+            ScanItem(KIND_LANG, "foo", "human", "Value %S", "數值", "", SRC_AI),
+            ScanItem(KIND_LANG, "foo", "ai", "%s %S", "%2$S %1$s", "", SRC_AI),
+        ],
+    )
+    rows = {row.key: row for row in first.list_entries("1.21.1", limit=10)[0]}
+    first.save_manual(rows["human"].id, "數值 %S", actor="tester")
+    first.review_manual(rows["human"].id, expected_zh_tw="數值 %S", actor="tester")
+    first.save_manual(rows["ai"].id, "%2$S %1$s 人工", actor="tester")
+    with first._tx() as conn:
+        conn.execute("UPDATE entry SET qflags=0")
+        conn.execute(
+            "UPDATE meta SET value=? WHERE key='quality_schema_version'",
+            (stale_version,),
+        )
+    first.close()
+    before = _content_snapshot(path)
+    assert any("history" in name for name in before) or len(before) > 1
+
+    reopened = TranslationDB(path)
+    try:
+        assert reopened.verify_quality_flags() == []
+        reviewed = {
+            row.key: row for row in reopened.list_entries("1.21.1", limit=10)[0]
+        }
+        assert reviewed["human"].zh_tw == "數值 %S"
+        assert reviewed["human"].review_status == "reviewed"
+    finally:
+        reopened.close()
+    assert _content_snapshot(path) == before
+
+
 def test_guide_link_breakage_is_mismatch_in_flags_pages_and_rows(db):
     """指南連結目標被改壞時，條目清單的「格式不一致」要列出它，不能顯示為「一致」。"""
     _seed(db)
@@ -934,12 +1120,25 @@ def test_reviewed_lang_glossary_matches_case_and_outer_space_variants(db):
 
 # 規則快照：判斷結果改變時這個測試會失敗。失敗代表已存的 entry.qflags 與新規則不一致，
 # 請遞增 quality_flags.SCHEMA_VERSION，並同步更新下面的版本與預期結果。
-_RULE_SNAPSHOT_VERSION = "14"
+_RULE_SNAPSHOT_VERSION = "18"
 _RULE_SNAPSHOT_CASES = (
     ("$(italic)HOT! DO NOT EAT$()", "$(italic)燙！請勿食用$()", "patchouli", False),
     ("A$(br2)B\n\n", "甲\n$(br2)乙", "patchouli", False),
     ("前\n$(br2)\n後", "前$(br2)後", "patchouli", True),
     ("%s items", "%s 個物品", "lang", False),
+    ("Crafted %s in %s", "已在 %2$s 內合成 %1$s", "lang", False),
+    ("%s connector", "%1$s%2$s連接器", "lang", True),
+    ("%5.2f%% of %s", "%2$s 的 %1$5.2f%%", "lang", False),
+    ("%5.2f", "%f", "lang", True),
+    ("%%s %s", "%%s %2$s", "lang", True),
+    # 完整 Java 語法與局部不確定性、結構檢查（旗標版本 17）
+    ("%s %S", "%2$S %1$s", "lang", False),
+    ("%s %<s", "%1$s %1$s", "lang", False),
+    ("Mode: %o", "模式", "lang", True),
+    ("a%n b", "a b", "lang", True),
+    ("50% de chance: %1$s %2$d", "50% 機率：%1$d %2$s", "lang", True),
+    ("/give <x>\n/time set day", "/give\n/time set day <x>", "kubejs_lang", True),
+    ("<b><i>Text</i></b>", "<b><i>文字</b></i>", "lang", True),
     (
         "Use <link;chemicals;Nitrate Dust> now",
         "用<link;chemicals;硝酸鹽粉>",
@@ -984,6 +1183,10 @@ _RULE_SNAPSHOT_CASES = (
     ("Use §aMixer", "使用§a混合機§r即可", "lang", False),
     ("Use &aMixer&r now", "&a現在使用混合機", "ftb_quest_lang", True),
     ("Use §aMixer§r now", "現在使用§a混合機", "lang", True),
+    # 模糊寫法的解讀整體檢查（旗標版本 18）
+    ("50% de chance: %s %d", "50% 機率：%2$s %2$d", "lang", True),
+    ("50% de chance: %s %d", "50% 機率：%1$s %2$d", "lang", False),
+    ("%<s", "50% de %<s", "lang", False),
 )
 
 
@@ -1034,3 +1237,30 @@ def test_quality_rule_snapshot_matches_schema_version():
 
     assert actual == expected, "品質判斷規則改變：請遞增 quality_flags.SCHEMA_VERSION"
     assert quality_flags.SCHEMA_VERSION == _RULE_SNAPSHOT_VERSION
+
+
+def test_advisory_filters_find_rows_with_identical_raw_tokens(db):
+    """換序提示要能找出 raw token 計數完全相同、原本不算不一致的條目。"""
+    rows = [
+        ("same.tokens", "%1$s %2$s", "%2$s %1$s"),  # raw token 相同：只靠參數契約判定
+        ("count", "%1$s %1$s", "%1$s"),
+        ("unsure", "50% de chance: %s", "50% 機率：%s"),
+        ("swap", "%s %d", "%d %s"),  # 硬錯誤，不是提示
+        ("plain", "Plain", "純文字"),
+    ]
+    db.ingest(
+        "1.21.1",
+        [ScanItem(KIND_LANG, "argmod", key, en, tw) for key, en, tw in rows],
+    )
+    found = {}
+    for status in ("argument_order", "argument_count", "format_uncertain", "mismatch"):
+        criteria = EntryFilter(version="1.21.1", quality=QualityFilter(status=status))
+        ids, total = _page(db, criteria, 0, 100)
+        assert (ids, total) == _page(db, criteria, 0, 100, flags=False), status
+        found[status] = {
+            row.key for row in db.list_entries(criteria=criteria, limit=100)[0]
+        }
+    assert found["argument_order"] == {"same.tokens"}
+    assert found["argument_count"] == {"count"}
+    assert found["format_uncertain"] == {"unsure"}
+    assert "swap" in found["mismatch"] and "same.tokens" not in found["mismatch"]

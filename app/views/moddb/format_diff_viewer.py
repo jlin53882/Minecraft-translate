@@ -16,6 +16,7 @@ from app.views.moddb.format_issue_rendering import (
     diagnostic_spans,
     highlight_targets,
 )
+from app.views.moddb.printf_mapping_panel import PrintfMappingPanel
 
 
 class FormatDiffViewer:
@@ -57,7 +58,11 @@ class FormatDiffViewer:
             border=ft.Border.all(1, C.LINE),
             visible=False,
         )
-        self.control = ft.Column([self.summary, self.row, self.box], spacing=6)
+        # printf 參數對應與模擬預覽：有參數時才出現，展開時才建立內容
+        self.printf = PrintfMappingPanel(on_change=on_toggle)
+        self.control = ft.Column(
+            [self.summary, self.row, self.box, self.printf.control], spacing=6
+        )
 
     def render(
         self,
@@ -82,6 +87,7 @@ class FormatDiffViewer:
         self.summary.color = C.GOLD if result.has_issues or result.advisories else C.EM
         self.box.visible = bool(self.row.value)
         self._render_texts(result)
+        self.printf.update(result)
         return result
 
     def _render_texts(self, result: FormatDiagnosticsResult) -> None:

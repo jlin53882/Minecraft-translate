@@ -18,6 +18,12 @@ from translation_tool.translation_db.variants import VariantRow
 # Keep the accepted values in the storage model so the DB matcher and every UI
 # that exposes this filter cannot silently drift apart when a new format kind
 # adds a diagnostic category.
+# 非阻擋的格式提示（``FormatAdvisory.category``）；可篩選，但不算「特殊字元不一致」
+QUALITY_ADVISORY_STATUSES: tuple[str, ...] = (
+    "argument_count",
+    "argument_order",
+    "format_uncertain",
+)
 QUALITY_TOKEN_CATEGORIES: tuple[str, ...] = (
     "all",
     "placeholder",
@@ -171,6 +177,7 @@ class QualityFilter:
             "whitespace",
             "species_name",
             "species_format",
+            *QUALITY_ADVISORY_STATUSES,
         }:
             raise ValueError(f"未知翻譯品質狀態：{self.status}")
         if self.direction not in {"all", "missing", "extra"}:

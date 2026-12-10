@@ -22,10 +22,29 @@ import sqlite3
 from collections.abc import Iterable
 
 from translation_tool.translation_db.models import QualityFilter
-from translation_tool.translation_db.quality import matches_quality
+from translation_tool.translation_db.quality import (
+    format_flag_statuses,
+    matches_quality,
+)
 
 # 旗標定義版本；``quality.py``／``guide_format.py`` 的判斷結果改變時遞增
 # （``tests/test_translation_db_quality_flags.py`` 的規則快照會在規則改變時失敗提醒）。
+# 18：有「50% de」這類模糊寫法時，兩側在任何解讀下都對不上的參數編號（``50% de %s %d`` →
+#     ``%2$s %2$d``）算不一致；前一個參數只來自模糊寫法的 ``%<s`` 不再當成確定的引用。
+#     17 版旗標把前者判為一致、可能把後者判為不一致，必須重算。
+# 17：printf 格式依 Java Formatter 完整語法解析：``%S``、``%n``、``%tY``、``%<s``、``%o`` 等是受保護的
+#     參數，刪掉算不一致；``%s %<s`` → ``%1$s %1$s`` 等價。「50% de」這類可能是參數的寫法只讓後面的
+#     一般編號成為候選，所有解讀下都成立的編號或型別錯誤算不一致。尖括號欄位挪到別的指令、
+#     成對標記的開闔順序錯誤算不一致。16 版旗標（只在未發布的開發分支上產生過）判定不同，必須重算。
+# 16：printf 參數改依共用的參數契約判定：保留旗標、寬度、精度與 conversion（``%5.2f``→``%f``
+#     仍算不一致）、字面百分號（``%%``、``%1$%``、``%5%``）不算參數、無法可靠解析（``%S``、
+#     ``%n``、``%tY``、``%<s``、空白旗標、編號 0）時不放寬；token 數量相同但參數編號或型別
+#     對不上（``%s %d`` → ``%d %s``）算不一致。新增非阻擋提示位元：參數引用次數變動、
+#     參數順序調換、格式無法可靠解析。指令用法行與單一狀態標籤的尖括號欄位可以翻譯。
+#     15 版旗標（只在未發布的開發分支上產生過）沒有這些位元且判定不同，必須重算。
+# 15：printf 格式符號改比對引用的參數編號與型別，``%s %s`` 與 ``%2$s %1$s`` 這類只差編號寫法的
+#     譯文不算格式不一致；token 掃描也辨識帶旗標、寬度與精度的寫法（``%5.2f``、``%1$5.2f``）。
+#     14 版旗標會把它們標成不一致或漏掉，必須重算。
 # 14：reset（``§r``／``&r``）的數量差異改依顯示效果判定，不改變樣式結果的增減不算
 #     格式不一致；13 版旗標可能把語序調整過的譯文標成不一致，必須重算。
 # 13：token 掃描不再把 ``{name}``、``${var}``、``{{var}}`` 當成佔位符（``{0}`` 仍算）；
@@ -46,7 +65,7 @@ from translation_tool.translation_db.quality import matches_quality
 # 4：<link;分類;顯示文字> 的顯示文字可翻譯
 # 3：獨立成行元件不含文字、段落空行不計文字首尾的空行
 # 2：指南條目的結構標記計入「格式不一致／一致」
-SCHEMA_VERSION = "14"
+SCHEMA_VERSION = "18"
 BITS = {
     "missing_translation": 1,
     "whitespace": 2,
@@ -54,6 +73,10 @@ BITS = {
     "consistent": 8,
     "species_name": 16,
     "species_format": 32,
+    # 非阻擋的參數提示（與 mismatch／consistent 獨立，可同時成立）
+    "argument_count": 128,
+    "argument_order": 256,
+    "format_uncertain": 512,
 }
 # 生效譯文與非空原文逐字相同（「同原文」狀態與 AI 同原文重翻）；不是品質狀態，不在 BITS
 SAME_AS_SOURCE = 64
@@ -125,11 +148,11 @@ def compute(
     for status in ("missing_translation", "whitespace"):
         if matches_quality(source, translated, _FILTERS[status], key, kind=kind):
             flags |= BITS[status]
-    # 兩者都要求原文與譯文非空，且 token 計數不同即不一致、相同即一致：互斥
-    if matches_quality(source, translated, _FILTERS["mismatch"], key, kind=kind):
-        flags |= BITS["mismatch"]
-    elif matches_quality(source, translated, _FILTERS["consistent"], key, kind=kind):
-        flags |= BITS["consistent"]
+    # 「不一致／一致」互斥，與三個參數提示共用一次格式分析
+    # （結果與逐狀態呼叫 ``matches_quality`` 相同，見 ``_reference`` 與 ``verify``）
+    statuses = format_flag_statuses(source, translated, kind=kind)
+    for status in statuses:
+        flags |= BITS[status]
     if source:
         for status in ("species_name", "species_format"):
             if matches_quality(source, translated, _FILTERS[status], key, kind=kind):

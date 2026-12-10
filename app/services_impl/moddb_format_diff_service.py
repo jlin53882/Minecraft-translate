@@ -21,6 +21,12 @@ from translation_tool.core.format_diagnostics import (
 from translation_tool.core.format_diagnostics import (
     format_identifier_label as format_token_label,
 )
+from translation_tool.core.printf_contract import (
+    PrintfContract,
+    PrintfParse,
+    default_sample_value,
+    simulate_printf,
+)
 
 
 def compare_format_diff(
@@ -44,8 +50,12 @@ __all__ = [
     "FormatDiffResult",
     "FormatSpan",
     "FormatTokenOccurrence",
+    "PrintfContract",
+    "PrintfParse",
     "analyze_format_diagnostics",
     "compare_format_diff",
+    "default_sample_value",
     "diagnostic_action",
     "format_token_label",
+    "simulate_printf",
 ]
