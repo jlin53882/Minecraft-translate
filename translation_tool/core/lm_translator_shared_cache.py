@@ -14,6 +14,7 @@ from translation_tool.core.lm_config_rules import value_fully_translated
 from translation_tool.core.lm_format_policy import (
     format_dialect_for_item,
     kind_for_item,
+    with_fragment_edges,
 )
 from translation_tool.core.source_locale import normalize_source_locale
 from translation_tool.plugins.shared.rich_text_shield import (
@@ -158,6 +159,31 @@ def restore_cache_hit_text(item: dict[str, Any]) -> str:
     ).restored_text
 
 
+def cache_hit_output_text(item: dict[str, Any], dst: str) -> str:
+    """已通過 ``_is_valid_hit`` 的快取譯文交付為正式輸出文字。
+
+    先還原舊 placeholder；語言檔片段（`` and ``）的快取譯文完全沒有前後空白時，
+    比照 AI 譯文寫回補回原文的前後空白（``with_fragment_edges``）。這份快取存的是
+    翻譯流程的機器譯文，較早的版本寫入時沒有補；譯文本身已有任一側空白時視為刻意的
+    排版，原樣交付。補上後仍須通過同一個品質檢查，否則交付還原後的原文字。
+    """
+    text = restore_cache_hit_text({**item, "text": dst})
+    source = item.get("source_text") or item.get("text")
+    if (
+        not text
+        or text != text.strip()
+        or not isinstance(source, str)
+        or source == source.strip()
+    ):
+        return text
+    padded = with_fragment_edges(item, text)
+    if not isinstance(padded, str) or padded == text:
+        return text
+    if cache_quality_issues({**item, "_shielded": None}, padded):
+        return text
+    return padded
+
+
 def cache_storage_text(item: dict[str, Any]) -> str:
     """回傳與暫時 placeholder 解耦、可跨執行重用的快取文字。"""
     text = item.get("text")
@@ -262,7 +288,7 @@ def fast_split_items_by_cache(
                     new_it = dict(it)
                     # 快取層直接交付正式文字；各插件不必再猜測這筆資料是
                     # 新的還原格式或舊的暫時 placeholder 格式。
-                    new_it["text"] = restore_cache_hit_text({**it, "text": dst})
+                    new_it["text"] = cache_hit_output_text(it, dst)
                     cached_items.append(new_it)
                     break
         else:

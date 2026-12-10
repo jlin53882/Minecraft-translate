@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from functools import lru_cache
 from typing import Any
 
@@ -49,6 +49,34 @@ def contains_cjk(value: Any) -> bool:
     if isinstance(value, dict):
         return any(contains_cjk(x) for x in value.values())
     return False
+
+
+def keep_fragment_padding(
+    trimmed: Mapping[str, Any],
+    raw: Mapping[str, Any],
+    english: Mapping[str, Any],
+) -> dict[str, Any]:
+    """中文 ``.lang`` 的值：英文原文是帶前後空白的片段時改用保留前後空白的原始值。
+
+    ``trimmed`` 是一般讀法（修剪前後空白）、``raw`` 是同一份檔案保留前後空白的讀法，
+    ``english`` 是同模組英文原文（舊版 ``.lang`` 為保留前後空白的值）。只有英文是
+    `` and ``、`` to `` 這類片段（``lang_fragment_edges``）時採用中文原始值，前後空白是
+    作者寫的（作者沒加就維持沒有）；其他鍵與一般長句維持修剪後的值。
+    """
+    from translation_tool.core.lm_format_policy import lang_fragment_edges
+
+    result = dict(trimmed)
+    for key, value in trimmed.items():
+        original = raw.get(key)
+        if (
+            isinstance(value, str)
+            and isinstance(original, str)
+            and original != value
+            and original.strip() == value
+            and lang_fragment_edges(english.get(key)) is not None
+        ):
+            result[key] = original
+    return result
 
 
 def has_any_text(value: Any) -> bool:

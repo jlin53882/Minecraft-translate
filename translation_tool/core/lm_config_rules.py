@@ -760,61 +760,58 @@ def _translator_rules() -> tuple[re.Pattern, tuple[str, ...], int]:
     return rules
 
 
-def is_value_translatable(value: Any, *, is_lang: bool = False) -> bool:
-    """判斷值是否應送翻譯（排除中文、token、技術 ID、短字串、skip_terms 等）。"""
-    if not isinstance(value, str):
-        return False
+def value_skip_reasons(value: Any, *, is_lang: bool = False) -> frozenset[str]:
+    """列出值不送翻譯的**全部**原因；空集合代表應送翻譯。
 
+    每個條件獨立判斷、不提前返回，呼叫端可以分辨「只因為短」與「同時命中其他規則」
+    （例如使用者把 ``and`` 列為 skip_terms 時，`` and `` 同時是 ``short_text`` 與 ``skip_terms``）。
+    原因代碼：``not_str``、``blank``、``cjk``、``lang_key_ref``、``token``、``tech``、
+    ``short_text``、``hash_prefix``、``skip_terms``、``roman``、``digit``；後五項以外都不分 ``is_lang``。
+    """
+    if not isinstance(value, str):
+        return frozenset({"not_str"})
     s = value.strip()
     if not s:
-        return False
+        return frozenset({"blank"})
 
+    reasons: set[str] = set()
     # 已翻譯（含中日韓）
     if contains_cjk(s):
-        return False
-
+        reasons.add("cjk")
     # lang key 引用（例如 booklet.xxx.yyy）
     if LANG_KEY_REF_PATTERN.fullmatch(s):
-        return False
-
+        reasons.add("lang_key_ref")
     # 完整 token（$(...)）
     if TOKEN_PATTERN.fullmatch(s):
-        return False
-
+        reasons.add("token")
     # 技術 key / ID（minecraft:xxx / a.b.c）
     if TECH_PATTERN.fullmatch(s):
-        return False
+        reasons.add("tech")
+    # 避開 #...（#heading、#title）
+    if HASH_PREFIX_PATTERN.match(s):
+        reasons.add("hash_prefix")
+    if not is_lang:
+        return frozenset(reasons)
 
+    skip_terms_pattern, _, short_len = _translator_rules()
     # 太短且無空白，通常不是顯示文字（長度門檻可在設定調整；0 = 不略過，
     # 例如 Axe / Ore / Rod 這類短名稱也會送翻譯）
-    if (
-        is_lang
-        and len(s) <= _short_text_skip_len()
-        and " " not in s
-        and not _SHORT_UI_WORD.fullmatch(s)
-    ):
-        return False
-
-        # 避開 #...（#heading、#title）
-    if HASH_PREFIX_PATTERN.match(s):
-        return False
-
-    # 需要跳過翻譯的關鍵字（可在設定頁擴充；pattern 依設定版本快取）
-    SKIP_TERMS_PATTERN, _, _ = _translator_rules()
-
-    # 避開指定關鍵字（API documentation / Discord）
-    if (
-        is_lang and SKIP_TERMS_PATTERN.search(s) and len(s) <= 5  # ⭐ 關鍵
-    ):
+    if len(s) <= short_len and " " not in s and not _SHORT_UI_WORD.fullmatch(s):
+        reasons.add("short_text")
+    # 需要跳過翻譯的關鍵字（API documentation / Discord；可在設定頁擴充）
+    if skip_terms_pattern.search(s) and len(s) <= 5:
         log_debug("SKIP[skip_terms] len=%d text=%r", len(s), s)
-        return False
+        reasons.add("skip_terms")
+    if ROMAN_NUMERAL_PATTERN.fullmatch(s):
+        reasons.add("roman")
+    if DIGIT_PATTERN.fullmatch(s):
+        reasons.add("digit")
+    return frozenset(reasons)
 
-    # 避開羅馬數字
-    if is_lang and ROMAN_NUMERAL_PATTERN.fullmatch(s):
-        return False
 
-    # 避開純數字
-    return not (is_lang and DIGIT_PATTERN.fullmatch(s))
+def is_value_translatable(value: Any, *, is_lang: bool = False) -> bool:
+    """判斷值是否應送翻譯（排除中文、token、技術 ID、短字串、skip_terms 等）。"""
+    return not value_skip_reasons(value, is_lang=is_lang)
 
 
 # =========================

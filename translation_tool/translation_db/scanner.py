@@ -63,6 +63,7 @@ from translation_tool.translation_db.identity import (
     get_by_path,
     patchouli_dir_names,
 )
+from translation_tool.translation_db.lang_short_text_rescue import rescued_lang_values
 from translation_tool.translation_db.models import IngestStats, ScanItem
 from translation_tool.translation_db.pack_archive import (
     extract_pack_members,
@@ -578,13 +579,41 @@ def _patchouli_context_for_member(
     return contexts.get(info[0])
 
 
-def _load_legacy_lang(data: bytes) -> dict | None:
+def _load_legacy_lang(data: bytes, *, keep_value_padding: bool = False) -> dict | None:
     """舊版 ``key=value`` 語言檔；與語系合併共用 ``parse_lang_text``（續行、註解、空白規則一致）。"""
     try:
         text = data.decode("utf-8-sig")
     except UnicodeDecodeError:
         return None
-    return parse_lang_text(text) or None
+    return parse_lang_text(text, keep_value_padding=keep_value_padding) or None
+
+
+def _read_member_with_padding(
+    zf: zipfile.ZipFile, budget: ZipReadBudget, member: str | None
+) -> tuple[dict | None, dict | None]:
+    """語言文件與短字串補回用的版本（只讀一次）。
+
+    JSON 兩者相同；舊版 ``.lang`` 的補回版本保留值的前後空白。
+    """
+    if member is None or not member.lower().endswith(".lang"):
+        en = _read_json_member(zf, budget, member)
+        return en, en
+    raw = read_limited(zf, member, budget=budget)
+    return _load_legacy_lang(raw), _load_legacy_lang(raw, keep_value_padding=True)
+
+
+def _with_padded_values(
+    document: dict | None, padded: dict | None, keys: Mapping[str, str]
+) -> dict | None:
+    """``keys`` 中的鍵改用保留前後空白的值；JSON（兩者相同）或沒有補回時原樣回傳。"""
+    if document is None or padded is None or padded is document or not keys:
+        return document
+    result = dict(document)
+    for key in keys:
+        value = padded.get(key)
+        if isinstance(value, str):
+            result[key] = value
+    return result
 
 
 def _drop_stale_book(zh: dict | None, en: dict, member: str | None) -> dict | None:
@@ -836,21 +865,24 @@ def _build_scan_items(
     tw_all: Mapping[str, str],
     tw_obj: dict | None,
     cn_obj: dict | None,
+    exact_lang_paths: frozenset[str] = frozenset(),
 ) -> list[ScanItem]:
     out: list[ScanItem] = []
     for path in paths:
         key = ident.item_key(path)
+        # 短字串回補的鍵只認中文文件的頂層同鍵，不讓點號鍵被解析成巢狀路徑
+        lookup = _top_level_value if path in exact_lang_paths else get_by_path
         tw = cn = ""
         source = None
         if options.translated:
             tw = tw_all.get(path, "")
             source = options.translation_source
         elif tw_obj is not None:
-            raw = get_by_path(tw_obj, path)
+            raw = lookup(tw_obj, path)
             if isinstance(raw, str) and contains_cjk(raw):
                 tw = apply_replace_rules(raw, options.rules)
         if cn_obj is not None:
-            raw_cn = get_by_path(cn_obj, path)
+            raw_cn = lookup(cn_obj, path)
             if isinstance(raw_cn, str) and contains_cjk(raw_cn):
                 cn = raw_cn
         if (
@@ -891,6 +923,11 @@ def _build_scan_items(
     return out
 
 
+def _top_level_value(document: Any, key: str) -> Any:
+    """語言檔頂層精確鍵的值；文件不是物件或沒有這個鍵時回傳 None。"""
+    return document.get(key) if isinstance(document, dict) else None
+
+
 def _with_book_literals(
     zf: zipfile.ZipFile,
     budget: ZipReadBudget,
@@ -929,7 +966,9 @@ def _items_for_group(
     if kind == KIND_ADVANCEMENT:
         return _advancement_items(zf, budget, ident_key, members)
     en_member = members.get("en_us")
-    en = _read_json_member(zf, budget, en_member)
+    # 短字串回補只看 jar 原始語言檔的鍵，不含之後補進的書籍字面文字；舊版 .lang 另外保留
+    # 值的前後空白（`` to``、``and ``），與 JSON 語言檔一樣交給補回判斷
+    en, original_en = _read_member_with_padding(zf, budget, en_member)
     if kind == "lang" and en_member and isinstance(en, dict):
         en = _with_book_literals(zf, budget, en_member, en)
     if not options.translated and en is None:
@@ -952,11 +991,11 @@ def _items_for_group(
         kind, en, en_member, options, patchouli_context
     )
 
-    tw_obj = cn_obj = None
+    tw_obj = cn_obj = tw_padded = cn_padded = None
     if options.read_jar_translations or options.translated:
-        tw_obj = _read_json_member(zf, budget, members.get("zh_tw"))
+        tw_obj, tw_padded = _read_member_with_padding(zf, budget, members.get("zh_tw"))
     if options.read_jar_translations:
-        cn_obj = _read_json_member(zf, budget, members.get("zh_cn"))
+        cn_obj, cn_padded = _read_member_with_padding(zf, budget, members.get("zh_cn"))
     if kind == "patchouli" and en is not None:
         # 手冊譯文以 JSON 路徑和原文對應；格式和 en_us 不同（頁數、欄位、舊版物品 NBT）
         # 時路徑會對到別頁，匯入只會把錯位的譯文寫進資料庫，所以不採用。
@@ -977,6 +1016,18 @@ def _items_for_group(
             kind, cn_obj, members.get("zh_cn"), patchouli_context
         )
         paths += [p for p in cn_all if p not in en_items]
+    rescued: dict[str, str] = {}
+    if kind == "lang" and not options.translated and options.clean_english:
+        rescued = rescued_lang_values(
+            mod_id=mod_id,
+            english=original_en,
+            extracted=en_items,
+            translations=(tw_obj, cn_obj),
+        )
+        paths += list(rescued)
+        # 補回的鍵採用保留前後空白的 jar 譯文（`` 與 ``），與保留空白的原文一致
+        tw_obj = _with_padded_values(tw_obj, tw_padded, rescued)
+        cn_obj = _with_padded_values(cn_obj, cn_padded, rescued)
     if not paths:
         return []
 
@@ -987,7 +1038,7 @@ def _items_for_group(
         else (
             extract_all_strings(en, is_lang=kind == "lang")
             if options.translated and en is not None
-            else {}
+            else rescued
         )
     )
     return _build_scan_items(
@@ -1001,6 +1052,7 @@ def _items_for_group(
         tw_all=tw_all,
         tw_obj=tw_obj,
         cn_obj=cn_obj,
+        exact_lang_paths=frozenset(rescued),
     )
 
 

@@ -339,3 +339,54 @@ def test_select_merged_rows_skips_whitespace_only_source():
     selection = select_merged_rows(rows, {}, limit=0)
     assert [row[0] for row in selection.rows] == [2]
     assert selection.entry_count == 1
+
+
+def test_short_lang_labels_are_grouped_by_key_in_selection_and_estimate(
+    db_path, monkeypatch
+):
+    """很短的語言檔原文依鍵分組；規則固定，掃描設定改變後分組不變，快速估算一致。"""
+    from translation_tool.core import lm_config_rules
+
+    db = TranslationDB(db_path)
+    db.ingest(
+        "1.21.1",
+        [
+            _known_lang_item("foo", "gui.foo.duration.min", "min"),
+            _known_lang_item("foo", "gui.foo.limit.min", "min"),
+            _known_lang_item("foo", "gui.foo.joiner", " to"),
+            _known_lang_item("foo", "item.foo.a", "Gear"),
+            _known_lang_item("foo", "item.foo.b", "Gear"),
+        ],
+    )
+    rows = [
+        (row.id, row.kind, row.mod_id, row.key, row.en_us)
+        for row in db.list_entries("1.21.1")[0]
+    ]
+    for skip_len in (3, 0):
+        config = {"lm_translator": {"translator": {"short_text_skip_len": skip_len}}}
+        monkeypatch.setattr(lm_config_rules, "load_config_shared", lambda c=config: c)
+        lm_config_rules._RULES_CACHE.update(config=None, rules=None)
+        assert select_merged_rows(rows, {}).ai_count == 4
+    lm_config_rules._RULES_CACHE.update(config=None, rules=None)
+    assert db.count_untranslated_merged("1.21.1") == 4
+    db.close()
+
+
+def test_estimate_and_selection_agree_on_non_ascii_padding(db_path):
+    """NBSP 夾住的短字串兩邊都不依鍵分組（空白只認 ASCII 的同一個定義）。"""
+    db = TranslationDB(db_path)
+    db.ingest(
+        "1.21.1",
+        [
+            _known_lang_item("foo", "gui.foo.a", "\u00a0min\u00a0"),
+            _known_lang_item("foo", "gui.foo.b", "\u00a0min\u00a0"),
+        ],
+    )
+    rows = [
+        (row.id, row.kind, row.mod_id, row.key, row.en_us)
+        for row in db.list_entries("1.21.1")[0]
+    ]
+    assert select_merged_rows(rows, {}).ai_count == db.count_untranslated_merged(
+        "1.21.1"
+    )
+    db.close()

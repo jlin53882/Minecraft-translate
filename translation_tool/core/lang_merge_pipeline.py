@@ -96,6 +96,11 @@ def _process_single_mod(
     # 跟 Stage 2 共用同一個實作避免重複維護。
     # 在這裡只 import 別名,不重新定義 nested function。
 
+    # 舊版英文 .lang 保留前後空白的值：資料庫逐字存有時改用它查詢（merge_lookup）
+    raw_english: dict[str, Any] = {}
+    # 中文 .lang 保留前後空白的值：英文是拼句片段時採用作者寫的前後空白（keep_fragment_padding）
+    raw_chinese: dict[str, dict[str, Any]] = {}
+
     def _safe_read_lang_json(lang_key: str) -> dict[str, Any]:
         """ """  # noqa: D419
         path = paths.get(lang_key)
@@ -112,7 +117,19 @@ def _process_single_mod(
                     """記錄解析錯誤。"""
                     bad_lines.append((line_no, raw, reason))
 
-                data = parse_lang_text(text, on_error=on_error)
+                if lang_key == "en_us":
+                    # 與掃描匯入相同：短字串補回的原文保留前後空白（Minecraft 1.12 不修剪值）
+                    from ..translation_db.lang_short_text_rescue import (
+                        parse_english_lang,
+                    )
+
+                    data = parse_english_lang(text, on_error=on_error)
+                    raw_english.update(parse_lang_text(text, keep_value_padding=True))
+                else:
+                    data = parse_lang_text(text, on_error=on_error)
+                    raw_chinese[lang_key] = parse_lang_text(
+                        text, keep_value_padding=True
+                    )
 
                 if bad_lines:
                     quarantine_copy(
@@ -156,6 +173,16 @@ def _process_single_mod(
         cn_data = _safe_read_lang_json("zh_cn")
         tw_src_data = _safe_read_lang_json("zh_tw")
         en_data = _safe_read_lang_json("en_us")
+        if raw_chinese:
+            from .lang_merge_dict import keep_fragment_padding
+
+            english = {**en_data, **raw_english}
+            if "zh_cn" in raw_chinese:
+                cn_data = keep_fragment_padding(cn_data, raw_chinese["zh_cn"], english)
+            if "zh_tw" in raw_chinese:
+                tw_src_data = keep_fragment_padding(
+                    tw_src_data, raw_chinese["zh_tw"], english
+                )
 
         # =============================
         # Step 2 — 決定輸出路徑
@@ -221,7 +248,9 @@ def _process_single_mod(
 
             ident = classify_member(base_path_hint)
             db_lookup = db_fill.merge_lookup(
-                ident.mod_id if ident else None, source_provenance_by_key
+                ident.mod_id if ident else None,
+                source_provenance_by_key,
+                raw_english=raw_english,
             )
 
         final_tw, pending = merge_lang_dicts(

@@ -151,6 +151,34 @@ class TranslationResolver:
         with self._stats_lock:
             setattr(self.stats, field, getattr(self.stats, field) + 1)
 
+    def exact_spelling(
+        self,
+        kind: str,
+        mod_id: str,
+        key: str,
+        spellings: tuple[str, ...],
+        *,
+        other_versions: bool = True,
+    ) -> str | None:
+        """``spellings`` 中依查詢順序最先逐字命中的寫法；都沒有逐字命中時回傳 None。
+
+        與 ``lookup`` 同一個順序：目標版本優先（依 ``spellings`` 順序），其次才是其他版本
+        （關閉跨版本沿用或 ``other_versions=False`` 時不看）。其他版本的寫法不能取代目標版本
+        已逐字命中的寫法。
+        """
+        cands = self._mod_table(mod_id).get((kind, key)) or ()
+        for spelling in spellings:
+            if spelling and any(
+                c[0] == spelling and c[1] == self.version for c in cands
+            ):
+                return spelling
+        if not (self.cross_version and other_versions):
+            return None
+        for spelling in spellings:
+            if spelling and any(c[0] == spelling for c in cands):
+                return spelling
+        return None
+
     def lookup(self, kind: str, mod_id: str, key: str, en_us: str) -> Hit | None:
         """依目標版本優先查譯文：目標逐字 → 目標寬鬆 → 其他版本逐字 → 其他版本寬鬆。
 
