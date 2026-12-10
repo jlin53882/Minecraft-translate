@@ -9,6 +9,9 @@ import flet as ft
 from app.views.moddb.format_diff_viewer import FormatDiffViewer
 from app.views.moddb.printf_mapping_panel import (
     MAX_ARGUMENT_ROWS,
+    MAX_GRADE_LINES,
+    MAX_ORDER_SPANS,
+    MAX_PREVIEW_CHARS,
     SIMULATION_NOTICE,
     PrintfMappingPanel,
 )
@@ -175,3 +178,83 @@ def test_sample_value_change_updates_preview_controls_directly(monkeypatch):
     first.value = "物品 A"
     first.on_change(SimpleNamespace(control=first, page=page))
     assert updated == ["Crafted 物品 A in 參數 2", "已在 參數 2 內合成 物品 A"]
+
+
+def _walk(control, found: list) -> list:
+    found.append(control)
+    for child in getattr(control, "controls", None) or []:
+        _walk(child, found)
+    content = getattr(control, "content", None)
+    if content is not None:
+        _walk(content, found)
+    return found
+
+
+def _span_count(panel: PrintfMappingPanel) -> int:
+    return sum(
+        len(getattr(item, "spans", None) or []) for item in _walk(panel.body, [])
+    )
+
+
+def _button(panel: PrintfMappingPanel, prefix: str) -> ft.TextButton:
+    return next(
+        item
+        for item in _walk(panel.body, [])
+        if isinstance(item, ft.TextButton) and prefix in str(item.content)
+    )
+
+
+def test_huge_reference_list_caps_spans_grade_lines_and_preview():
+    # 2,400 個引用、上百項提示：控制項與 span 數量都有上限，完整資訊可展開成單一文字
+    source = " ".join(f"%{n}$s" for n in range(1, 1201)) * 2
+    target = " ".join(f"%{n}$s" for n in range(1200, 0, -1)) + " %1$s" * 300
+    panel = PrintfMappingPanel()
+    panel.update(analyze_format_diagnostics(source, target))
+    _open(panel)
+    controls = _walk(panel.body, [])
+    assert len(controls) < MAX_ARGUMENT_ROWS * 12 + 80
+    assert _span_count(panel) <= 2 * (MAX_ORDER_SPANS + 1)
+    # 狀態列之後、「參數對應」標題之前是逐行的硬錯誤與提示
+    body = panel.body.controls
+    section = next(
+        number
+        for number, item in enumerate(body)
+        if "參數對應" in " ".join(str(getattr(c, "value", "")) for c in _walk(item, []))
+    )
+    grade_texts = [item for item in body[1:section] if isinstance(item, ft.Text)]
+    assert 0 < len(grade_texts) <= MAX_GRADE_LINES
+    assert len(panel.target_preview.value) <= MAX_PREVIEW_CHARS + 80
+    assert "預覽已截斷" in panel.target_preview.value
+
+    hidden = 2400 - MAX_ORDER_SPANS
+    button = _button(panel, "個引用")
+    assert f"{hidden:,}" in str(button.content)
+    button.on_click(None)
+    expanded = [
+        item
+        for item in _walk(panel.body, [])
+        if isinstance(item, ft.Text)
+        and item.selectable
+        and "%1200$s" in str(item.value)
+    ]
+    assert expanded, "展開後完整順序以可選取文字顯示"
+    assert _span_count(panel) <= 2 * (MAX_ORDER_SPANS + 1)  # 展開不增加 span
+    _button(panel, "收合").on_click(None)
+    assert not any(
+        isinstance(item, ft.Text) and "%1200$s" in str(item.value)
+        for item in _walk(panel.body, [])
+    )
+
+
+def test_order_line_marks_uncertain_index():
+    # 「50% de」之後的 %s 編號不確定：順序列顯示 [?]，不假裝是第 1 個參數
+    panel = PrintfMappingPanel()
+    panel.update(analyze_format_diagnostics("50% de chance: %s", "50% 機率：%1$s"))
+    _open(panel)
+    spans = [
+        span.text
+        for item in _walk(panel.body, [])
+        for span in getattr(item, "spans", None) or []
+    ]
+    assert "[?]%s " in spans
+    assert "[1]%1$s " in spans

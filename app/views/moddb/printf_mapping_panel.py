@@ -27,6 +27,12 @@ _ARG_COLORS = (C.EM, C.DIA, C.ENCH, C.GOLD)
 SIMULATION_NOTICE = "模擬參數，非遊戲實際傳入值；語意是否對應仍需人工判斷。"
 # 逐一列出對應列與模擬值輸入框的參數上限（其餘以預設值模擬）
 MAX_ARGUMENT_ROWS = 40
+# 引用順序逐一上色的上限；展開後完整順序改以單一可選取文字顯示（不建數千個 span）
+MAX_ORDER_SPANS = 60
+# 硬錯誤與提示逐行列出的上限；其餘展開後合併成單一可選取文字
+MAX_GRADE_LINES = 12
+# 模擬預覽顯示的字元上限（完整文字在上方的原文／譯文欄位）
+MAX_PREVIEW_CHARS = 4000
 _STATUS_TEXT = {
     "equivalent": "參數契約一致",
     "mismatch": "參數契約不一致（硬錯誤）",
@@ -63,6 +69,8 @@ class PrintfMappingPanel:
         self._result: FormatDiagnosticsResult | None = None
         self._values: dict[int, str | int | float | bool] = {}
         self._built_for: FormatDiagnosticsResult | None = None
+        # 已展開的區塊（「order:原文」「grades」）；換到另一筆結果時清空
+        self._expanded: set[str] = set()
         self.row = kit.SwitchRow(
             "顯示參數對應與模擬預覽",
             "以模擬值代入參數，比對原文與譯文的顯示結果",
@@ -117,6 +125,11 @@ class PrintfMappingPanel:
         result, contract = self._result, self.contract
         if result is None or contract is None or self._built_for is result:
             return
+        if self._built_for is not None and (
+            self._built_for.source_text != result.source_text
+            or self._built_for.target_text != result.target_text
+        ):
+            self._expanded.clear()
         self._built_for = result
         indexes = sorted(contract.source.by_index.keys() | contract.target.by_index)
         self._values = {
@@ -127,7 +140,7 @@ class PrintfMappingPanel:
         hidden = len(indexes) - len(listed)
         self.body.controls = [
             self._status_line(result, contract),
-            *self._grade_lines(result),
+            *self._grade_lines(result, expanded="grades" in self._expanded),
             kit.section_label("參數對應"),
             *(self._argument_row(contract, index) for index in listed),
             *(
@@ -181,20 +194,51 @@ class PrintfMappingPanel:
         color = C.RED if hard else (C.GOLD if contract.status == "uncertain" else C.EM)
         return ft.Text(text, size=12.5, weight=ft.FontWeight.W_500, color=color)
 
-    @staticmethod
-    def _grade_lines(result: FormatDiagnosticsResult) -> list[ft.Control]:
-        lines: list[ft.Control] = [
-            ft.Text(f"硬錯誤：{item.summary}", size=12, color=C.RED)
+    def _grade_lines(
+        self, result: FormatDiagnosticsResult, *, expanded: bool
+    ) -> list[ft.Control]:
+        """硬錯誤與參數提示：前 MAX_GRADE_LINES 項逐行上色，其餘可展開成單一文字。"""
+        entries = [
+            (f"硬錯誤：{item.summary}", C.RED)
             for item in result.diagnostics
             if item.category == "placeholder" and item.identifier.startswith("%")
         ]
-        lines += [
-            ft.Text(f"{item.label}：{item.message}", size=12, color=C.GOLD)
+        entries += [
+            (f"{item.label}：{item.message}", C.GOLD)
             for item in result.advisory_items
             if item.category.startswith("argument")
             or item.category == "format_uncertain"
         ]
+        lines: list[ft.Control] = [
+            ft.Text(text, size=12, color=color, selectable=True)
+            for text, color in entries[:MAX_GRADE_LINES]
+        ]
+        rest = entries[MAX_GRADE_LINES:]
+        if rest:
+            if expanded:
+                lines.append(
+                    ft.Text(
+                        "\n".join(text for text, _color in rest),
+                        size=12,
+                        color=C.MUTED,
+                        selectable=True,
+                    )
+                )
+            lines.append(self._expand_button("grades", len(rest), "項", expanded))
         return lines
+
+    def _expand_button(
+        self, key: str, hidden: int, unit: str, expanded: bool
+    ) -> ft.Control:
+        label = "收合" if expanded else f"顯示其餘 {hidden:,} {unit}"
+        return ft.TextButton(label, on_click=lambda _e: self._toggle_section(key))
+
+    def _toggle_section(self, key: str) -> None:
+        """展開／收合截斷的區塊：只重建這個面板，不重新分析格式。"""
+        self._expanded ^= {key}
+        self._built_for = None
+        self._build()
+        update_regions(self.body)
 
     @staticmethod
     def _tokens(parsed: PrintfParse, index: int) -> str:
@@ -237,19 +281,40 @@ class PrintfMappingPanel:
             wrap=True,
         )
 
-    @staticmethod
-    def _order_line(label: str, parsed: PrintfParse) -> ft.Text:
+    def _order_line(self, label: str, parsed: PrintfParse) -> ft.Control:
+        """引用順序：前 MAX_ORDER_SPANS 個逐一上色；其餘展開後以單一可選取文字顯示。"""
         spans = [ft.TextSpan(f"{label}：", ft.TextStyle(color=C.MUTED))]
-        for item in parsed.references:
+        references = parsed.references
+        for item in references[:MAX_ORDER_SPANS]:
             spans.append(
                 ft.TextSpan(
-                    f"[{item.index}]{item.token} ",
+                    f"[{item.canonical[1:].split('$')[0]}]{item.token} ",
                     ft.TextStyle(color=_color(item.index), weight=ft.FontWeight.W_600),
                 )
             )
-        if not parsed.references:
+        if not references:
             spans.append(ft.TextSpan("（無參數）", ft.TextStyle(color=C.DIM)))
-        return ft.Text(spans=spans, size=12.5, selectable=True)
+        line = ft.Text(spans=spans, size=12.5, selectable=True)
+        rest = references[MAX_ORDER_SPANS:]
+        if not rest:
+            return line
+        key = f"order:{label}"
+        expanded = key in self._expanded
+        controls: list[ft.Control] = [line]
+        if expanded:
+            controls.append(
+                ft.Text(
+                    " ".join(
+                        f"[{item.canonical[1:].split('$')[0]}]{item.token}"
+                        for item in rest
+                    ),
+                    size=12,
+                    color=C.MUTED,
+                    selectable=True,
+                )
+            )
+        controls.append(self._expand_button(key, len(rest), "個引用", expanded))
+        return ft.Column(controls, spacing=2)
 
     def _value_field(self, contract: PrintfContract, index: int) -> ft.TextField:
         sample = self._default(contract, index)
@@ -277,11 +342,28 @@ class PrintfMappingPanel:
         ):
             preview = simulate_printf(text, parsed, self._values)
             if preview.text is None:
-                control.value = f"{text}\n（無法模擬：{preview.reason}）"
+                control.value = f"{_clip(text)}\n（無法模擬：{preview.reason}）"
                 control.color = C.MUTED
             else:
-                control.value = preview.text
+                control.value = _clip(preview.text)
                 control.color = C.TEXT
 
 
-__all__ = ["MAX_ARGUMENT_ROWS", "SIMULATION_NOTICE", "PrintfMappingPanel"]
+def _clip(text: str) -> str:
+    """超過 MAX_PREVIEW_CHARS 的預覽只顯示開頭，並明示已截斷。"""
+    if len(text) <= MAX_PREVIEW_CHARS:
+        return text
+    return (
+        text[:MAX_PREVIEW_CHARS]
+        + f"…\n（預覽已截斷：共 {len(text):,} 字，只顯示前 {MAX_PREVIEW_CHARS:,} 字）"
+    )
+
+
+__all__ = [
+    "MAX_ARGUMENT_ROWS",
+    "MAX_GRADE_LINES",
+    "MAX_ORDER_SPANS",
+    "MAX_PREVIEW_CHARS",
+    "SIMULATION_NOTICE",
+    "PrintfMappingPanel",
+]
