@@ -286,3 +286,35 @@ def test_reviewed_exact_hit_does_not_change_stored_review(db, monkeypatch):
         (row.zh_tw, row.review_status) for row in db.list_entries(VERSION, limit=50)[0]
     ]
     assert after == before
+
+
+def test_mixed_source_spellings_do_not_hide_a_padding_conflict(db):
+    """同批查詢 `nand` 與 ` nand `：不同原文寫法的相同譯文不能把衝突去重掉。"""
+    _add(db, "a.nand", "nand", "與")
+    _add(db, "b.nand", " nand ", "與")
+    _add(db, "c.nand", " nand ", " 與 ")
+    items = [_item("x.nand", " nand "), _item("y.nand", "nand")]
+    _attach(db, items)
+
+    assert reviewed_translation_for_item(items[0]) is None
+    assert reviewed_translation_for_item(items[1]) == "與"
+
+
+def test_padded_long_sentence_and_other_kinds_keep_strict_quality(db):
+    """只有語言檔拼句片段放寬前後空白提示；一般長句與其他種類維持只採格式一致的譯文。"""
+    from translation_tool.translation_db import KIND_GUIDE
+
+    text = " A long padded sentence "
+    _add(db, "tooltip.long", text, " 一段很長的句子 ")
+    items = [_item("tooltip.other", text)]
+    _attach(db, items)
+    assert reviewed_translation_for_item(items[0]) is None
+
+    db.write_back(
+        VERSION,
+        [WriteBackItem(KIND_GUIDE, MOD, "guide#1", text, " 指南句子 ")],
+        fill_other_versions=False,
+    )
+    row = next(r for r in db.list_entries(VERSION, limit=500)[0] if r.key == "guide#1")
+    db.review_manual(row.id, expected_zh_tw=row.zh_tw, actor="tester")
+    assert db.reviewed_exact_glossary(MOD, VERSION, KIND_GUIDE, (text,)) == []

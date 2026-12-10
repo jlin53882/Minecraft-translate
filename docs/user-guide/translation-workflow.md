@@ -29,8 +29,8 @@
 
 - **入口**：語系合併頁或流水線的第二步；服務層為 `app/services_impl/pipelines/merge_service.py`，核心在 `translation_tool/core/lang_merger.py`。
 - **輸入**：可為資料夾或 ZIP。資料夾走 `run_merge_folder_batch_service`；ZIP 走 `run_merge_zip_batch_service`。
-- **處理**：依設定處理 `en_us`、`zh_cn`、`zh_tw`，保留既有繁中，將需要翻譯的內容整理到待翻譯輸出；Patchouli 和其他輸出有各自的子目錄。
-- **資料庫參與**：啟用 Mod DB 且有目標版本時，合併時每個條目先查資料庫（鍵值與英文原文都相同才命中），命中的譯文優先於 jar 自帶 zh_tw 與 zh_cn；輸出資料夾裡已有的譯文不被覆蓋。譯文來源順序：輸出既有譯文 → 資料庫 → jar 的 zh_tw → zh_cn 簡轉繁 → 待翻譯。不存在資料庫或沒有版本時會依設定快照略過。
+- **處理**：依設定處理 `en_us`、`zh_cn`、`zh_tw`，保留既有繁中，將需要翻譯的內容整理到待翻譯輸出；Patchouli 和其他輸出有各自的子目錄。舊版 `.lang` 的值讀取時會修剪前後空白；英文原文是帶前後空白的片段（` and `、` to`）時，模組自帶 zh_tw／zh_cn `.lang` 的同鍵值保留作者寫的前後空白（`keep_fragment_padding`，作者沒加就維持沒有），簡轉繁與替換規則不改變前後空白。同一語系有 JSON 與 `.lang` 時，只有 `.lang` 勝出的鍵採用原始值。
+- **資料庫參與**：啟用 Mod DB 且有目標版本時，合併時每個條目先查資料庫（鍵值與英文原文都相同才命中），命中的譯文優先於 jar 自帶 zh_tw 與 zh_cn；輸出資料夾裡已有的譯文不被覆蓋。譯文來源順序：輸出既有譯文 → 資料庫 → jar 的 zh_tw → zh_cn 簡轉繁 → 待翻譯。舊版 `.lang` 帶前後空白的片段（` and `）在目標版本沒有逐字命中任何寫法時，以實際原文查詢，沿用其他版本的譯文時前後空白依實際原文調整（其他版本存的原文前後空白相同時譯文原樣使用）；目標版本優先、關閉跨版本沿用時不查其他版本。不存在資料庫或沒有版本時會依設定快照略過。
 
 不要把資料夾包成 ZIP 清單傳給 ZIP service；一鍵流程明確以 folder service 處理抽取結果。
 輸出與錯誤摘要見 [`../developer-guide/views/MERGE_VIEW_ARCHITECTURE.md`](../developer-guide/views/MERGE_VIEW_ARCHITECTURE.md)。

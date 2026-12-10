@@ -34,6 +34,7 @@ from translation_tool.core.lang_merge_dict import contains_cjk
 from translation_tool.core.lm_format_policy import (
     KEY_CONTEXT_MAX_CHARS,
     KEY_CONTEXT_SPACES,
+    lang_fragment_edges,
     needs_key_context,
 )
 from translation_tool.core.source_locale import reviewed_locale_compatible
@@ -312,10 +313,12 @@ def _select_reviewed_exact_rows(
         targets = {entry["zh_tw"].strip() for entry in candidates}
         if len(targets) != 1:
             continue
-        by_raw_target: dict[str, dict[str, str]] = {}
+        # 同一組可能包含只差前後空白的原文寫法（``nand``／`` nand ``），翻譯入口逐字比對原文，
+        # 所以每種「原文＋譯文」都要留下，否則某個寫法的空白衝突會被另一個寫法的同譯文去重掉
+        unique: dict[tuple[str, str], dict[str, str]] = {}
         for entry in candidates:
-            by_raw_target.setdefault(entry["zh_tw"], entry)
-        result.extend(by_raw_target.values())
+            unique.setdefault((entry["en_us"], entry["zh_tw"]), entry)
+        result.extend(unique.values())
         groups += 1
         if limit is not None and groups >= int(limit):
             break
@@ -325,13 +328,17 @@ def _select_reviewed_exact_rows(
 def _reviewed_exact_quality_ok(en_us: str, zh_tw: str, kind: str) -> bool:
     """已審核完整句可重用的品質條件：格式一致。
 
-    原文本身帶前後空白（拼句片段 `` and ``）時，譯文的前後空白是審核過的排版，
-    只有空白提示、沒有格式問題也可以重用；原文沒有前後空白時維持只採格式一致的譯文。
+    語言檔帶前後空白的拼句片段（`` and ``，``lang_fragment_edges``）的譯文前後空白是審核過的
+    排版，只有空白提示、沒有格式問題也可以重用；一般長句與其他種類維持只採格式一致的譯文。
     """
     status = quality_state(en_us, zh_tw, kind=kind)[0]
     if status == "consistent":
         return True
-    return status == "whitespace" and en_us != en_us.strip()
+    return (
+        status == "whitespace"
+        and kind == KIND_LANG
+        and lang_fragment_edges(en_us) is not None
+    )
 
 
 _QUALITY_PAGE_BUFFER_LIMIT = 10_000
