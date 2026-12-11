@@ -4,7 +4,6 @@ import shutil
 import sys
 import tempfile
 from pathlib import Path
-from urllib.parse import unquote, urlsplit
 
 import flet as ft
 import pytest
@@ -56,59 +55,38 @@ ft.Border.all = staticmethod(_border_all)
 # =============================================================================
 
 
+# SQLite 隔離（見 ``tests/sqlite_guard/mt_sqlite_guard.py``）：conftest 載入時就安裝，涵蓋收集與匯入階段；
+# 資料夾加進 PYTHONPATH，測試啟動的 Python 子程序經 ``sitecustomize`` 自動套用同一份允許清單
+_SQLITE_GUARD_DIR = Path(__file__).resolve().parent / "sqlite_guard"
+sys.path.insert(0, str(_SQLITE_GUARD_DIR))
+os.environ["PYTHONPATH"] = os.pathsep.join(
+    part for part in (str(_SQLITE_GUARD_DIR), os.environ.get("PYTHONPATH")) if part
+)
+import mt_sqlite_guard  # noqa: E402
+
+mt_sqlite_guard.install()
+
+
+@pytest.hookimpl(trylast=True)
 def pytest_configure(config):
-    """Pytest 配置。"""
+    """pytest 暫存根目錄（含 ``--basetemp``、xdist 各 worker 的目錄）是唯一長期允許的位置。"""
     config.addinivalue_line(
         "markers", "slow: marks tests as slow (deselect with '-m \"not slow\"')"
     )
-
-
-_SQLITE_TEMP_ROOT = Path(tempfile.gettempdir()).resolve()
-
-
-def _sqlite_target(database) -> Path | None:
-    """``sqlite3.connect`` 的目標檔案；記憶體資料庫回傳 None。"""
-    text = os.fsdecode(database) if not isinstance(database, str) else database
-    if text in ("", ":memory:") or text.startswith("file::memory:"):
-        return None
-    if text.startswith("file:"):
-        text = unquote(urlsplit(text).path)
-        if len(text) > 2 and text[0] == "/" and text[2] == ":":
-            text = text[1:]  # file:///C:/… → C:/…
-        if not text or "mode=memory" in database:
-            return None
-    return Path(text).resolve()
-
-
-def _refuse_sqlite_outside_temp(event, args):
-    """測試期間任何 SQLite 連線都只能開暫存資料夾內的檔案。
-
-    專案 ``config.json`` 可能指向使用者的實際資料庫；不論經 ``TranslationDB``、``schema.connect``
-    或直接呼叫 ``sqlite3.connect``，開啟暫存資料夾以外的檔案一律拒絕，避免測試改到實際資料。
-    """
-    if event != "sqlite3.connect" or not args:
-        return
-    target = _sqlite_target(args[0])
-    if target is not None and not target.is_relative_to(_SQLITE_TEMP_ROOT):
-        raise PermissionError(f"測試不可開啟暫存資料夾以外的 SQLite 檔案：{args[0]}")
-
-
-sys.addaudithook(_refuse_sqlite_outside_temp)
+    mt_sqlite_guard.allow_root(config._tmp_path_factory.getbasetemp())
 
 
 def _isolate_translation_db_path(tmp_path, monkeypatch):
-    """資料庫路徑不在暫存資料夾時改用 ``tmp_path``：專案 ``config.json`` 可能指向使用者的實際資料庫，
+    """資料庫路徑不在 SQLite 允許範圍時改用 ``tmp_path``：專案 ``config.json`` 可能指向使用者的實際資料庫，
     頁面建構時開啟它會改寫資料（例如品質旗標重算）。測試自行指定的暫存路徑不受影響。
     """
     from translation_tool.translation_db import settings as db_settings
 
     original = db_settings.DbSettings.resolved_path
-    temp_roots = [Path(tempfile.gettempdir()).resolve(), tmp_path.resolve()]
 
     def resolved_path(self):
         path = original(self)
-        absolute = path.resolve()
-        if any(absolute.is_relative_to(root) for root in temp_roots):
+        if mt_sqlite_guard.allowed(path):
             return path
         return tmp_path / db_settings.DEFAULT_DB_FILE
 
