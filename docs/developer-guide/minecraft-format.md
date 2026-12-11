@@ -50,7 +50,7 @@ KubeJS／FTB 任務語言檔沒有 `en_us` 時，掃描以其他語系當原文�
 
 `inferred` 條目的格式狀態由 `quality.compare_source_pair` 決定：譯文分別與兩個原文比對，以具體問題（類別、方向、識別）對照。兩邊都指出的同一個問題才是不一致（品質旗標 `mismatch`、清單狀態、人工儲存與審核的二次確認）；同一個問題兩邊數量不同時，較小的數量是共同部分，差額屬於數量較多的一邊；結構說明（尖括號欄位、開闔順序）兩邊文字不同時，推定英文的說明也列為差異。兩份原文的色碼不同（`§b…` 與 `§a…`）而譯文的同類色碼（§ 或 & 的 16 色，不含粗體、重設等格式碼）淨數量比兩邊都少時，少的數量（扣掉已是共同具體問題的部分）列為共同的色碼缺漏，訊息列出兩邊的色碼、不推定哪一個正確，計入的單邊項目不再重複列出（`_shared_color_omissions`）。只有一邊指出的問題通常是外語原文本身與英文不同（版本、段落、自行翻譯的欄位），列為 `source_divergence` 提示。`consistent` 只在兩邊都沒有任何問題時成立：有差異時只設 `source_divergence`，清單狀態是 `source_divergence`（列上的提示圖示說明未確認格式完全一致），「特殊字元相符」篩選與批次審核的「只收格式一致」不納入。參數提示同理：兩邊都有同一個具體提示（類別與說明相同）才設該提示位元，只有一邊有也算 `source_divergence`。編輯框下方的提示列出共同問題與共同提示，只有一邊指出的項目逐項標明是哪個原文（`format_issue_rendering.editor_hint_notes` 搭配 `entry_source_pair`）；差異預覽的高亮仍以儲存的原文標示。
 
-唯讀開啟、還沒有 `entry_origin.source_locale` 欄位的舊資料庫（`TranslationDB.has_source_locale` 為否）不查推定英文：格式檢查只用儲存的原文，`foreign_source`／`source_divergence` 篩選沒有結果，特殊字元修復不處理依語系選擇原文的種類。
+唯讀開啟、還沒有 `entry_origin.source_locale` 欄位的舊資料庫（`TranslationDB.has_source_locale` 為否）不查推定英文：格式檢查只用儲存的原文，`foreign_source`／`source_divergence` 篩選沒有結果，特殊字元修復不處理依語系選擇原文的種類。這種連線另建只存在於連線內的暫存檢視 `entry_origin`（原欄位加上 `NULL AS source_locale`），讀取來源語系的查詢（條目詳情、AI 修復預覽、智慧審查、參考譯文）都視為語系不明，`source_locales_for_entries` 一律回傳 `None`；不寫入資料庫檔案，可寫開啟時由 v16 遷移補上實際欄位。
 
 `foreign_source` 標示原文語系不確定（`foreign`、`unknown`）的條目，這些條目的格式結果只能以外語原文為準。英文對照或來源紀錄改變時，觸發器（`qflags_sibling_*`、`qflags_origin_*`，以 `idx_qflags_kubejs_sibling` 找出同 key 的 KubeJS 條目）把受影響的條目標成待重算。特殊字元修復只處理 `english`、`assumed` 條目（見 `trusted_source_sql`）。
 

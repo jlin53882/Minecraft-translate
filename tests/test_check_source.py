@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from app.services_impl import moddb_retranslate_service
@@ -731,3 +733,84 @@ def test_consistent_filter_and_bulk_review_skip_source_divergence(db, flags):
     planned = {candidate.entry_id for candidate in plan.candidates}
     assert rows["k.clean"] in planned
     assert rows["k.inferred"] not in planned
+
+
+def _file_state(path):
+    """資料庫檔案內容與日誌內容。唯讀讀取 WAL 資料庫時 SQLite 會建立空的 -wal 與共用記憶體
+    索引 -shm，那不是寫入；-wal 有內容或出現 -journal 才代表有交易寫入。"""
+    import hashlib
+
+    wal = Path(f"{path}-wal")
+    return (
+        hashlib.sha256(path.read_bytes()).hexdigest(),
+        wal.stat().st_size if wal.exists() else 0,
+        Path(f"{path}-journal").exists(),
+    )
+
+
+def test_readonly_old_database_reads_entry_details_as_unknown_locale(tmp_path):
+    """舊資料庫唯讀開啟：條目詳情可讀、來源語系顯示為不明，資料庫檔案不變。"""
+    path = _database_without_source_locales(tmp_path, _repair_seed)
+    before = _file_state(path)
+    old = TranslationDB(path, readonly=True)
+    try:
+        assert old.has_source_locale is False
+        rows = {row.key: row for row in old.list_entries(VERSION, limit=50)[0]}
+        detail = old.entry_detail(rows["k.foreign"].id)
+        assert detail is not None
+        assert detail.entry.key == "k.foreign"
+        assert detail.source_locale is None  # 不從 selector 推測，也不當成英文
+        assert [origin.source_locale for origin in detail.origins] == [None]
+        assert detail.origins[0].selector == "lang:pt_br:k.foreign"
+        assert old.entry_detail(rows["k.english"].id).source_locale is None
+        assert old.source_locales_for_entries([rows["k.jar"].id]) == {
+            rows["k.jar"].id: None
+        }
+        # 不可信來源的自動修復限制不放寬：唯讀舊資料庫的 KubeJS 條目一律不進修復
+        preview = moddb_retranslate_service.preview_same_source_ai_retranslation(
+            old, _options(), mode="quality_mismatch"
+        )
+        assert preview.total_candidates == 1  # 只有 jar 的 lang 條目
+    finally:
+        old.close()
+    assert _file_state(path) == before
+
+
+def test_new_database_entry_details_keep_the_source_locale(tmp_path):
+    path = tmp_path / "new.db"
+    db = TranslationDB(path)
+    _repair_seed(db)
+    rows = {row.key: row for row in db.list_entries(VERSION, limit=50)[0]}
+    assert db.entry_detail(rows["k.foreign"].id).source_locale == "pt_br"
+    db.close()
+    before = _file_state(path)
+    readonly = TranslationDB(path, readonly=True)
+    try:
+        assert readonly.has_source_locale is True
+        detail = readonly.entry_detail(rows["k.foreign"].id)
+        assert detail.source_locale == "pt_br"
+        assert detail.origins[0].source_locale == "pt_br"
+    finally:
+        readonly.close()
+    assert _file_state(path) == before
+
+
+def test_writable_open_still_migrates_the_source_locale_column(tmp_path):
+    import sqlite3
+
+    path = _database_without_source_locales(tmp_path, _repair_seed)
+    with sqlite3.connect(path) as conn:
+        # 欄位由 v16 遷移加入：模擬尚未執行該遷移的版本
+        conn.execute("UPDATE meta SET value='15' WHERE key='schema_version'")
+    db = TranslationDB(path)
+    try:
+        assert db.has_source_locale is True
+        rows = {row.key: row for row in db.list_entries(VERSION, limit=50)[0]}
+        assert db.entry_detail(rows["k.foreign"].id) is not None
+    finally:
+        db.close()
+    with sqlite3.connect(path) as conn:
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(entry_origin)")}
+        temp = conn.execute("SELECT name FROM sqlite_temp_master").fetchall()
+    assert "source_locale" in columns  # 實際欄位，不是暫存檢視
+    assert temp == []

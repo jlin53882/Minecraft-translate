@@ -599,6 +599,14 @@ class TranslationDB(
             self.has_source_locale = "source_locale" in {
                 row[1] for row in self._conn.execute("PRAGMA table_info(entry_origin)")
             }
+            if readonly and not self.has_source_locale:
+                # 唯讀不遷移：以這個連線專用的暫存檢視補上 NULL 來源語系（語系不明），讀取來源語系的
+                # 查詢（條目詳情、AI 修復預覽、智慧審查、參考譯文）沿用既有的「語系不明」處理。
+                # 暫存檢視只存在於連線內，不寫入資料庫檔案；可寫開啟時由遷移補上實際欄位
+                self._conn.execute(
+                    "CREATE TEMP VIEW entry_origin AS "
+                    "SELECT *, NULL AS source_locale FROM main.entry_origin"
+                )
             if not readonly and sync_priority:
                 self._sync_priority()
             self.source_catalog = self._load_source_catalog()
@@ -3823,6 +3831,9 @@ class TranslationDB(
 
         ids = [int(entry_id) for entry_id in entry_ids]
         result: dict[int, str | None] = {entry_id: None for entry_id in ids}
+        if not self.has_source_locale:
+            # 唯讀開啟、尚未遷移出來源語系欄位的舊資料庫：不從 selector 推測，一律語系不明
+            return result
         chunk_size = 500
         for start in range(0, len(ids), chunk_size):
             chunk = ids[start : start + chunk_size]
