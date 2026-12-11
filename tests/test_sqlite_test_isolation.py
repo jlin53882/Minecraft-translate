@@ -162,3 +162,59 @@ def test_python_subprocess_inherits_the_guard(fake_production_db, tmp_path):
 
 def test_system_temp_root_itself_is_not_allowed():
     assert not mt_sqlite_guard.allowed(Path(tempfile.gettempdir()) / "anything.db")
+
+
+def test_attach_of_an_outside_file_is_refused(fake_production_db):
+    before = _digest(fake_production_db)
+    conn = sqlite3.connect(":memory:")
+    try:
+        literal = str(fake_production_db).replace("'", "''")
+        with pytest.raises(sqlite3.DatabaseError):
+            conn.execute(f"ATTACH DATABASE '{literal}' AS prod")
+        with pytest.raises(sqlite3.DatabaseError):  # 參數給定的檔名無法確認，一律拒絕
+            conn.execute("ATTACH DATABASE ? AS prod", (str(fake_production_db),))
+        conn.execute("ATTACH DATABASE ':memory:' AS scratch")  # 記憶體資料庫照常
+    finally:
+        conn.close()
+    assert _digest(fake_production_db) == before
+    assert not _sidecars(fake_production_db)
+
+
+def test_failed_mkdtemp_attempt_does_not_widen_the_allow_list(monkeypatch):
+    existing = REPO_ROOT / "tests"
+    names = iter([existing.name, f"mt-guard-{uuid.uuid4().hex}"])
+    monkeypatch.setattr(tempfile, "_get_candidate_names", lambda: names)
+    created = tempfile.mkdtemp(
+        dir=existing.parent
+    )  # 第一個名稱已存在，建立失敗後改用第二個
+    try:
+        assert not mt_sqlite_guard.allowed(existing / "example.db")
+        assert mt_sqlite_guard.allowed(Path(created) / "example.db")
+    finally:
+        os.rmdir(created)
+
+
+@pytest.mark.parametrize("root", ["drive", "system_temp", "missing"])
+def test_subprocess_ignores_overbroad_inherited_roots(root, fake_production_db):
+    value = {
+        "drive": Path(fake_production_db.anchor),
+        "system_temp": Path(tempfile.gettempdir()),
+        "missing": REPO_ROOT / f"missing-{uuid.uuid4().hex}",
+    }[root]
+    code = (
+        "import sqlite3, sys\n"
+        "try:\n"
+        "    sqlite3.connect(sys.argv[1])\n"
+        "except PermissionError:\n"
+        "    print('refused')\n"
+    )
+    env = dict(os.environ, MT_TEST_SQLITE_ROOTS=str(value))
+    result = subprocess.run(
+        [sys.executable, "-c", code, str(fake_production_db)],
+        cwd=REPO_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert result.stdout.strip() == "refused"
