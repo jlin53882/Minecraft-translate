@@ -674,12 +674,18 @@ def _limited_repair_snapshot(db, options, deadline):
     eligible = newline_mismatch_count = newline_mismatch_with_hard_issues = (
         skipped_newline_only
     ) = skipped_reviewed = 0
-    untrusted: list[SameSourceAIEntry] = []
+    skipped_untrusted = 0
+
+    def count_untrusted(_entry: SameSourceAIEntry) -> None:
+        # 只需要筆數：不保留條目（大量外語來源時，保留全部條目的文字會線性占用記憶體）
+        nonlocal skipped_untrusted
+        skipped_untrusted += 1
+
     for entry, newline_mismatch, mixed in db.iter_repairable_translation_entries(
         options.version,
         list(options.mod_ids),
         check=lambda: _raise_preview_timeout(deadline),
-        on_untrusted_source=untrusted.append,
+        on_untrusted_source=count_untrusted,
     ):
         _raise_preview_timeout(deadline)
         if not options.repair_include_reviewed and _is_reviewed_entry(entry):
@@ -713,7 +719,7 @@ def _limited_repair_snapshot(db, options, deadline):
         newline_mismatch_with_hard_issues,
         skipped_newline_only,
         skipped_reviewed,
-        len(untrusted),
+        skipped_untrusted,
         selected_entries,
     )
 
