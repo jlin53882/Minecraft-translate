@@ -75,7 +75,11 @@ def stale_draft_notice(panel, previous: EntryRow | None) -> str:
     current = panel.selected
     if previous is None or current is None or previous.id != current.id:
         return ""
-    if (previous.zh_tw, previous.en_us) == (current.zh_tw, current.en_us):
+    if (previous.zh_tw, previous.en_us, previous.check_source) == (
+        current.zh_tw,
+        current.en_us,
+        current.check_source,
+    ):
         return ""
     draft = panel._editor_drafts.get(current.id)
     if draft is None or draft == current.zh_tw:

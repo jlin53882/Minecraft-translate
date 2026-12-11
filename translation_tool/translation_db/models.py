@@ -23,6 +23,8 @@ QUALITY_ADVISORY_STATUSES: tuple[str, ...] = (
     "argument_count",
     "argument_order",
     "format_uncertain",
+    "argument_conversion",
+    "literal_percent",
 )
 QUALITY_TOKEN_CATEGORIES: tuple[str, ...] = (
     "all",
@@ -59,6 +61,9 @@ class EntryRow:
     quality_state: str = "unknown_source"
     quality_issues: tuple[str, ...] = ()
     whitespace_note: str = ""
+    # 外語來源條目的推定英文原文與來源狀態（見 ``check_source``）；None 表示只以 ``en_us`` 比對
+    check_source: str | None = None
+    source_status: str = "assumed"
 
     @property
     def state(self) -> str:
@@ -178,6 +183,8 @@ class QualityFilter:
             "species_name",
             "species_format",
             *QUALITY_ADVISORY_STATUSES,
+            "foreign_source",
+            "source_divergence",
         }:
             raise ValueError(f"未知翻譯品質狀態：{self.status}")
         if self.direction not in {"all", "missing", "extra"}:

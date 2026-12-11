@@ -55,7 +55,12 @@ class FormatSpan:
 
 
 AdvisoryCategory = Literal[
-    "reset", "argument_count", "argument_order", "format_uncertain"
+    "reset",
+    "argument_count",
+    "argument_order",
+    "format_uncertain",
+    "argument_conversion",
+    "literal_percent",
 ]
 # 非阻擋提示的類別與畫面標籤（不影響 ``has_issues``、AI 重試與寫入檢查）
 ADVISORY_LABELS: dict[str, str] = {
@@ -63,6 +68,8 @@ ADVISORY_LABELS: dict[str, str] = {
     "argument_count": "參數引用次數變動",
     "argument_order": "參數順序調換",
     "format_uncertain": "格式無法可靠解析",
+    "argument_conversion": "參數格式改為 %s",
+    "literal_percent": "新增字面百分號",
 }
 
 
@@ -170,6 +177,8 @@ class FormatDiagnosticsResult:
     printf_contract: PrintfContract | None = None
     # token 掃描與參數契約使用的方言（見 ``format_tokens.FormatDialect``）
     dialect: FormatDialect = "compatible"
+    # 譯文在執行期參數範圍內多出的字面 ``%%`` 數量（非阻擋提示，見 ``_added_literal_percent``）
+    added_literal_percent: int = 0
 
     @cached_property
     def advisory_items(self) -> tuple[FormatAdvisory, ...]:
@@ -183,10 +192,22 @@ class FormatDiagnosticsResult:
             ]
             if contract.reordered:
                 items.append(FormatAdvisory("argument_order", contract.order_note))
+            if contract.conversions:
+                items.append(
+                    FormatAdvisory("argument_conversion", contract.conversion_note)
+                )
             if contract.has_uncertainty:
                 items.append(
                     FormatAdvisory("format_uncertain", contract.uncertain_note)
                 )
+        if self.added_literal_percent:
+            items.append(
+                FormatAdvisory(
+                    "literal_percent",
+                    f"譯文多了 {self.added_literal_percent} 個字面百分號「%%」：經過格式化時"
+                    "顯示為 %；若這段文字不經格式化直接顯示，會出現兩個百分號",
+                )
+            )
         return tuple(items)
 
     @property
@@ -1668,6 +1689,9 @@ def analyze_format_diagnostics(
             for item in diagnostics
             if item.identifier not in relaxed and item.identifier not in positional
         )
+    added_literal_percent, diagnostics = _relax_added_literal_percent(
+        contract, diagnostics
+    )
     if contract is not None:
         diagnostics += printf_contract_diagnostics(
             contract, source, translated, (item.identifier for item in diagnostics)
@@ -1701,7 +1725,43 @@ def analyze_format_diagnostics(
         relaxed_resets=tuple(sorted(relaxed)),
         printf_contract=contract,
         dialect=dialect,
+        added_literal_percent=added_literal_percent,
     )
+
+
+def _relax_added_literal_percent(
+    contract: PrintfContract | None, diagnostics: tuple[FormatDiagnostic, ...]
+) -> tuple[int, tuple[FormatDiagnostic, ...]]:
+    """譯文多出的 ``%%`` 全部是執行期參數範圍內的字面百分號時，改為提示。
+
+    回傳 (多出的數量, 移除該差異後的診斷)；不放寬時回傳 (0, 原診斷)。
+
+    原文至少有一個參數引用（字串確實交給格式器）才放寬；``%%`` 不消耗參數，經過格式化時
+    顯示一個 ``%``。token 層的差異與參數契約（執行期範圍，手冊範例已遮罩）的字面差異必須
+    完全相同，範例文字中的 ``%%`` 差異照常回報。原文的 ``%%`` 被刪除仍是硬錯誤。
+    """
+    if (
+        contract is None
+        or not contract.target.literals
+        or not contract.source.references
+    ):
+        return 0, diagnostics
+    extra = [
+        item
+        for item in diagnostics
+        if item.identifier == "%%" and item.direction == "extra"
+    ]
+    if len(extra) != 1:
+        return 0, diagnostics
+    delta = extra[0].target_count - extra[0].source_count
+
+    def literals(parsed) -> int:
+        return sum(1 for token, _start, _end in parsed.literals if token == "%%")
+
+    runtime = literals(contract.target) - literals(contract.source)
+    if delta <= 0 or runtime != delta:
+        return 0, diagnostics
+    return delta, tuple(item for item in diagnostics if item is not extra[0])
 
 
 __all__ = [
