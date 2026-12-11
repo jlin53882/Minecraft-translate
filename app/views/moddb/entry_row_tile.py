@@ -37,9 +37,7 @@ _QUALITY_WARNING_STATES = frozenset(
         "source_divergence",
     }
 )
-_SOURCE_DIVERGENCE_NOTE = (
-    "外語原文與推定英文原文的特殊字元比對結果不同，未確認格式完全一致（提示，不阻擋儲存）"
-)
+_SOURCE_DIVERGENCE_NOTE = "外語原文與推定英文原文的特殊字元比對結果不同，未確認格式完全一致（提示，不阻擋儲存）"
 
 
 class _Chip:
