@@ -52,7 +52,7 @@ KubeJS／FTB 任務語言檔沒有 `en_us` 時，掃描以其他語系當原文�
 
 唯讀開啟、還沒有 `entry_origin.source_locale` 欄位的舊資料庫（`TranslationDB.has_source_locale` 為否）不查推定英文：格式檢查只用儲存的原文，`foreign_source`／`source_divergence` 篩選沒有結果，特殊字元修復不處理依語系選擇原文的種類。這種連線另建只存在於連線內的暫存檢視 `entry_origin`（原欄位加上 `NULL AS source_locale`），讀取來源語系的查詢（條目詳情、AI 修復預覽、智慧審查、參考譯文）都視為語系不明，`source_locales_for_entries` 一律回傳 `None`；不寫入資料庫檔案，可寫開啟時由 v16 遷移補上實際欄位。
 
-`foreign_source` 標示原文語系不確定（`foreign`、`unknown`）的條目，這些條目的格式結果只能以外語原文為準。英文對照或來源紀錄改變時，觸發器（`qflags_sibling_*`、`qflags_origin_*`，以 `idx_qflags_kubejs_sibling` 找出同 key 的 KubeJS 條目）把受影響的條目標成待重算。特殊字元修復只處理 `english`、`assumed` 條目（見 `trusted_source_sql`）。
+`foreign_source` 標示原文語系不確定（`foreign`、`unknown`）的條目，這些條目的格式結果只能以外語原文為準。英文對照或來源紀錄改變時，觸發器（`qflags_sibling_*`、`qflags_origin_*`，以 `idx_qflags_kubejs_sibling` 找出同 key 的 KubeJS 條目）把受影響的條目標成待重算。特殊字元修復只處理 `english`、`assumed` 條目（見 `trusted_source_sql`），自動修復的跨版本同步也只寫入原文可信的其他版本；人工確認後套用（`quality_repair_review`）是使用者確認了這段原文的譯文，同內容的其他版本照常同步。
 
 printf 參數契約由 `translation_tool/core/printf_contract.py` 解析與比較（`parse_printf`、`compare_printf_contract`），`analyze_format_diagnostics` 在任一側含 `%` 時建立 `printf_contract`：契約等價時放寬 raw token 的差異並產生提示；契約不同而 raw token 沒有差異時（`%s %d` → `%d %s`）由 `printf_contract_diagnostics` 補上以 `%編號$格式` 識別的硬錯誤。AI 重試的 `token_issues_for_kind` 呼叫同一個函式，所以最終寫入檢查與重試判定一致。
 

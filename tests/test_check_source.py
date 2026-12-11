@@ -509,7 +509,18 @@ def test_source_pair_keeps_format_differences_of_a_used_argument_per_source():
     assert pair.checked_only and not pair.stored_only
 
 
-def test_repair_sync_skips_other_versions_whose_source_is_not_trusted(db):
+@pytest.mark.parametrize(
+    ("action", "synced", "other_text"),
+    [
+        # 自動修復：外語來源的其他版本不寫入
+        ("quality_repair", 0, "reset"),
+        # 人工確認後套用：使用者確認的是這段原文的譯文，同內容的其他版本照常同步
+        ("quality_repair_review", 1, "reset %s"),
+    ],
+)
+def test_repair_sync_skips_other_versions_whose_source_is_not_trusted(
+    db, action, synced, other_text
+):
     db.ingest(VERSION, _kubejs("k.sync", "Reset %s", "reset", locale="en_us"))
     db.ingest("1.20.1", _kubejs("k.sync", "Reset %s", "reset", locale="pt_br"))
     entry = next(
@@ -529,10 +540,11 @@ def test_repair_sync_skips_other_versions_whose_source_is_not_trusted(db):
         expected_en_us=entry.en_us,
         expected_revision=entry.revision,
         sync_other_versions=True,
+        action=action,
     )
-    assert (result.status, result.synced_other_versions) == ("updated", 0)
+    assert (result.status, result.synced_other_versions) == ("updated", synced)
     other = db.list_entries("1.20.1", limit=10)[0]
-    assert [row.zh_tw for row in other if row.key == "k.sync"] == ["reset"]
+    assert [row.zh_tw for row in other if row.key == "k.sync"] == [other_text]
 
 
 @pytest.mark.parametrize("blank", [" ", "　", " \t", " "])
