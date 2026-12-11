@@ -263,7 +263,9 @@ def test_entry_rows_and_filters_use_the_check_source(db):
     assert inferred.source_status == "inferred"
     assert inferred.check_source == "Rejected %d files"
     assert inferred.en_us == "Arquivos rejeitados"  # 儲存的原文不變
-    assert inferred.quality_state == "consistent"
+    # 外語原文沒有參數、推定英文有 %d：沒有共同問題但兩邊結果不同，不宣稱一致
+    assert inferred.quality_state == "source_divergence"
+    assert inferred.quality_issues == ()
     assert rows["k.shared"].quality_state == "mismatch"
     assert rows["k.foreign"].check_source is None
     assert rows["k.foreign"].quality_state == "mismatch"
@@ -335,11 +337,17 @@ def test_manual_save_gate_needs_both_sources_and_resets_when_one_changes(db):
 def test_source_pair_only_shares_the_same_concrete_issue():
     from translation_tool.translation_db.quality import compare_source_pair
 
-    # 兩邊各少了不同的色碼：類別相同但不是同一個問題，不能算譯文的共同錯誤
-    pair = compare_source_pair("§a綠 §b藍", "§a Green §c Red", "§a綠 藍", kind="lang")
+    # 譯文用了推定英文的第二個色碼：外語原文指出 §b→§c 的差異，只是來源間差異
+    pair = compare_source_pair("§a綠 §b藍", "§a Green §c Red", "§a綠 §c藍", kind="lang")
+    assert not pair.shared
+    assert pair.stored_only and not pair.checked_only
+    assert pair.statuses() == {"source_divergence"}
+
+    # 同是 § 格式碼但一邊是粗體、一邊是顏色：不是同一種結構，不能算共同缺漏
+    pair = compare_source_pair("§lEnergia", "§aEnergy", "能量", kind="lang")
     assert not pair.shared
     assert pair.stored_only and pair.checked_only
-    assert pair.statuses() == {"consistent", "source_divergence"}
+    assert pair.statuses() == {"source_divergence"}
 
     # 兩邊都少了同一個色碼：共同錯誤
     pair = compare_source_pair("§a綠", "§a Green", "綠", kind="lang")
@@ -348,15 +356,13 @@ def test_source_pair_only_shares_the_same_concrete_issue():
     assert pair.statuses() == {"mismatch"}
 
 
-def test_readonly_database_without_source_locales_uses_stored_sources(tmp_path):
-    """唯讀開啟、還沒有來源語系欄位的舊資料庫：不查推定英文，查詢不因缺欄位失敗。"""
+def _database_without_source_locales(tmp_path, seed=None):
+    """還沒有 ``entry_origin.source_locale`` 欄位的舊資料庫（旗標也是舊版）。"""
     import sqlite3
-
-    from translation_tool.translation_db.models import EntryFilter, QualityFilter
 
     path = tmp_path / "old-origin.db"
     db = TranslationDB(path)
-    _inferred_seed(db)
+    (seed or _inferred_seed)(db)
     db.close()
     with sqlite3.connect(path) as conn:
         for (trigger,) in conn.execute(
@@ -368,7 +374,14 @@ def test_readonly_database_without_source_locales_uses_stored_sources(tmp_path):
         conn.execute("ALTER TABLE entry_origin DROP COLUMN source_locale")
         # 舊版旗標：唯讀開啟不重算，改逐列判斷
         conn.execute("UPDATE meta SET value='19' WHERE key='quality_schema_version'")
+    return path
 
+
+def test_readonly_database_without_source_locales_uses_stored_sources(tmp_path):
+    """唯讀開啟、還沒有來源語系欄位的舊資料庫：不查推定英文，查詢不因缺欄位失敗。"""
+    from translation_tool.translation_db.models import EntryFilter, QualityFilter
+
+    path = _database_without_source_locales(tmp_path)
     old = TranslationDB(path, readonly=True)
     try:
         assert old.has_source_locale is False
@@ -416,7 +429,7 @@ def test_source_pair_advisories_are_matched_by_their_concrete_note():
     pair = compare_source_pair("%1$s %1$s %2$s", "%1$s %2$s %2$s", "%1$s %2$s")
     assert not pair.shared_advisories
     assert pair.stored_only_advisories and pair.checked_only_advisories
-    assert pair.statuses() == {"consistent", "source_divergence"}
+    assert pair.statuses() == {"source_divergence"}
 
     # 同一個參數的同一項變動：共同提示
     pair = compare_source_pair("%1$s %1$s", "%1$s %1$s", "%1$s")
@@ -441,9 +454,10 @@ def test_editor_notes_label_which_source_reported_a_one_sided_item():
     text = "%1$s %2$s"
     result = analyze_format_diagnostics(entry.en_us, text, kind=entry.kind)
     notes = editor_hint_notes(result, entry_source_pair(entry, text))
-    assert len(notes) == 1
-    assert notes[0].startswith("僅推定英文原文")
-    assert "參數引用順序" in notes[0]
+    assert len(notes) == 2
+    assert notes[0].startswith("未發現兩份原文共同指出的問題")  # 不宣稱一致
+    assert notes[1].startswith("僅推定英文原文")
+    assert "參數引用順序" in notes[1]
     assert not any("特殊字元" in note for note in notes)
 
     entry.check_source = None  # 沒有推定英文：與既有提示相同
@@ -481,7 +495,7 @@ def test_source_pair_shares_the_common_part_of_a_conversion_advisory():
     pair = compare_source_pair("%1$d %2$d", "%1$d %2$s", "%1$s %2$s")
     assert pair.shared_advisories == {"argument_conversion"}
     assert list(pair.stored_only_advisories.values()) == ["參數 2 的格式由 %d 改為 %s"]
-    assert pair.statuses() == {"consistent", "argument_conversion", "source_divergence"}
+    assert pair.statuses() == {"argument_conversion", "source_divergence"}
 
 
 def test_source_pair_keeps_format_differences_of_a_used_argument_per_source():
@@ -540,3 +554,180 @@ def test_source_pair_splits_a_shared_issue_by_count():
     assert list(pair.stored_only.values()) == ["少了 1 個「§a」"]
     assert not pair.checked_only
     assert pair.statuses() == {"mismatch", "source_divergence"}
+
+
+# ------------------------------------------------------------------ 共同結構缺漏
+
+
+@pytest.mark.parametrize(
+    ("stored", "checked", "text", "shared", "statuses"),
+    [
+        # 兩份原文色碼不同、譯文完全沒有色碼：共同缺漏（不推定哪一個色碼正確）
+        (
+            "§bEnergia: %s",
+            "§aEnergy: %s",
+            "能量：%s",
+            ["少了 1 個「§」色碼（兩份原文的色碼不同：外語原文 §b，推定英文 §a）"],
+            {"mismatch"},
+        ),
+        # & 方言同樣適用
+        (
+            "&bEnergia: %s",
+            "&aEnergy: %s",
+            "能量：%s",
+            ["少了 1 個「&」色碼（兩份原文的色碼不同：外語原文 &b，推定英文 &a）"],
+            {"mismatch"},
+        ),
+        # 保留其中一份原文的色碼：只是來源間差異
+        ("§bEnergia: %s", "§aEnergy: %s", "§a能量：%s", [], {"source_divergence"}),
+        ("&bEnergia: %s", "&aEnergy: %s", "&b能量：%s", [], {"source_divergence"}),
+        # 第三種色碼：沿用既有規則（兩邊都指出多了 §c），不另外算缺漏
+        (
+            "§bEnergia: %s",
+            "§aEnergy: %s",
+            "§c能量：%s",
+            ["多了 1 個「§c」"],
+            {"mismatch", "source_divergence"},
+        ),
+        # 多個色碼、部分缺漏：兩邊都要求 2 個色碼、譯文只有 1 個
+        (
+            "§bA §eB",
+            "§aA §eB",
+            "§eC",
+            ["少了 1 個「§」色碼（兩份原文的色碼不同：外語原文 §b，推定英文 §a）"],
+            {"mismatch"},
+        ),
+        (
+            "§a%s §b%s",
+            "§c%s §d%s",
+            "%s %s",
+            [
+                "少了 2 個「§」色碼（兩份原文的色碼不同：外語原文 §a、§b，推定英文 §c、§d）"
+            ],
+            {"mismatch"},
+        ),
+        # 粗體、重設等格式碼保留，只缺色碼
+        (
+            "§b§lEnergia§r %s",
+            "§a§lEnergy§r %s",
+            "§l能量§r %s",
+            ["少了 1 個「§」色碼（兩份原文的色碼不同：外語原文 §b，推定英文 §a）"],
+            {"mismatch"},
+        ),
+        # 同一個色碼兩邊都缺：維持具體問題，不重複列出結構缺漏
+        ("§aGrün", "§aGreen", "綠", ["少了 1 個「§a」"], {"mismatch"}),
+        # 一邊是粗體、一邊是色碼：不是同一種結構
+        ("§lEnergia", "§aEnergy", "能量", [], {"source_divergence"}),
+        # 色碼位置不同：只比數量，譯文色碼數量足夠就不算缺漏
+        ("§aGrün und Blau", "Green and §bBlue", "§a綠和藍", [], {"source_divergence"}),
+        # 譯文兩個色碼都有（只是兩份原文各一個）：沒有缺漏
+        ("§aX", "§bY", "§b§aZ", [], {"source_divergence"}),
+    ],
+)
+def test_source_pair_reports_a_color_code_both_sources_require(
+    stored, checked, text, shared, statuses
+):
+    from translation_tool.translation_db.quality import compare_source_pair
+
+    pair = compare_source_pair(stored, checked, text, kind=KIND_KUBEJS_LANG)
+    assert sorted(pair.shared.values()) == sorted(shared)
+    assert pair.statuses() == statuses
+    # 計入結構缺漏的「少了」項目不再重複列為單邊差異
+    if any("色碼" in message for message in pair.shared.values()):
+        assert not [
+            key
+            for key in (*pair.stored_only, *pair.checked_only)
+            if key[1] == "missing"
+        ]
+
+
+@pytest.mark.parametrize(
+    ("stored", "checked", "text", "kind", "statuses"),
+    [
+        # 既有提示政策在雙原文比對下不變：%d→%s、新增字面 %%、合法換序、引用次數
+        ("Wert %d", "Value %d", "數值 %s", None, {"consistent", "argument_conversion"}),
+        (
+            "Wert %s",
+            "Value %s",
+            "數值 %s 100%%",
+            None,
+            {"consistent", "literal_percent"},
+        ),
+        (
+            "%1$s von %2$s",
+            "%1$s of %2$s",
+            "%2$s 的 %1$s",
+            None,
+            {"consistent", "argument_order"},
+        ),
+        ("%1$s %1$s", "%1$s %1$s", "%1$s", None, {"consistent", "argument_count"}),
+        # 參數編號與格式描述不同：仍以解析後的參數對照
+        ("%1$s %2$s", "%1$s %2$d", "%1$s", None, {"mismatch"}),
+        # 段落換行可重排（指南類）
+        ("Hallo\nWelt", "Hello\nworld", "你好世界", "patchouli", {"consistent"}),
+    ],
+)
+def test_source_pair_keeps_the_existing_relaxed_policies(
+    stored, checked, text, kind, statuses
+):
+    from translation_tool.translation_db.quality import compare_source_pair
+
+    pair = compare_source_pair(stored, checked, text, kind=kind or KIND_KUBEJS_LANG)
+    assert pair.statuses() == statuses
+
+
+def test_source_pair_keeps_relaxed_resets_of_ftb_quests():
+    from tests.test_minecraft_format import CASES, FTB
+    from translation_tool.translation_db.quality import compare_source_pair
+
+    source, translated = CASES["B"]
+    pair = compare_source_pair(source, source, translated, kind=FTB)
+    assert pair.statuses() == {"consistent"}
+
+
+def test_source_pair_keeps_the_count_difference_of_a_structural_note():
+    from translation_tool.translation_db.quality import compare_source_pair
+
+    # 兩邊都指出 /give 少了欄位，但數量不同（1 與 2）；/time 也是：差額是來源間差異
+    pair = compare_source_pair(
+        "/give <recipient>\n/time <duration>",
+        "/give <recipient> <duration>\n/time",
+        "/give\n/time <recipient> <duration>",
+        kind=KIND_KUBEJS_LANG,
+    )
+    assert len(pair.shared) == 2
+    assert pair.diverges
+    assert pair.statuses() == {"mismatch", "source_divergence"}
+    assert all(
+        "原文 2" in note or "原文 0" in note for note in pair.checked_only.values()
+    )
+
+
+@pytest.mark.parametrize("flags", [True, False])
+def test_consistent_filter_and_bulk_review_skip_source_divergence(db, flags):
+    """「特殊字元相符」與批次審核只收兩份原文都沒有指出問題的外語條目。"""
+    from translation_tool.translation_db.models import EntryFilter, QualityFilter
+
+    _inferred_seed(db)
+    db.ingest(
+        VERSION,
+        [
+            _lang("k.clean", "Rejected %d files"),
+            *_kubejs("k.clean", "Rejeitados %d arquivos", "已拒絕 %d 個檔案"),
+        ],
+    )
+    rows = {row.key: row.id for row in _kubejs_rows(db).values()}
+    consistent = _page_ids(
+        db,
+        EntryFilter(version=VERSION, quality=QualityFilter(status="consistent")),
+        flags=flags,
+    )
+    assert rows["k.clean"] in consistent
+    assert rows["k.inferred"] not in consistent  # 只有來源間差異：不宣稱一致
+
+    if not flags:
+        return
+    plan = db.preview_bulk_review(VERSION, None, quality_pass_only=True)
+    planned = {candidate.entry_id for candidate in plan.candidates}
+    assert rows["k.clean"] in planned
+    assert rows["k.inferred"] not in planned

@@ -808,9 +808,9 @@ def test_conversion_and_literal_percent_flags_are_rebuilt_from_version_18(tmp_pa
     assert _content_snapshot(path) == before
 
 
-@pytest.mark.parametrize("stored", ["19", "20"])
+@pytest.mark.parametrize("stored", ["19", "20", "21"])
 def test_foreign_source_flags_are_rebuilt_from_older_versions(tmp_path, stored):
-    """另以英文對照檢查外語來源條目：19 版與開發版 20 存的旗標開啟時重算，只改衍生欄位。"""
+    """另以英文對照檢查外語來源條目：19 版與開發版 20、21 存的旗標開啟時重算，只改衍生欄位。"""
     path = tmp_path / f"stale-{stored}.db"
     first = TranslationDB(path)
     first.ingest("1.21.1", KUBEJS)
@@ -1264,7 +1264,7 @@ def test_reviewed_lang_glossary_matches_case_and_outer_space_variants(db):
 
 # 規則快照：判斷結果改變時這個測試會失敗。失敗代表已存的 entry.qflags 與新規則不一致，
 # 請遞增 quality_flags.SCHEMA_VERSION，並同步更新下面的版本與預期結果。
-_RULE_SNAPSHOT_VERSION = "21"
+_RULE_SNAPSHOT_VERSION = "22"
 _RULE_SNAPSHOT_CASES = (
     ("$(italic)HOT! DO NOT EAT$()", "$(italic)燙！請勿食用$()", "patchouli", False),
     ("A$(br2)B\n\n", "甲\n$(br2)乙", "patchouli", False),

@@ -48,7 +48,7 @@ KubeJS／FTB 任務語言檔沒有 `en_us` 時，掃描以其他語系當原文�
 | `foreign` | 明確的外語來源，沒有英文對照 | 只比對儲存的原文，另加 `foreign_source` 提示 |
 | `unknown` | 沒有語系、多個來源語系不一致，或沒有來源紀錄的 KubeJS 語言條目 | 同 `foreign` |
 
-`inferred` 條目的格式狀態由 `quality.compare_source_pair` 決定：譯文分別與兩個原文比對，以具體問題（類別、方向、識別）對照。兩邊都指出的同一個問題才是不一致（品質旗標 `mismatch`、清單狀態、人工儲存與審核的二次確認）；只有一邊指出的問題通常是外語原文本身與英文不同（版本、段落、自行翻譯的欄位），列為 `source_divergence` 提示，不宣稱任一邊一致。參數提示同理：兩邊都有同一個具體提示（類別與說明相同）才設該提示位元，只有一邊有也算 `source_divergence`。編輯框下方的提示列出共同問題與共同提示，只有一邊指出的項目逐項標明是哪個原文（`format_issue_rendering.editor_hint_notes` 搭配 `entry_source_pair`）；差異預覽的高亮仍以儲存的原文標示。
+`inferred` 條目的格式狀態由 `quality.compare_source_pair` 決定：譯文分別與兩個原文比對，以具體問題（類別、方向、識別）對照。兩邊都指出的同一個問題才是不一致（品質旗標 `mismatch`、清單狀態、人工儲存與審核的二次確認）；同一個問題兩邊數量不同時，較小的數量是共同部分，差額屬於數量較多的一邊；結構說明（尖括號欄位、開闔順序）兩邊文字不同時，推定英文的說明也列為差異。兩份原文的色碼不同（`§b…` 與 `§a…`）而譯文的同類色碼（§ 或 & 的 16 色，不含粗體、重設等格式碼）淨數量比兩邊都少時，少的數量（扣掉已是共同具體問題的部分）列為共同的色碼缺漏，訊息列出兩邊的色碼、不推定哪一個正確，計入的單邊項目不再重複列出（`_shared_color_omissions`）。只有一邊指出的問題通常是外語原文本身與英文不同（版本、段落、自行翻譯的欄位），列為 `source_divergence` 提示。`consistent` 只在兩邊都沒有任何問題時成立：有差異時只設 `source_divergence`，清單狀態是 `source_divergence`（列上的提示圖示說明未確認格式完全一致），「特殊字元相符」篩選與批次審核的「只收格式一致」不納入。參數提示同理：兩邊都有同一個具體提示（類別與說明相同）才設該提示位元，只有一邊有也算 `source_divergence`。編輯框下方的提示列出共同問題與共同提示，只有一邊指出的項目逐項標明是哪個原文（`format_issue_rendering.editor_hint_notes` 搭配 `entry_source_pair`）；差異預覽的高亮仍以儲存的原文標示。
 
 唯讀開啟、還沒有 `entry_origin.source_locale` 欄位的舊資料庫（`TranslationDB.has_source_locale` 為否）不查推定英文：格式檢查只用儲存的原文，`foreign_source`／`source_divergence` 篩選沒有結果，特殊字元修復不處理依語系選擇原文的種類。
 
@@ -123,7 +123,7 @@ printf 格式分三層，都是純 Python（執行時不需要 JDK）：
 
 ### 與 AI 翻譯與品質旗標
 
-AI 翻譯送出前**不遮蔽** printf 參數，模型看到原樣文字，由共用的品質檢查（`lm_format_retry.quality_issues`，最終把關 `translation_issues`）判定；非阻擋提示不消耗 AI 重試，硬錯誤才帶 `format_issues` 重試。指南與 Patchouli 富文字仍使用既有的遮蔽；保護標記都完整還原時，重試判定在原文空間比對。批次中任一項原文有執行期的 printf 參數、`%%` 或 `%n` 時，系統提示加上一次 `PRINTF_FORMAT_POLICY_PROMPT`（編號規則、格式描述不可改、換序改用明確編號）。判定範圍與品質檢查相同：依 `kind_for_item`（含 `db_ident`／`cache_type`）與項目方言取 `runtime_printf_text`，原文用未遮蔽的 `source_text`；只有一般百分比文字、網址編碼或手冊範例（行內程式碼、圍欄、連結目標）時不加。批次 Token 估算以實際組好的提示詞計算，已涵蓋這個條件段落。品質重試指示（`QUALITY_RETRY_INSTRUCTION`）說明「參數 N 的 …」的意思與修正方式，智慧審查的提示詞也要求換序使用明確編號。品質旗標的判定規則改變時遞增 `quality_flags.SCHEMA_VERSION`（目前為 `"21"`）；任何較舊版本標記的旗標都會在開啟資料庫時重算，內容、人工審核狀態與歷史不修改。
+AI 翻譯送出前**不遮蔽** printf 參數，模型看到原樣文字，由共用的品質檢查（`lm_format_retry.quality_issues`，最終把關 `translation_issues`）判定；非阻擋提示不消耗 AI 重試，硬錯誤才帶 `format_issues` 重試。指南與 Patchouli 富文字仍使用既有的遮蔽；保護標記都完整還原時，重試判定在原文空間比對。批次中任一項原文有執行期的 printf 參數、`%%` 或 `%n` 時，系統提示加上一次 `PRINTF_FORMAT_POLICY_PROMPT`（編號規則、格式描述不可改、換序改用明確編號）。判定範圍與品質檢查相同：依 `kind_for_item`（含 `db_ident`／`cache_type`）與項目方言取 `runtime_printf_text`，原文用未遮蔽的 `source_text`；只有一般百分比文字、網址編碼或手冊範例（行內程式碼、圍欄、連結目標）時不加。批次 Token 估算以實際組好的提示詞計算，已涵蓋這個條件段落。品質重試指示（`QUALITY_RETRY_INSTRUCTION`）說明「參數 N 的 …」的意思與修正方式，智慧審查的提示詞也要求換序使用明確編號。品質旗標的判定規則改變時遞增 `quality_flags.SCHEMA_VERSION`（目前為 `"22"`）；任何較舊版本標記的旗標都會在開啟資料庫時重算，內容、人工審核狀態與歷史不修改。
 
 ### 校對畫面的參數對應面板
 

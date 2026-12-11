@@ -29,7 +29,16 @@ from app.views.moddb.smart_review_marks import MARK_STYLES
 MAX_ROW_UPDATES = 8
 
 _QUALITY_WARNING_STATES = frozenset(
-    {"mismatch", "whitespace", "unknown_source", "missing_translation"}
+    {
+        "mismatch",
+        "whitespace",
+        "unknown_source",
+        "missing_translation",
+        "source_divergence",
+    }
+)
+_SOURCE_DIVERGENCE_NOTE = (
+    "外語原文與推定英文原文的特殊字元比對結果不同，未確認格式完全一致（提示，不阻擋儲存）"
 )
 
 
@@ -263,11 +272,11 @@ class EntryTilePool:
                 tooltip += f"（{mark.validation_error}）"
             tile.smart.show(label, tone, tooltip)
         if row.quality_state in _QUALITY_WARNING_STATES:
+            notes = quality_issue_summary(row.quality_issues, row.whitespace_note)
+            if row.quality_state == "source_divergence":
+                notes = (_SOURCE_DIVERGENCE_NOTE, *notes)
             tile.warning.tooltip = (
-                "；".join(
-                    quality_issue_summary(row.quality_issues, row.whitespace_note)
-                )
-                or "原文或譯文尚未完整，無法檢查特殊字元"
+                "；".join(notes) or "原文或譯文尚未完整，無法檢查特殊字元"
             )
             tile.warning.visible = True
         else:

@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from collections import Counter
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from translation_tool.core.format_diagnostics import (
@@ -406,7 +406,8 @@ class _CountedIssue:
 
 def _counted(item) -> _CountedIssue:
     if item.note is not None:
-        return _CountedIssue(1, item.note)
+        # 結構說明（尖括號欄位、開闔順序）本身寫出兩側數量，數量差仍要保留供兩個依據對照
+        return _CountedIssue(max(1, abs(item.delta)), item.note)
     action = "少了" if item.direction == "missing" else "多了"
     return _CountedIssue(abs(item.delta), f"{action} ", f" 個「{item.display_token}」")
 
@@ -498,7 +499,97 @@ def _split_counted(
                 shared[key] = issue.message(common)
             if issue.count > common:
                 sides[side][key] = issue.message(issue.count - common)
+            elif side == 1 and common and issue.message(1) != other[key].message(1):
+                # 同一個結構問題、兩邊的說明不同（例如欄位數量）：共同部分用外語原文的說明，
+                # 推定英文的說明列為來源間差異
+                sides[side][key] = issue.message(common)
     return shared, sides[0], sides[1]
+
+
+# 可以互相替代的色碼：同一種寫法（§ 或 &）的 16 色，類別與格式檢查的診斷相同
+_COLOR_CODE_CLASSES = {"minecraft": "§", "color": "&"}
+_COLOR_CODE_CHARS = frozenset("0123456789abcdef")
+
+
+def _color_code_class(key: IssueKey) -> str | None:
+    category, _direction, identifier = key
+    prefix = _COLOR_CODE_CLASSES.get(category)
+    if (
+        prefix is None
+        or len(identifier) != 2
+        or identifier[0] != prefix
+        or identifier[1].lower() not in _COLOR_CODE_CHARS
+    ):
+        return None
+    return category
+
+
+def _color_code_balance(side: dict[IssueKey, _CountedIssue], category: str) -> int:
+    """一個比對依據下，譯文同類色碼比原文多（正）或少（負）的淨數量。"""
+    return sum(
+        issue.count if key[1] == "extra" else -issue.count
+        for key, issue in side.items()
+        if _color_code_class(key) == category
+    )
+
+
+def _shared_color_omissions(
+    stored: dict[IssueKey, _CountedIssue], checked: dict[IssueKey, _CountedIssue]
+) -> tuple[
+    dict[IssueKey, _CountedIssue], dict[IssueKey, _CountedIssue], dict[IssueKey, str]
+]:
+    """兩份原文色碼不同、譯文卻連色碼本身都少了：列為共同問題。
+
+    外語原文 ``§bEnergia``、推定英文 ``§aEnergy``、譯文 ``能量``：兩邊指出的具體色碼不同，
+    但兩邊的色碼數量都比譯文多。只在兩邊的同類色碼（§ 或 &，不含粗體、重設等格式碼）
+    淨數量都少於原文時成立，數量取兩邊較小者，再扣掉已經是共同具體問題的部分；不推定
+    哪一個色碼才正確。計入的單邊「少了」項目會從兩邊扣掉，避免同一個缺漏重複列出。
+    回傳扣除後的兩邊問題與新增的共同問題。
+    """
+    stored, checked = dict(stored), dict(checked)
+    shared: dict[IssueKey, str] = {}
+    categories = {_color_code_class(key) for key in stored} & {
+        _color_code_class(key) for key in checked
+    }
+    for category in sorted(categories - {None}):
+        missing = sorted(
+            key
+            for key in stored.keys() | checked.keys()
+            if key[1] == "missing" and _color_code_class(key) == category
+        )
+        common = {
+            key: min(stored[key].count, checked[key].count)
+            for key in missing
+            if key in stored and key in checked
+        }
+        count = min(
+            -_color_code_balance(stored, category),
+            -_color_code_balance(checked, category),
+        ) - sum(common.values())
+        if count <= 0:
+            continue
+        removed: tuple[list[str], list[str]] = ([], [])
+        for side, names in zip((stored, checked), removed, strict=True):
+            remaining = count
+            for key in missing:
+                if key not in side or not remaining:
+                    continue
+                take = min(side[key].count - common.get(key, 0), remaining)
+                if take <= 0:
+                    continue
+                remaining -= take
+                names.append(key[2])
+                left = side[key].count - take
+                if left:
+                    side[key] = replace(side[key], count=left)
+                else:
+                    del side[key]
+        prefix = _COLOR_CODE_CLASSES[category]
+        shared[(category, "missing", f"{prefix}色碼")] = (
+            f"少了 {count} 個「{prefix}」色碼（兩份原文的色碼不同："
+            f"外語原文 {'、'.join(removed[0])}，推定英文 {'、'.join(removed[1])}）"
+        )
+    return stored, checked, shared
 
 
 def _split(stored: dict, checked: dict) -> tuple[dict, dict, dict]:
@@ -542,8 +633,16 @@ class SourcePairComparison:
         )
 
     def statuses(self) -> frozenset[str]:
-        """品質旗標的格式狀態（與 ``format_flag_statuses`` 對單一原文的結果同類）。"""
-        found = {"mismatch" if self.shared else "consistent", *self.shared_advisories}
+        """品質旗標的格式狀態（與 ``format_flag_statuses`` 對單一原文的結果同類）。
+
+        「一致」只在兩份原文都沒有指出任何特殊字元問題時成立；沒有共同問題但兩邊結果不同時
+        只有「來源間有差異」，不算一致，批次審核與「特殊字元相符」篩選不會納入。
+        """
+        found = set(self.shared_advisories)
+        if self.shared:
+            found.add("mismatch")
+        elif not self.diverges:
+            found.add("consistent")
         if self.diverges:
             found.add("source_divergence")
         return frozenset(found)
@@ -557,7 +656,11 @@ def compare_source_pair(
         return None
     stored_issues, stored_advisories = _format_issue_side(stored, translated, kind)
     checked_issues, checked_advisories = _format_issue_side(checked, translated, kind)
+    stored_issues, checked_issues, color_omissions = _shared_color_omissions(
+        stored_issues, checked_issues
+    )
     shared, stored_only, checked_only = _split_counted(stored_issues, checked_issues)
+    shared.update(color_omissions)
     advisories = _split(stored_advisories, checked_advisories)
     return SourcePairComparison(
         shared=shared,
@@ -582,6 +685,9 @@ def pair_quality_state(
     note = whitespace_note(translated)
     if issues:
         return "mismatch", issues, note
+    if pair is not None and pair.diverges:
+        # 沒有共同問題、但兩份原文的結果不同：不宣稱一致（清單列顯示來源差異提示）
+        return "source_divergence", issues, note
     return ("whitespace" if note else "consistent"), issues, note
 
 
@@ -600,7 +706,7 @@ def _matches_source_pair(
     if status == "source_divergence":
         return pair.diverges
     if status == "consistent":
-        return not pair.shared
+        return "consistent" in pair.statuses()
     if status in QUALITY_ADVISORY_STATUSES:
         return status in pair.shared_advisories
     direction, category = criteria.direction, criteria.token_category

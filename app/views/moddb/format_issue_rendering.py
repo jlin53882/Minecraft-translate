@@ -70,6 +70,10 @@ def _pair_notes(
             "與外語原文及推定英文原文的特殊字元都不一致："
             + "、".join(pair.shared.values())
         )
+    elif pair.diverges:
+        notes.append(
+            "未發現兩份原文共同指出的問題，但兩者的比對結果不同，格式未確認完全一致："
+        )
     if result.soft_newline_note:
         notes.append(result.soft_newline_note)
     notes.extend(
