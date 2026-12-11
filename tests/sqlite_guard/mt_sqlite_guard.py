@@ -87,13 +87,11 @@ def _audit(event: str, args) -> None:
     if event == "sqlite3.connect":
         if args:
             _refuse(args[0])
-    elif event == "tempfile.mkdtemp" and args:
-        # 這個事件在建立資料夾之前發出：已存在的名稱（建立會失敗重試）不是本程序建立的
+    elif event in ("tempfile.mkdtemp", "tempfile.mkstemp") and args:
+        # 兩個事件都在建立之前發出：名稱已存在（建立會失敗重試）的位置不是本程序建立的
         path = _resolve(args[0])
         if not path.exists():
             _created.add(path)
-    elif event == "tempfile.mkstemp" and args:
-        _created.add(_resolve(args[0]))  # 檔案已以 O_EXCL 建立成功後才發出
 
 
 def _connect_with_attach_guard(connect):

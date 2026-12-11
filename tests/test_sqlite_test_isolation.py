@@ -180,18 +180,38 @@ def test_attach_of_an_outside_file_is_refused(fake_production_db):
     assert not _sidecars(fake_production_db)
 
 
-def test_failed_mkdtemp_attempt_does_not_widen_the_allow_list(monkeypatch):
-    existing = REPO_ROOT / "tests"
+@pytest.mark.parametrize("kind", ["mkdtemp", "mkstemp"])
+def test_failed_temp_creation_does_not_widen_the_allow_list(monkeypatch, kind):
+    """稽核事件在建立之前發出：撞到既有名稱的那次嘗試不能讓既有位置變成允許。"""
+    existing = REPO_ROOT / ("tests" if kind == "mkdtemp" else "README.md")
+    assert existing.exists()
     names = iter([existing.name, f"mt-guard-{uuid.uuid4().hex}"])
+    attempts = []
     monkeypatch.setattr(tempfile, "_get_candidate_names", lambda: names)
-    created = tempfile.mkdtemp(
-        dir=existing.parent
-    )  # 第一個名稱已存在，建立失敗後改用第二個
+    monkeypatch.setattr(
+        mt_sqlite_guard, "_resolve", _recording(mt_sqlite_guard._resolve, attempts)
+    )
+    if kind == "mkdtemp":
+        created = tempfile.mkdtemp(prefix="", dir=REPO_ROOT)
+    else:
+        fd, created = tempfile.mkstemp(prefix="", dir=REPO_ROOT)
+        os.close(fd)
     try:
+        assert existing in attempts  # 確實先嘗試了既有名稱
+        assert not mt_sqlite_guard.allowed(existing)
         assert not mt_sqlite_guard.allowed(existing / "example.db")
-        assert mt_sqlite_guard.allowed(Path(created) / "example.db")
+        assert mt_sqlite_guard.allowed(created)
     finally:
-        os.rmdir(created)
+        (os.rmdir if kind == "mkdtemp" else os.remove)(created)
+
+
+def _recording(resolve, attempts):
+    def wrapper(path):
+        result = resolve(path)
+        attempts.append(result)
+        return result
+
+    return wrapper
 
 
 @pytest.mark.parametrize("root", ["drive", "system_temp", "missing"])
