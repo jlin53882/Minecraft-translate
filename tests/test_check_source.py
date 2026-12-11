@@ -814,3 +814,15 @@ def test_writable_open_still_migrates_the_source_locale_column(tmp_path):
         temp = conn.execute("SELECT name FROM sqlite_temp_master").fetchall()
     assert "source_locale" in columns  # 實際欄位，不是暫存檢視
     assert temp == []
+
+
+def test_source_pair_treats_upper_and_lower_case_color_codes_as_one_structure():
+    from translation_tool.translation_db.quality import compare_source_pair
+
+    # 大小寫寫法不同的同一個色碼：兩份原文都要求一個色碼、譯文沒有，仍是共同缺漏
+    pair = compare_source_pair("§AGrün", "§aGreen", "綠", kind=KIND_KUBEJS_LANG)
+    assert pair.statuses() == {"mismatch"}
+    assert [key[2] for key in pair.shared] == ["§色碼"]
+    # 譯文保留其中一種寫法：不算缺漏
+    pair = compare_source_pair("§AGrün", "§aGreen", "§a綠", kind=KIND_KUBEJS_LANG)
+    assert "mismatch" not in pair.statuses()
