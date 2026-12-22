@@ -12,7 +12,6 @@
 
 from __future__ import annotations
 
-import json
 import logging
 import re
 import sqlite3
@@ -102,6 +101,7 @@ from translation_tool.utils.nested_archive import (
     is_nested_archive_name,
     walk_nested_archives,
 )
+from translation_tool.utils.safe_json_loader import loads_game_json
 from translation_tool.utils.text_processor import (
     ReplaceRules,
     apply_replace_rules,
@@ -347,7 +347,7 @@ def _new_tree_budget(options: ScanOptions, label: str) -> ZipReadBudget:
 
 def _load_json(data: bytes) -> dict | None:
     try:
-        obj = json.loads(data.decode("utf-8-sig"), strict=False)
+        obj = loads_game_json(data.decode("utf-8-sig"))
     except (UnicodeDecodeError, ValueError):
         return None
     return obj if isinstance(obj, dict) else None

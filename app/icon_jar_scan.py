@@ -12,10 +12,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from app.icon_catalog import ModpackAssetCatalog
-from app.icon_index import loads_lang_json
 from app.icon_resolve import hit_to_uri, key_needs_icon, resolve_icon
 from translation_tool.utils.cancellation import raise_if_cancelled
 from translation_tool.utils.log_unit import log_warning
+from translation_tool.utils.safe_json_loader import loads_game_json
 from translation_tool.utils.zip_safety import (
     ArchiveBudgetError,
     ZipReadBudget,
@@ -68,7 +68,7 @@ def _read_lang_files(
 
 def _parse_lang(jar_name: str, name: str, text: str) -> dict | None:
     try:
-        data = loads_lang_json(text.removeprefix("﻿"))
+        data = loads_game_json(text.removeprefix("﻿"))
     except ValueError:
         log_warning(f"[IconPreview] JAR 解析 JSON 失敗: {jar_name} / {name}")
         return None
