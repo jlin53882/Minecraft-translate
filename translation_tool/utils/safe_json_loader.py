@@ -18,11 +18,17 @@ _CANDIDATE_ENCODINGS = [
 
 # 字串與要移除的內容一起比對：字串先被字串分支吃掉，裡面的 ``//``（網址）與逗號不會被動到
 _JSON_STRING = r'"(?:[^"\\]|\\.)*"'
-_STRING_OR_COMMENT = re.compile(_JSON_STRING + r"|//[^\n]*|/\*.*?(?:\*/|\Z)", re.DOTALL)
+_STRING_OR_COMMENT = re.compile(_JSON_STRING + r"|//[^\n]*|/\*.*?\*/", re.DOTALL)
 _STRING_OR_TRAILING_COMMA = re.compile(_JSON_STRING + r"|,(?=\s*[}\]])", re.DOTALL)
 
 
-def _keep_strings(match: re.Match[str]) -> str:
+def _comments_to_space(match: re.Match[str]) -> str:
+    # 註解是分隔符號：換成空白，前後的內容才不會黏成另一個值（``1/*x*/2`` 不是 12）
+    text = match.group()
+    return text if text.startswith('"') else " "
+
+
+def _drop_commas(match: re.Match[str]) -> str:
     text = match.group()
     return text if text.startswith('"') else ""
 
@@ -30,15 +36,18 @@ def _keep_strings(match: re.Match[str]) -> str:
 def loads_game_json(text: str) -> Any:
     """解析模組的語言檔：容許字串內未跳脫的控制字元、``//``／``/* */`` 註解與結尾逗號。
 
-    這些寫法在遊戲中照常顯示，嚴格解析卻會整份讀不到。圖示索引、Mod DB 掃描與語系合併
-    共用這一個函式，同一個檔案在三處的結果才會一致。嚴格解析失敗才走寬鬆路徑；
-    仍失敗時拋出 ``json.JSONDecodeError``。
+    嚴格解析會因為這些寫法整份讀不到。物件裡的註解遊戲本身就接受；結尾逗號與最外層
+    物件之後的註解遊戲不一定接受，但內容完整可讀，仍要取得文字來翻譯。圖示索引、
+    Mod DB 掃描與語系合併共用這一個函式，同一個檔案在三處的結果才會一致。
+
+    嚴格解析失敗才走寬鬆路徑；區塊註解沒有結尾代表檔案不完整，與其他仍解析不了的內容
+    一樣拋出 ``json.JSONDecodeError``。
     """
     try:
         return json.loads(text, strict=False)
     except json.JSONDecodeError:
-        relaxed = _STRING_OR_COMMENT.sub(_keep_strings, text)
-        relaxed = _STRING_OR_TRAILING_COMMA.sub(_keep_strings, relaxed)
+        relaxed = _STRING_OR_COMMENT.sub(_comments_to_space, text)
+        relaxed = _STRING_OR_TRAILING_COMMA.sub(_drop_commas, relaxed)
         return json.loads(relaxed, strict=False)
 
 

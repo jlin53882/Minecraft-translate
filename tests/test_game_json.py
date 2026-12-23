@@ -34,11 +34,32 @@ def test_valid_json_with_urls_and_raw_control_characters_still_parses():
 
 
 @pytest.mark.parametrize(
-    "text", ["{", '{"a": 1 // x', '{"a": "http://x"', "// 只有註解"]
+    "text",
+    [
+        "{",
+        '{"a": 1 // x',
+        '{"a": "http://x"',
+        "// 只有註解",
+        '{"a": "OK"} /* 沒有結尾',
+        '{"a": "OK", /* 沒有結尾 "b": "x"}',
+        '{"a": "OK", "n": 1/*x*/2}',
+        '{"a": tr/*x*/ue}',
+    ],
 )
 def test_broken_json_still_raises(text):
     with pytest.raises(json.JSONDecodeError):
         loads_game_json(text)
+
+
+def test_comment_acts_as_a_separator_between_tokens():
+    assert loads_game_json('{"a":/*x*/"OK"/**/,/*y*/"n":1/*z*/}') == {"a": "OK", "n": 1}
+
+
+def test_scanner_skips_a_lang_file_with_an_unclosed_comment(tmp_path):
+    jar = tmp_path / "demo.jar"
+    with zipfile.ZipFile(jar, "w") as zf:
+        zf.writestr("assets/demo/lang/en_us.json", '{"a.name": "OK"} /* 沒有結尾')
+    assert not scan_jar(jar, ScanOptions(version="1.20.1")).items
 
 
 def test_scanner_and_merge_read_the_same_commented_lang_file(tmp_path):
