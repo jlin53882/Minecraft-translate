@@ -81,10 +81,12 @@ def run_kubejs_ftb_pipeline_service(
     translation_version: str | None = None,
     use_translation_db: bool = True,
     read_zh_cn: bool = True,
+    allow_partial: bool = False,
 ):
     """以既有 TaskSession 執行一次可取消的來源／DB／overlay run。
 
     ``translation_version`` 是 LM 翻譯寫入的資料庫目標版本；未指定時沿用遊戲版本。
+    ``allow_partial=True`` 時略過有問題的目標檔，其餘發布到 ``<output_root>-partial``。
     ``use_translation_db=False`` 時不執行 LM 翻譯（Mod 資料庫設定為關閉）。
     """
     db = None
@@ -105,6 +107,7 @@ def run_kubejs_ftb_pipeline_service(
             output_root=output_root,
             translate_missing=translate_missing,
             read_zh_cn=read_zh_cn,
+            allow_partial=allow_partial,
         )
 
         translation_runner = (

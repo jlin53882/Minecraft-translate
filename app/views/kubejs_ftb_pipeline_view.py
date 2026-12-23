@@ -44,6 +44,40 @@ _POLL_INTERVAL_SEC = 0.2
 _MODES = ("both", "ftb", "kubejs")
 
 
+_SKIP_LABELS = {
+    "source_missing": "來源檔不存在",
+    "source_changed": "來源已變更",
+    "conflict": "內容衝突",
+    "unsupported": "格式不支援",
+    "verify_failed": "驗證未通過",
+}
+
+
+def _partial_output_lines(output: dict) -> str:
+    """部分輸出的摘要：略過的目標檔依原因列數量，並提醒哪些欄位維持原文。"""
+    groups = output.get("skipped_groups") or []
+    fields = output.get("untranslated_fields") or []
+    if not groups and not fields:
+        return ""
+    counts: dict[str, int] = {}
+    for group in groups:
+        label = _SKIP_LABELS.get(group.get("category", ""), "其他")
+        counts[label] = counts.get(label, 0) + 1
+    detail = "、".join(f"{label} {count:,} 檔" for label, count in counts.items())
+    lost = sum(g.get("entries", 0) - g.get("superseded", 0) for g in groups)
+    lines = [
+        "\n部分輸出，不是完整翻譯。"
+        if output.get("status") == "partial"
+        else "\n沒有可發布的內容，未產生輸出。"
+    ]
+    if groups:
+        lines.append(f"略過：{detail}；{lost:,} 筆譯文沒有輸出")
+    if fields:
+        lines.append(f"維持原文的欄位：{len(fields):,}")
+    lines.append("逐檔原因見執行紀錄的 reports/format_issues.json")
+    return "\n".join(lines)
+
+
 class KubejsFtbPipelineView(ft.Column):
     """以一鍵流水線工作台呈現 KubeJS／FTB 的來源、執行與輸出。
 
@@ -132,6 +166,8 @@ class KubejsFtbPipelineView(ft.Column):
         self.read_zh_cn = ft.Checkbox(
             label="讀取 zh_cn 語系檔", value=get_pack_read_zh_cn_default()
         )
+        # 預設關閉：任何來源有問題就不發布；開啟後略過有問題的檔案，另存到 -partial 目錄
+        self.allow_partial = ft.Checkbox(label="允許部分輸出", value=False)
         # 精靈第 2 步的設定卡：使用資料庫、遊戲版本（只列資料庫已有的版本）與統計。
         # 遊戲版本與 LM 目標版本是同一個值，只在這裡選一次；分析來源偵測到的版本會預選。
         self.lm_db_options = LmDbOptions(
@@ -502,6 +538,7 @@ class KubejsFtbPipelineView(ft.Column):
                 translation_version=lm_version,
                 use_translation_db=lm_use_db,
                 read_zh_cn=bool(self.read_zh_cn.value),
+                allow_partial=bool(self.allow_partial.value),
             ),
             name="KubeJS / FTB 流水線",
             owner="kubejs-ftb-pipeline",
@@ -560,6 +597,8 @@ class KubejsFtbPipelineView(ft.Column):
                 set_chip_status(self.status_chip, "失敗", "red")
             elif cancelled:
                 set_chip_status(self.status_chip, "已取消", "gold")
+            elif summary.get("state") == "partial":
+                set_chip_status(self.status_chip, "部分輸出", "gold")
             elif summary.get("state") == "done_with_warnings":
                 set_chip_status(self.status_chip, "完成但有警告", "gold")
             else:
@@ -622,6 +661,7 @@ class KubejsFtbPipelineView(ft.Column):
                 f"重掃 {output.get('entries_rescan_verified', 0):,}、"
                 f"格式重讀 {output.get('entries_reparsed', 0):,}\n"
                 f"衝突 {len(output.get('conflicts', [])):,}、未套用 {len(output.get('unapplied', [])):,}"
+                f"{_partial_output_lines(output)}"
             )
 
     def _set_running(self, running: bool) -> None:
