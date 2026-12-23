@@ -14,6 +14,9 @@ from enum import Enum
 from typing import Any
 
 from translation_tool.translation_db.models import SmartReviewSnapshot
+from translation_tool.translation_db.smart_review_rules import (
+    smart_review_rules_fingerprint,
+)
 from translation_tool.translation_db.smart_review_status import (
     PROCESSED_STATUSES,
     SmartReviewStatus,
@@ -175,6 +178,7 @@ class SmartReviewPlan:
     no_change_skipped_count: int = 0
     pending_review_count: int = 0
     invalidated_count: int = 0
+    rules_changed_count: int = 0  # 有相同快照的歷史，但校對規則已不同而重新送審
     mode: SmartReviewPlanMode = SmartReviewPlanMode.EXACT_EXECUTION
 
     @property
@@ -197,6 +201,7 @@ class SmartReviewPlan:
             to_process_count=self.to_process_count,
             pending_review_count=self.pending_review_count,
             history_runs_consulted=self.history_runs_consulted,
+            rules_changed_count=self.rules_changed_count,
             batch_count=(self.to_process_count + normalized_batch - 1)
             // normalized_batch
             if self.to_process_count
@@ -215,6 +220,7 @@ class SmartReviewPlanSummary:
     pending_review_count: int
     history_runs_consulted: int
     batch_count: int
+    rules_changed_count: int = 0
 
     @property
     def is_authoritative(self) -> bool:
@@ -232,6 +238,7 @@ class SmartReviewPlanSummary:
             "pending_review_count": self.pending_review_count,
             "history_runs_consulted": self.history_runs_consulted,
             "batch_count": self.batch_count,
+            "rules_changed_count": self.rules_changed_count,
         }
 
 
@@ -323,22 +330,42 @@ def _history_matches_request(
     return not model or str(history_model or "") == str(model)
 
 
+def _rules_are_current(candidate: Mapping[str, Any]) -> bool:
+    """歷史結果是否仍可代表目前的校對規則。
+
+    人工決定（已套用、已拒絕）不受提示詞改版影響；其他 AI 結果只有在規則指紋相同時才可
+    重用，沒有指紋的舊紀錄無法證明規則相同，視為不同。沒有經過歷史讀取（未帶
+    ``_history_rules``）的候選不套用這項檢查。
+    """
+    if "_history_rules" not in candidate:
+        return True
+    if candidate.get("status") in {
+        SmartReviewStatus.APPLIED,
+        SmartReviewStatus.REJECTED,
+    }:
+        return True
+    return candidate["_history_rules"] == smart_review_rules_fingerprint()
+
+
 def _group_historical_candidates(
     historical_candidates: Sequence[Mapping[str, Any]],
     *,
     provider: str | None,
     model: str | None,
     include_context: bool,
-) -> dict[tuple[Any, ...], list[Mapping[str, Any]]]:
-    """依目前規劃模式建立可重用歷史的 fingerprint 索引。"""
+) -> tuple[dict[tuple[Any, ...], list[Mapping[str, Any]]], set[tuple[Any, ...]]]:
+    """建立可重用歷史的 fingerprint 索引，並回傳因規則不同而不可重用的 fingerprint。"""
     grouped: dict[tuple[Any, ...], list[Mapping[str, Any]]] = {}
+    outdated: set[tuple[Any, ...]] = set()
     for candidate in historical_candidates:
         if not _history_matches_request(candidate, provider=provider, model=model):
             continue
-        grouped.setdefault(
-            payload_fingerprint(candidate, include_context=include_context), []
-        ).append(candidate)
-    return grouped
+        fingerprint = payload_fingerprint(candidate, include_context=include_context)
+        if _rules_are_current(candidate):
+            grouped.setdefault(fingerprint, []).append(candidate)
+        elif _candidate_result(candidate, 0) is not None:
+            outdated.add(fingerprint)
+    return grouped, outdated
 
 
 def _is_pending_review_result(result: Mapping[str, Any], status: str) -> bool:
@@ -375,7 +402,7 @@ def plan_new_smart_review(
         model = plan_input.model
     resolved_mode = _resolve_plan_mode(compare_context, mode)
     include_context = resolved_mode is SmartReviewPlanMode.EXACT_EXECUTION
-    candidates_by_fingerprint = _group_historical_candidates(
+    candidates_by_fingerprint, outdated_rules = _group_historical_candidates(
         historical_candidates,
         provider=provider,
         model=model,
@@ -388,10 +415,10 @@ def plan_new_smart_review(
     no_change_skipped = 0
     pending_review = 0
     invalidated = 0
+    rules_changed = 0
     for snapshot in snapshots:
-        matching = candidates_by_fingerprint.get(
-            snapshot_fingerprint(snapshot, include_context=include_context), []
-        )
+        fingerprint = snapshot_fingerprint(snapshot, include_context=include_context)
+        matching = candidates_by_fingerprint.get(fingerprint, [])
         result, status, reason = _choose_historical_result(
             matching,
             snapshot.ordinal,
@@ -405,6 +432,7 @@ def plan_new_smart_review(
             invalidated += 1
 
         if result is None:
+            rules_changed += fingerprint in outdated_rules
             to_process.append(snapshot)
             continue
 
@@ -425,6 +453,7 @@ def plan_new_smart_review(
         no_change_skipped_count=no_change_skipped,
         pending_review_count=pending_review,
         invalidated_count=invalidated,
+        rules_changed_count=rules_changed,
         mode=resolved_mode,
     )
 

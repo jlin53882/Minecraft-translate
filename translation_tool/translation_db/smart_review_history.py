@@ -57,6 +57,9 @@ from translation_tool.translation_db.smart_review_history_query import HistoryQu
 from translation_tool.translation_db.smart_review_history_recovery import (
     HistoryRecovery,
 )
+from translation_tool.translation_db.smart_review_rules import (
+    smart_review_rules_fingerprint,
+)
 from translation_tool.translation_db.smart_review_status import (
     PROCESSED_STATUSES,
     ProjectionState,
@@ -88,6 +91,12 @@ _RESUME_SNAPSHOT_KEYS = (
     "source_locale",
     "context",
 )
+
+
+def _resumed_rules_fingerprint(payload: Mapping[str, Any]) -> str | None:
+    """續跑後的規則指紋：與目前規則不同時清空，因為同一批會混有兩組規則的結果。"""
+    current = smart_review_rules_fingerprint()
+    return current if payload.get("rules_fingerprint") == current else None
 
 
 def _resume_fingerprint(
@@ -618,6 +627,7 @@ class SmartReviewHistoryStore:
                     parsed_item["run_id"] = str(payload.get("id") or path.stem)
                     parsed_item["_history_provider"] = payload.get("provider")
                     parsed_item["_history_model"] = payload.get("model")
+                    parsed_item["_history_rules"] = payload.get("rules_fingerprint")
                     candidates.append(parsed_item)
                 if progress is not None:
                     progress(consulted, len(candidates))
@@ -676,6 +686,7 @@ class SmartReviewHistoryStore:
                     "owner_pid": os.getpid(),
                     "checkpoint_at": timestamp(),
                     "resume_count": int(payload.get("resume_count") or 0) + 1,
+                    "rules_fingerprint": _resumed_rules_fingerprint(payload),
                     "last_resume_at": timestamp(),
                 }
             )
@@ -792,6 +803,7 @@ class SmartReviewHistoryStore:
             "id": run_id,
             "provider": provider,
             "model": model,
+            "rules_fingerprint": smart_review_rules_fingerprint(),
             "scope_version": version,
             "requested_limit": int(requested_limit),
             "batch_size": int(batch_size),
