@@ -23,6 +23,13 @@ from translation_tool.utils.zip_safety import (
 )
 
 NESTED_ARCHIVE_DIRS = ("META-INF/jarjar/", "META-INF/jars/")
+# 宣告這些載入器服務的 jar 會自行載入放在 META-INF 其他位置的內嵌 jar
+_LOADER_SERVICE_NAMES = (
+    "IModFileReader",
+    "IModLocator",
+    "IModFileCandidateLocator",
+    "IDependencyLocator",
+)
 MAX_NESTED_ARCHIVE_DEPTH = 3
 
 ArchiveBudget = ZipReadBudget
@@ -66,6 +73,31 @@ def is_nested_archive_name(name: str) -> bool:
     return normalized.endswith(".jar") and normalized.startswith(
         tuple(prefix.lower() for prefix in NESTED_ARCHIVE_DIRS)
     )
+
+
+def _has_loader_service(archive: zipfile.ZipFile) -> bool:
+    """archive 是否宣告自己的 Forge／NeoForge 模組載入服務。"""
+    return any(
+        name.startswith("META-INF/services/")
+        and name.rsplit(".", 1)[-1] in _LOADER_SERVICE_NAMES
+        for name in archive.namelist()
+    )
+
+
+def nested_name_predicate_for(archive: zipfile.ZipFile) -> NestedNamePredicate:
+    """依外層 archive 決定哪些內嵌 JAR 屬於遊戲會載入的模組。
+
+    標準位置（``NESTED_ARCHIVE_DIRS``）一律允許；只有宣告載入器服務的 archive 才另外允許
+    ``META-INF`` 其他位置的 JAR，一般模組夾帶的函式庫不會被走訪。
+    """
+    if not _has_loader_service(archive):
+        return is_nested_archive_name
+
+    def allowed(name: str) -> bool:
+        normalized = name.replace("\\", "/").lower()
+        return normalized.endswith(".jar") and normalized.startswith("meta-inf/")
+
+    return allowed
 
 
 def walk_nested_archives(
@@ -194,6 +226,7 @@ __all__ = [
     "MAX_NESTED_ARCHIVE_DEPTH",
     "NESTED_ARCHIVE_DIRS",
     "is_nested_archive_name",
+    "nested_name_predicate_for",
     "read_archive_member_chain",
     "walk_nested_archives",
 ]

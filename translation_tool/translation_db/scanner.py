@@ -99,7 +99,7 @@ from translation_tool.utils.bounded_executor import bounded_as_completed
 from translation_tool.utils.config_manager import load_config
 from translation_tool.utils.log_unit import log_info, log_warning
 from translation_tool.utils.nested_archive import (
-    is_nested_archive_name,
+    nested_name_predicate_for,
     walk_nested_archives,
 )
 from translation_tool.utils.text_processor import (
@@ -160,6 +160,7 @@ class JarResult:
     cancelled: bool = False
     notes: list[str] = field(default_factory=list)  # 略過內嵌 jar 的原因（供日誌顯示）
     invalid_books: list[str] = field(default_factory=list)
+    unparsed_lang: list[str] = field(default_factory=list)  # 存在但無法解析的語系檔
     # 非 entry 的來源處置；保留結構化資料，避免只能從人類日誌反推遺漏。
     issues: list[dict[str, str]] = field(default_factory=list)
     logs: list[tuple[int, str]] = field(
@@ -184,6 +185,7 @@ class ScanReport:
     skipped_nested: int = 0
     truncated_nested: int = 0
     partial_jars: int = 0
+    unparsed_lang: int = 0  # 存在但無法解析的語系檔數
     items_found: int = 0  # 讀到的項目數（預覽與實際掃描都會統計）
     pack_items_found: int = 0
     pack_files_seen: int = 0
@@ -239,6 +241,7 @@ class ScanReport:
             "skipped_nested": self.skipped_nested,
             "truncated_nested": self.truncated_nested,
             "partial_jars": self.partial_jars,
+            "unparsed_lang": self.unparsed_lang,
             "items_found": self.items_found,
             "pack_items_found": self.pack_items_found,
             "pack_files_seen": self.pack_files_seen,
@@ -589,14 +592,20 @@ def _load_legacy_lang(data: bytes, *, keep_value_padding: bool = False) -> dict 
 
 
 def _read_member_with_padding(
-    zf: zipfile.ZipFile, budget: ZipReadBudget, member: str | None
+    zf: zipfile.ZipFile,
+    budget: ZipReadBudget,
+    member: str | None,
+    unparsed: list[str] | None = None,
 ) -> tuple[dict | None, dict | None]:
     """語言文件與短字串補回用的版本（只讀一次）。
 
-    JSON 兩者相同；舊版 ``.lang`` 的補回版本保留值的前後空白。
+    JSON 兩者相同；舊版 ``.lang`` 的補回版本保留值的前後空白。JSON 存在但無法解析時，
+    成員路徑加入 ``unparsed``。
     """
     if member is None or not member.lower().endswith(".lang"):
         en = _read_json_member(zf, budget, member)
+        if en is None and member is not None and unparsed is not None:
+            unparsed.append(member)
         return en, en
     raw = read_limited(zf, member, budget=budget)
     return _load_legacy_lang(raw), _load_legacy_lang(raw, keep_value_padding=True)
@@ -959,6 +968,7 @@ def _items_for_group(
     options: ScanOptions,
     patchouli_contexts: Mapping[str, PatchouliContext] | None = None,
     dir_names: Sequence[str] = (),
+    unparsed_lang: list[str] | None = None,
 ) -> list[ScanItem]:
     kind, mod_id, file_key = ident_key
     if kind == KIND_GUIDE:
@@ -968,7 +978,8 @@ def _items_for_group(
     en_member = members.get("en_us")
     # 短字串回補只看 jar 原始語言檔的鍵，不含之後補進的書籍字面文字；舊版 .lang 另外保留
     # 值的前後空白（`` to``、``and ``），與 JSON 語言檔一樣交給補回判斷
-    en, original_en = _read_member_with_padding(zf, budget, en_member)
+    unparsed = unparsed_lang if kind == "lang" else None
+    en, original_en = _read_member_with_padding(zf, budget, en_member, unparsed)
     if kind == "lang" and en_member and isinstance(en, dict):
         en = _with_book_literals(zf, budget, en_member, en)
     if not options.translated and en is None:
@@ -993,9 +1004,13 @@ def _items_for_group(
 
     tw_obj = cn_obj = tw_padded = cn_padded = None
     if options.read_jar_translations or options.translated:
-        tw_obj, tw_padded = _read_member_with_padding(zf, budget, members.get("zh_tw"))
+        tw_obj, tw_padded = _read_member_with_padding(
+            zf, budget, members.get("zh_tw"), unparsed
+        )
     if options.read_jar_translations:
-        cn_obj, cn_padded = _read_member_with_padding(zf, budget, members.get("zh_cn"))
+        cn_obj, cn_padded = _read_member_with_padding(
+            zf, budget, members.get("zh_cn"), unparsed
+        )
     if kind == "patchouli" and en is not None:
         # 手冊譯文以 JSON 路徑和原文對應；格式和 en_us 不同（頁數、欄位、舊版物品 NBT）
         # 時路徑會對到別頁，匯入只會把錯位的譯文寫進資料庫，所以不採用。
@@ -1061,6 +1076,26 @@ def _reason(exc: BaseException) -> str:
     if isinstance(exc, zipfile.BadZipFile):
         return f"不是有效的 zip／jar（{exc}）"
     return str(exc) or exc.__class__.__name__
+
+
+def _record_unparsed_lang(
+    result: JarResult, label: str, current_label: str, members: Sequence[str]
+) -> None:
+    """語系檔存在但不是有效 JSON：同一個 jar 的其他內容照常匯入，這些檔案逐一記錄。"""
+    for member in members:
+        shown = member if current_label == label else f"{current_label}!{member}"
+        result.unparsed_lang.append(shown)
+        result.notes.append(f"語系檔無法解析，沒有讀到任何鍵：{shown}")
+        result.issues.append(
+            {
+                "source_archive": label,
+                "source_member": shown,
+                "kind": "lang",
+                "status": "parse_failed",
+                "reason": "invalid_lang_json",
+                "detail": "語系檔不是有效的 JSON 物件，未匯入其中的鍵",
+            }
+        )
 
 
 def _scan_archive(
@@ -1141,6 +1176,7 @@ def _scan_archive(
                 if any(kind == "patchouli" for kind, _mod, _file in groups)
                 else {}
             )
+        unparsed_lang: list[str] = []
         for ident_key, members in groups.items():
             try:
                 result.items.extend(
@@ -1152,11 +1188,13 @@ def _scan_archive(
                         options,
                         patchouli_contexts,
                         dir_names,
+                        unparsed_lang,
                     )
                 )
             except ZipSizeError as exc:
                 result.error = str(exc)
                 return False
+        _record_unparsed_lang(result, label, current_label, unparsed_lang)
         return not result.error
 
     def make_child_budget(child_label: str) -> _DualBudget:
@@ -1207,7 +1245,7 @@ def _scan_archive(
             nested_name_predicate=(
                 (lambda name: name.lower().endswith(".jar"))
                 if options.translated
-                else is_nested_archive_name
+                else nested_name_predicate_for(zf)
             ),
         )
     except ArchiveBudgetError as exc:
@@ -1302,6 +1340,8 @@ def _progress(
             details.append(f"截斷 {result.truncated_nested} 個超過深度上限的內嵌 jar")
         if result.sniff_incomplete:
             details.append("Book sniff 讀取預算耗盡，僅保留已確認的項目")
+        if result.unparsed_lang:
+            details.append(f"{len(result.unparsed_lang)} 個語系檔無法解析")
         log += "（" + "；".join(details) + "）"
         level = "warning"
         log += "".join(f"\n　⚠️ {note}" for note in result.notes)
@@ -1311,7 +1351,10 @@ def _progress(
 def _is_partial_result(result: JarResult) -> bool:
     """是否有任何來源內容未能完整驗證。"""
     return bool(
-        result.skipped_nested or result.truncated_nested or result.sniff_incomplete
+        result.skipped_nested
+        or result.truncated_nested
+        or result.sniff_incomplete
+        or result.unparsed_lang
     )
 
 
@@ -1893,6 +1936,7 @@ def scan_folder_generator(
             report.nested_jars += result.nested_jars
             report.skipped_nested += result.skipped_nested
             report.truncated_nested += result.truncated_nested
+            report.unparsed_lang += len(result.unparsed_lang)
             if _is_partial_result(result):
                 report.partial_jars += 1
             if (

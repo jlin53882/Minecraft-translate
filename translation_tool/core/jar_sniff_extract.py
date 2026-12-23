@@ -33,7 +33,7 @@ from translation_tool.translation_db.sniff_groups import sniffed_groups_detailed
 from translation_tool.utils.cancellation import raise_if_cancelled
 from translation_tool.utils.log_unit import log_error, log_warning
 from translation_tool.utils.nested_archive import (
-    is_nested_archive_name,
+    nested_name_predicate_for,
     walk_nested_archives,
 )
 from translation_tool.utils.zip_safety import (
@@ -156,7 +156,7 @@ def _walk_sniffed_members(
                 visit_archive,
                 budget_factory=lambda _label: budget,
                 on_nested_error=on_nested_error,
-                nested_name_predicate=is_nested_archive_name,
+                nested_name_predicate=nested_name_predicate_for(zf),
             )
     except ArchiveBudgetError as exc:
         status.add_reason(str(exc))

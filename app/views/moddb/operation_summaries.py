@@ -260,3 +260,14 @@ def scope_batches_text(
     if preview_batches is not None:
         return f"預覽規劃 {preview_batches:,} 批"
     return f"預估約 {rough_batches:,} 批，粗估；按「先預覽」取得精確批數"
+
+
+def scan_unread_text(summary: dict) -> str:
+    """掃描失敗統計卡的補充說明：jar 讀取成功、但其中有內容沒讀到的數量。"""
+    skipped = summary.get("skipped_nested") or 0
+    unparsed = summary.get("unparsed_lang") or 0
+    texts = (
+        f"另略過內嵌 jar {skipped:,} 個" if skipped else "",
+        f"語系檔無法解析 {unparsed:,} 個" if unparsed else "",
+    )
+    return "・".join(text for text in texts if text)

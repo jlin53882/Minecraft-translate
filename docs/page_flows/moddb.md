@@ -93,6 +93,8 @@ Quests」會透過共用的 pack source scanner 讀取 `kubejs` 與
 config 與 KubeJS script pipeline。
 匯入選項「沿用其他版本已審核的相同譯文」（`reuse_row`，預設開啟）決定掃描完成後是否執行跨版本沿用，結果顯示在統計卡下方的摘要列（`reuse_row_summary`）。
 
+語系檔存在但不是有效 JSON 時，同一個 jar 的其他內容照常匯入，該檔列入內容處置紀錄（`invalid_lang_json`）與掃描日誌，失敗統計卡顯示檔數（`unparsed_lang`）。內嵌 jar 只走訪 `META-INF/jarjar/` 與 `META-INF/jars/`；外層 jar 宣告 Forge／NeoForge 模組載入服務時，另外走訪 `META-INF` 其他位置的 jar（`nested_name_predicate_for`），深度、大小與取消限制相同。
+
 取消掃描時 `cancel_clicked` 只呼叫 `session.request_cancel()`，等待目前處理中的檔案停止。
 
 預覽也會把每個項目分成新增、補入新來源譯文、已存在略過、原文已變動、補上原文：分類規則在 `scan_ingest.py` 的 `ingest_groups`（原文已變動時除了 `record_src_change`，實際寫入的 `DbIngestTarget.record_variant` 還把新原文與這個項目隨附的譯文登記成條目的其他原文，預覽的 `PreviewIngestTarget` 不寫入），實際寫入用 `DbIngestTarget`、預覽用 `PreviewIngestTarget`（`TranslationDB.scan_preview_target` 只讀資料庫；還沒有資料庫時全部算新增）。預覽把這次掃描已「新增」的條目與譯文記在記憶體，後面的 jar 會像實際寫入一樣看到前面 jar 新增的內容，所以預覽與開始掃描的數字相同（jar 平行讀取、完成順序不固定，同一條目分散在多個 jar 且譯文不同時，兩次掃描各自的分類可能不同）。卡片說明在預覽時標示「預覽（未寫入）」（標題不變，避免截斷）；後台記錄的每個 jar 與最後一行摘要都用 `ingest_counts_text` 的同一組欄位。

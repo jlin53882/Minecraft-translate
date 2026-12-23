@@ -36,6 +36,7 @@ from app.ui.status_chip import apply_status_style, make_status_chip, set_chip_st
 from app.ui.update_scope import update_regions
 from app.views._log import LogView, load_ui_logging_config
 from app.views.moddb.formatting import format_count
+from app.views.moddb.operation_summaries import scan_unread_text
 from app.views.moddb.version_diff_dialog import VersionDiffDialog
 from translation_tool.utils.config_manager import load_config
 from translation_tool.utils.log_unit import log_info, log_warning
@@ -750,10 +751,8 @@ class ScanPanel(ft.Column):
         self.stat_skip.set_value(format_count(s.get("existing")), delta=preview)
         self.stat_changed.set_value(format_count(s.get("en_changed")), delta=preview)
         self.stat_nolang.set_value(format_count(s.get("jars_without_lang")))
-        skipped = s.get("skipped_nested") or 0
         self.stat_failed.set_value(
-            format_count(s.get("jars_failed")),
-            delta=f"另略過內嵌 jar {skipped:,} 個" if skipped else "",
+            format_count(s.get("jars_failed")), delta=scan_unread_text(s)
         )
         self._apply_reuse_summary(s)
 
