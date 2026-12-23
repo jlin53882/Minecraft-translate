@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import re
 import zipfile
+from dataclasses import dataclass
 from pathlib import Path
 
 from translation_tool.core.pack_format_lookup import load_table
@@ -152,4 +153,89 @@ def known_minecraft_versions() -> list[str]:
     ]
 
 
-__all__ = ["detect_minecraft_version", "known_minecraft_versions"]
+@dataclass(frozen=True)
+class PackIdentity:
+    """模組包描述檔記載的身分；``version`` 是遊戲版本。"""
+
+    name: str
+    version: str
+    loader: str
+    descriptor: str
+
+
+def _identity_from_file(path: Path) -> PackIdentity | None:
+    try:
+        if path.stat().st_size > _MAX_DESCRIPTOR_BYTES:
+            return None
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    version = _parse_descriptor(path.name, text)
+    if version is None:
+        return None
+    try:
+        data = json.loads(text)
+    except ValueError:
+        data = {}
+    data = data if isinstance(data, dict) else {}
+    name = data.get("name")
+    return PackIdentity(
+        name=name.strip() if isinstance(name, str) and name.strip() else "",
+        version=version,
+        loader=_loader_text(data),
+        descriptor=path.name,
+    )
+
+
+def _loader_text(data: dict[str, object]) -> str:
+    """CurseForge 與 Modrinth 描述檔記載的載入器；其他格式回傳空字串。"""
+    loaders = _nested_value(data, "minecraft", "modLoaders")
+    if isinstance(loaders, list):
+        ids = [item.get("id") for item in loaders if isinstance(item, dict)]
+        return "、".join(item for item in ids if isinstance(item, str))
+    dependencies = data.get("dependencies")
+    if isinstance(dependencies, dict):
+        return "、".join(
+            f"{key} {value}"
+            for key, value in dependencies.items()
+            if key != "minecraft" and isinstance(value, str)
+        )
+    return ""
+
+
+def read_pack_identity(source: str | None) -> PackIdentity | None:
+    """讀取掃描來源所屬模組包的身分；選的是 ``mods`` 之類的子資料夾時看上一層。
+
+    只看所選資料夾與上一層的描述檔，不往下找，避免把放著多個模組包的資料夾當成其中一個。
+    描述檔之間版本不一致時視為無法判斷。
+    """
+    if not source or not source.strip():
+        return None
+    folder = Path(source.strip())
+    for candidate in (folder, folder.parent):
+        found = [
+            identity
+            for name in sorted(_DESCRIPTOR_NAMES)
+            if (path := candidate / name).is_file()
+            and (identity := _identity_from_file(path)) is not None
+        ]
+        if found:
+            same = all(
+                same_minecraft_release(item.version, found[0].version) for item in found
+            )
+            return found[0] if same else None
+    return None
+
+
+def same_minecraft_release(left: str, right: str) -> bool:
+    """兩個版本是否屬於同一個發行系列（前兩段相同，例如 1.21 與 1.21.1、26.1 與 26.1.2）。"""
+    return left.strip().split(".")[:2] == right.strip().split(".")[:2]
+
+
+__all__ = [
+    "PackIdentity",
+    "detect_minecraft_version",
+    "known_minecraft_versions",
+    "read_pack_identity",
+    "same_minecraft_release",
+]

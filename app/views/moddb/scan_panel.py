@@ -36,6 +36,11 @@ from app.ui.status_chip import apply_status_style, make_status_chip, set_chip_st
 from app.ui.update_scope import update_regions
 from app.views._log import LogView, load_ui_logging_config
 from app.views.moddb.formatting import format_count
+from app.views.moddb.operation_summaries import (
+    scan_added_text,
+    scan_reuse_text,
+    version_conflict_text,
+)
 from app.views.moddb.version_diff_dialog import VersionDiffDialog
 from translation_tool.utils.config_manager import load_config
 from translation_tool.utils.log_unit import log_info, log_warning
@@ -113,6 +118,9 @@ class ScanPanel(ft.Column):
         self._db_versions: set[str] = set()
         self.mode = "jar"
         self._last_scan_version = ""
+        # 已提示版本不符的（來源、版本）；同一組再按一次「開始掃描」才寫入
+        self._mismatch_shown: tuple[str, str] | None = None
+        self._started_with = ("", "")
         self._last_reuse_history_id: int | None = None
         self.refresh_indicator = ft.Text(
             "背景更新版本清單中…", size=12, color=C.MUTED, visible=False
@@ -630,6 +638,9 @@ class ScanPanel(ft.Column):
             self._set_status(MODE_PATH_TEXT[self.mode][2], "red")
             self._safe_update()
             return
+        self._started_with = (folder, self.version())
+        confirmed = not dry_run and self._mismatch_shown == self._started_with
+        self._mismatch_shown = None
         self.session = tag_session(
             TaskSession(), "Mod 資料庫掃描", "moddb", page=self._page
         )
@@ -643,7 +654,10 @@ class ScanPanel(ft.Column):
         launched = launch_page_operation(
             self._page,
             lambda: run_moddb_scan_service(
-                folder, self.build_options(dry_run=dry_run), self.session
+                folder,
+                self.build_options(dry_run=dry_run),
+                self.session,
+                allow_version_mismatch=confirmed,
             ),
             name="Mod 資料庫掃描",
             owner="moddb-scan",
@@ -712,8 +726,13 @@ class ScanPanel(ft.Column):
         status = (snap.get("status") or "").upper()
         if status in ("DONE", "ERROR"):
             summary = snap.get("summary") or {}
+            conflict = summary.get("version_conflict")
             if status == "ERROR":
                 self._set_status("掃描發生錯誤", "red")
+            elif conflict:
+                self._mismatch_shown = self._started_with
+                self._set_status(version_conflict_text(conflict), "gold")
+                summary = {}
             elif getattr(session, "cancel_requested", False):
                 self._set_status("已取消", "gold")
             elif summary.get("dry_run"):
@@ -723,7 +742,7 @@ class ScanPanel(ft.Column):
             self._apply_summary(summary)
             self._running = False
             self._set_running(False)
-            if self._on_finished and not summary.get("dry_run"):
+            if self._on_finished and not conflict and not summary.get("dry_run"):
                 self._on_finished()
             self.refresh_versions()
         self._safe_update()
@@ -738,14 +757,9 @@ class ScanPanel(ft.Column):
             format_count(s.get("new_entries")),
             delta=("預覽・" if preview else "") + f"讀到 {found:,} 項",
         )
-        adopted = s.get("adopted") or 0
         self.stat_added.set_value(
             format_count(s.get("added_translations")),
-            delta="・".join(
-                p
-                for p in (preview, f"另補上原文 {adopted:,} 筆" if adopted else "")
-                if p
-            ),
+            delta=scan_added_text(s),
         )
         self.stat_skip.set_value(format_count(s.get("existing")), delta=preview)
         self.stat_changed.set_value(format_count(s.get("en_changed")), delta=preview)
@@ -759,29 +773,10 @@ class ScanPanel(ft.Column):
 
     def _apply_reuse_summary(self, s: dict) -> None:
         """顯示匯入後沿用其他版本已審核譯文的結果；有衝突或保留項目時可開啟差異審核。"""
-        applied = s.get("reuse_applied") or 0
-        conflicts = s.get("reuse_conflicts") or 0
-        kept = s.get("reuse_skipped_reviewed") or 0
-        changed = s.get("reuse_source_changed") or 0
-        blocked = s.get("reuse_quality_blocked") or 0
-        mismatch = s.get("format_mismatch") or 0
-        by_jar = s.get("reuse_jar_english") or 0
+        text = scan_reuse_text(s)
         self._last_reuse_history_id = s.get("reuse_history_id")
-        self.reuse_row_summary.visible = bool(
-            applied or conflicts or kept or changed or blocked or mismatch
-        )
-        self.reuse_text.value = (
-            f"沿用其他版本已審核譯文 {applied:,} 筆"
-            + (f"（其中原文不同但 jar 英文相同 {by_jar:,} 筆）" if by_jar else "")
-            + f"・衝突未處理 {conflicts:,} 筆"
-            f"・目標已審核而保留 {kept:,} 筆・原文不同待判斷 {changed:,} 筆"
-            f"・特殊字元與原文不一致未沿用 {blocked:,} 筆"
-            + (
-                f"\n本次匯入的譯文中特殊字元與原文不一致 {mismatch:,} 筆（仍已匯入）"
-                if mismatch
-                else ""
-            )
-        )
+        self.reuse_row_summary.visible = bool(text)
+        self.reuse_text.value = text
 
     def _open_version_diff(self, _e=None) -> None:
         version = self._last_scan_version or self.version()
