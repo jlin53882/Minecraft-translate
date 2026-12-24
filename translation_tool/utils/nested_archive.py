@@ -9,10 +9,11 @@ from __future__ import annotations
 
 import io
 import re
+import struct
 import zipfile
 import zlib
 from collections import defaultdict
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable
 from contextlib import ExitStack
 from pathlib import Path
 
@@ -38,8 +39,14 @@ _UNREADABLE = (zipfile.BadZipFile, ZipSizeError, OSError, RuntimeError, zlib.err
 _MAX_SERVICE_BYTES = 64 * 1024
 _MAX_CLASS_BYTES = 1024 * 1024
 _MAX_LOADER_CLASSES = 64
-_MAX_JAR_PATH = 512
-_JAR_SUFFIX = re.compile(rb"\.jar(?![\w.-])", re.IGNORECASE)
+# 類別檔常數池各種項目的長度（不含標記；字串另外處理）
+_CONSTANT_SIZES = {
+    **dict.fromkeys((3, 4, 9, 10, 11, 12, 17, 18), 4),
+    **dict.fromkeys((5, 6), 8),
+    **dict.fromkeys((7, 8, 16, 19, 20), 2),
+    15: 3,
+}
+_JAR_SUFFIX = re.compile(r"\.jar(?![\w.-])", re.IGNORECASE)
 
 ArchiveBudget = ZipReadBudget
 ArchiveVisit = Callable[
@@ -109,32 +116,51 @@ def _loader_provider_paths(
     return providers
 
 
-def _mentioned_jars(body: bytes) -> set[str]:
-    """類別檔提到的 JAR 檔名或路徑（只掃描內容一次）。
+def _class_constants(body: bytes) -> tuple[list[str], set[str]]:
+    """類別檔常數池的所有字串，以及它引用的類別（``a/b/C`` 形式）。
 
-    字串在類別檔裡是 ``0x01``、兩位元組長度、內容。含 ``/`` 的路徑可能是較長字串的一部分；
-    沒有 ``/`` 時整個字串必須就是檔名，避免把其他文字的結尾當成檔名。
+    格式見 JVM 規格 4.4；內容不是完整的類別檔時拋出 ``ValueError``。
     """
+    if body[:4] != b"\xca\xfe\xba\xbe":
+        raise ValueError("不是類別檔")
+    strings: dict[int, str] = {}
+    class_indexes: list[int] = []
+    offset, index = 10, 1
+    try:
+        (count,) = struct.unpack_from(">H", body, 8)
+        while index < count:
+            tag = body[offset]
+            if tag == 1:
+                (size,) = struct.unpack_from(">H", body, offset + 1)
+                offset += 3 + size
+                strings[index] = body[offset - size : offset].decode(
+                    "utf-8", errors="replace"
+                )
+            else:
+                if tag == 7:
+                    class_indexes += struct.unpack_from(">H", body, offset + 1)
+                offset += 1 + _CONSTANT_SIZES[tag]
+            index += 2 if tag in {5, 6} else 1  # long 與 double 占兩個編號
+    except (IndexError, KeyError, struct.error) as exc:
+        raise ValueError("類別檔的常數池不完整") from exc
+    if offset > len(body):
+        raise ValueError("類別檔的常數池不完整")
+    return list(strings.values()), {strings.get(i, "") for i in class_indexes}
 
-    def length_at(begin: int) -> int:
-        """``begin`` 若是字串開頭，回傳字串長度；否則回傳 0。"""
-        prefix = body[max(0, begin - 3) : begin]
-        return int.from_bytes(prefix[1:], "big") if prefix[:1] == b"\x01" else 0
 
+def _mentioned_jars(strings: Iterable[str]) -> set[str]:
+    """字串提到的 JAR 檔名或路徑。
+
+    含 ``/`` 的路徑可以是較長字串的一部分；沒有 ``/`` 時整個字串必須就是檔名，
+    避免把其他文字的結尾當成檔名。
+    """
     found: set[str] = set()
-    for match in _JAR_SUFFIX.finditer(body):
-        end = match.end()
-        head = body[max(0, end - _MAX_JAR_PATH) : end]
-        start = end - len(re.split(rb"[\x00-\x1f]", head)[-1])
-        # 長度的低位元組可能是可見字元，會被當成字串的第一個字
-        whole = [b for b in (start, start + 1) if length_at(b) == end - b]
-        if whole:
-            found.add(body[whole[0] : end].decode("utf-8", errors="replace"))
-            continue
-        begin = start + 1 if length_at(start + 1) > end - start - 1 else start
-        path = body[begin:end].decode("utf-8", errors="replace")
-        if "/" in path:
-            found.add(path)
+    for text in strings:
+        for match in _JAR_SUFFIX.finditer(text):
+            # 字串串接的樣板以控制字元代表要填入的值
+            path = re.split(r"[\x00-\x1f]", text[: match.end()])[-1]
+            if path == text or "/" in path:
+                found.add(path)
     return found
 
 
@@ -144,15 +170,34 @@ def _refers_to(text: str, path: str) -> bool:
     return text == path or text.endswith(f"/{path}") or path.endswith(f"/{text}")
 
 
-def _named_archives(body: bytes, by_name: Mapping[str, Sequence[str]]) -> set[str]:
-    """類別檔提到的內嵌 JAR；符合的 JAR 有好幾個時無法分辨，都不算。"""
-    found: set[str] = set()
-    for text in _mentioned_jars(body):
-        paths = by_name.get(text.rsplit("/", 1)[-1], ())
-        matches = [path for path in paths if _refers_to(text, path)]
-        if len(matches) == 1:
-            found.add(matches[0])
-    return found
+class _LoaderReferences:
+    """從載入服務的實作類別出發，收集它們提到的內嵌 JAR 與無法判斷的部分。"""
+
+    def __init__(self, candidates: Iterable[str]) -> None:
+        self.found: set[str] = set()
+        self.unread: list[tuple[str, BaseException]] = []
+        self._ambiguous: list[tuple[str, str, list[str]]] = []
+        self._by_name: dict[str, list[str]] = defaultdict(list)
+        for path in candidates:
+            self._by_name[path.rsplit("/", 1)[-1]].append(path)
+
+    def add(self, class_name: str, strings: Iterable[str]) -> None:
+        """記錄一個類別提到的 JAR；符合的 JAR 有好幾個時無法分辨，都不算。"""
+        for text in _mentioned_jars(strings):
+            paths = self._by_name.get(text.rsplit("/", 1)[-1], ())
+            matches = [path for path in paths if _refers_to(text, path)]
+            if len(matches) == 1:
+                self.found.add(matches[0])
+            elif matches:
+                self._ambiguous.append((class_name, text, matches))
+
+    def problems(self) -> list[tuple[str, BaseException]]:
+        """讀不到的檔案，以及其他線索也沒能分辨的同名 JAR。"""
+        return self.unread + [
+            (name, ValueError(f"{text} 對應到 {len(matches)} 個同名的內嵌 jar"))
+            for name, text, matches in self._ambiguous
+            if self.found.isdisjoint(matches)
+        ]
 
 
 def _self_loaded_archives(
@@ -163,12 +208,14 @@ def _self_loaded_archives(
     """模組載入服務自行載入的內嵌 JAR：載入類別的內容寫有該 JAR 檔名的才算。
 
     ``META-INF`` 其他位置也會放一般函式庫，只憑「有載入服務」無法分辨，所以要求載入類別
-    （服務實作及同一資料夾的類別，實作本身優先）直接提到檔名。還有 JAR 沒找到依據、又有
-    類別讀不到、不在 archive 內或超過檢查上限時，以 ``on_error`` 回報判斷不完整。
+    直接提到檔名。載入類別是服務的實作，以及從實作開始逐層引用到的同資料夾類別；只是放在
+    同一資料夾的類別不算。還有 JAR 沒找到依據、又有類別讀不到、不在 archive 內、超過檢查
+    上限或同名 JAR 無法分辨時，以 ``on_error`` 回報判斷不完整。
     """
+    names = archive.namelist()
     candidates = [
         name
-        for name in archive.namelist()
+        for name in names
         if name.upper().startswith("META-INF/")
         and name.lower().endswith(".jar")
         and not is_nested_archive_name(name)
@@ -177,44 +224,42 @@ def _self_loaded_archives(
         return frozenset()
     providers = _loader_provider_paths(archive, budget, on_error)
     directories = {path.rpartition("/")[0] for path in providers}
-    declared = {f"{path}.class" for path in providers}
-    classes = sorted(
-        (
-            name
-            for name in archive.namelist()
-            if name.endswith(".class") and name.rpartition("/")[0] in directories
-        ),
-        key=lambda name: name not in declared,
-    )
-    by_name: dict[str, list[str]] = defaultdict(list)
-    for path in candidates:
-        by_name[path.rsplit("/", 1)[-1]].append(path)
-    found: set[str] = set()
-    unread: list[tuple[str, BaseException]] = [
-        (name, FileNotFoundError("宣告的載入類別不在這個 jar 內"))
-        for name in sorted(declared.difference(classes))
-    ]
-    limit = len(declared) + _MAX_LOADER_CLASSES
-    if len(classes) > limit:
-        skipped = ZipSizeError(f"另有 {len(classes) - limit} 個載入類別未檢查")
-        unread.append((classes[limit], skipped))
-    for name in classes[:limit]:
+    members = set(names)
+    pending = list(dict.fromkeys(providers))
+    seen = set(pending)
+    limit = len(pending) + _MAX_LOADER_CLASSES
+    references = _LoaderReferences(candidates)
+    for position, path in enumerate(pending):  # 走訪時會繼續加入引用到的類別
+        if position == limit:
+            skipped = ZipSizeError(f"另有 {len(pending) - limit} 個載入類別未檢查")
+            references.unread.append((f"{path}.class", skipped))
+            break
+        name = f"{path}.class"
+        if name not in members:
+            missing = FileNotFoundError("宣告的載入類別不在這個 jar 內")
+            references.unread.append((name, missing))
+            continue
         try:
             body = read_limited(
                 archive, name, max_bytes=_MAX_CLASS_BYTES, budget=budget
             )
+            strings, used = _class_constants(body)
         except ArchiveBudgetError:
             raise
-        except _UNREADABLE as exc:
-            unread.append((name, exc))
+        except (*_UNREADABLE, ValueError) as exc:
+            references.unread.append((name, exc))
             continue
-        found |= _named_archives(body, by_name)
-        if len(found) == len(candidates):
+        references.add(name, strings)
+        if len(references.found) == len(candidates):
             break  # 都找到了，不再占用掃描的讀取額度
-    if len(found) < len(candidates):
-        for name, exc in unread:
+        for other in sorted(used - seen):
+            if other.rpartition("/")[0] in directories and f"{other}.class" in members:
+                seen.add(other)
+                pending.append(other)
+    if len(references.found) < len(candidates):
+        for name, exc in references.problems():
             on_error(name, exc)
-    return frozenset(found)
+    return frozenset(references.found)
 
 
 def discover_nested_archives(

@@ -72,16 +72,31 @@ def test_valid_lang_has_no_issue(tmp_path):
     assert not result.unparsed_lang and not result.issues
 
 
-def _constant(text: str) -> bytes:
-    """類別檔常數池的字串：標記、兩位元組長度、內容。"""
-    return b"\x01" + len(text).to_bytes(2, "big") + text.encode()
+def _class(*strings: str, uses: tuple[str, ...] = ()) -> bytes:
+    """只有常數池的類別檔：long 常數（占兩個編號）、``strings`` 與引用的類別 ``uses``。"""
+    pool, index = b"\x05" + bytes(8), 3
+    for text in (*strings, *uses):
+        pool += b"\x01" + len(text).to_bytes(2, "big") + text.encode()
+        index += 1
+    for offset in range(len(uses)):
+        pool += b"\x07" + (3 + len(strings) + offset).to_bytes(2, "big")
+        index += 1
+    return b"\xca\xfe\xba\xbe" + bytes(4) + index.to_bytes(2, "big") + pool
 
 
-def _addon(*, mentions: str = "/META-INF/addon/overlay.jar", service=_SERVICE):
+def _fillers(count: int = 80) -> dict[str, bytes]:
+    return {f"demo/boot/A{index:03}.class": _class() for index in range(count)}
+
+
+def _uses(members) -> tuple[str, ...]:
+    return tuple(name.removesuffix(".class") for name in members)
+
+
+def _addon(*, mentions: str = "/META-INF/addon/overlay.jar", service=_SERVICE, uses=()):
     """宣告載入服務的外層 jar 內容；``mentions`` 是載入類別常數池裡的文字。"""
     return {
         service: "demo.boot.OverlayReader # comment",
-        "demo/boot/OverlayReader.class": b"\xca\xfe\xba\xbe" + _constant(mentions),
+        "demo/boot/OverlayReader.class": _class(mentions, uses=uses),
         "META-INF/addon/overlay.jar": _nested(),
     }
 
@@ -216,10 +231,31 @@ def test_oversized_unused_translation_does_not_drop_other_content(
 
 
 def test_declared_provider_is_read_before_the_class_limit(tmp_path):
-    fillers = {f"demo/boot/A{index:03}.class": b"x" for index in range(80)}
-    assert _keys(_write(tmp_path / "addon.jar", fillers | _addon())) == [
+    fillers = _fillers()
+    first = "META-INF/services/net.neoforged.neoforgespi.locating.IModLocator"
+    members = {first: "demo.boot.First", "demo/boot/First.class": b""} | fillers
+    members["demo/boot/First.class"] = _class(uses=_uses(fillers))
+    assert _keys(_write(tmp_path / "addon.jar", members | _addon())) == [
         "item.demo.gem"
     ]
+
+
+def test_only_classes_used_by_the_loader_count(tmp_path):
+    """載入類別引用的類別算線索；只是放在同一資料夾的類別不算。"""
+    helper = {"demo/boot/Helper.class": _class("/META-INF/addon/overlay.jar")}
+    unrelated = _addon(mentions="x") | helper
+    assert not _keys(_write(tmp_path / "unrelated.jar", unrelated))
+    used = _addon(mentions="x", uses=("demo/boot/Helper", "java/lang/Object")) | helper
+    assert _keys(_write(tmp_path / "used.jar", used)) == ["item.demo.gem"]
+
+
+@pytest.mark.parametrize(
+    "body", [b"x", b"\xca\xfe\xba\xbe" + bytes(4) + b"\x00\x09\x01"]
+)
+def test_damaged_loader_class_is_reported(tmp_path, body):
+    members = _addon() | {"demo/boot/OverlayReader.class": body}
+    result = scan_jar(_write(tmp_path / "addon.jar", members), ScanOptions("1.21.1"))
+    assert result.loader_unchecked == ["addon.jar!demo/boot/OverlayReader.class"]
 
 
 def test_unreadable_loader_class_keeps_other_findings_and_is_reported(
@@ -228,7 +264,7 @@ def test_unreadable_loader_class_keeps_other_findings_and_is_reported(
     from translation_tool.utils import nested_archive
 
     monkeypatch.setattr(nested_archive, "_MAX_CLASS_BYTES", 200)
-    members = _addon() | {
+    members = _addon(uses=("demo/boot/Big",)) | {
         "demo/boot/Big.class": b"x" * 500,
         "META-INF/libs/library.jar": _nested("library"),
     }
@@ -243,7 +279,9 @@ def test_same_named_archives_need_a_distinguishing_path(tmp_path):
     bare = _addon(mentions="overlay.jar") | {
         "META-INF/libs/overlay.jar": _nested("library")
     }
-    assert _keys(_write(tmp_path / "bare.jar", bare)) == []
+    result = scan_jar(_write(tmp_path / "bare.jar", bare), ScanOptions("1.21.1"))
+    assert not result.items
+    assert "2 個同名" in result.issues[0]["detail"]
 
 
 def test_unreadable_service_file_does_not_hide_other_services(tmp_path, monkeypatch):
@@ -258,8 +296,8 @@ def test_unreadable_service_file_does_not_hide_other_services(tmp_path, monkeypa
 
 
 def test_class_limit_is_reported_when_an_archive_stays_unresolved(tmp_path):
-    fillers = {f"demo/boot/A{index:03}.class": b"x" for index in range(80)}
-    members = fillers | _addon(mentions="other.jar")
+    fillers = _fillers()
+    members = fillers | _addon(mentions="other.jar", uses=_uses(fillers))
     result = scan_jar(_write(tmp_path / "addon.jar", members), ScanOptions("1.21.1"))
     assert any("未檢查" in item["detail"] for item in result.issues)
 
@@ -374,6 +412,33 @@ def test_items_of_a_nested_jar_that_fails_midway_are_discarded(tmp_path, monkeyp
     assert result.skipped_nested == 1
 
 
+def test_extraction_browser_discards_a_nested_jar_that_fails_midway(
+    tmp_path, monkeypatch
+):
+    """新增的檔案與已合併進外層語系檔的鍵都要還原。"""
+    from translation_tool.utils import jar_browser
+
+    original = jar_browser.read_limited
+
+    def read(zf, member, **kwargs):
+        if "/zz/" in getattr(member, "filename", member):
+            raise zlib.error("invalid block type")
+        return original(zf, member, **kwargs)
+
+    monkeypatch.setattr(jar_browser, "read_limited", read)
+    other = json.dumps({"item.demo.other": "Other"})
+    nested = {f"assets/{name}/lang/en_us.json": other for name in ("good", "new", "zz")}
+    members = {
+        "assets/good/lang/en_us.json": _LANG,
+        "META-INF/jarjar/inner.jar": _zip_bytes(nested),
+    }
+    jar = _write(tmp_path / "a.jar", members)
+    scanned = jar_browser.scan_jars(tmp_path, [re.compile("en_us")])
+    assert scanned[jar] == {"assets/good/lang/en_us.json": _LANG}
+    assert [entry.content for entry in scanned.entries[jar]] == [_LANG]
+    assert scanned.skipped_nested[jar] == 1
+
+
 def test_loader_classes_are_not_read_after_all_archives_are_found(
     tmp_path, monkeypatch
 ):
@@ -387,8 +452,8 @@ def test_loader_classes_are_not_read_after_all_archives_are_found(
         return original(archive, member, **kwargs)
 
     monkeypatch.setattr(nested_archive, "read_limited", record)
-    fillers = {f"demo/boot/A{index:03}.class": b"x" for index in range(80)}
-    jar = _write(tmp_path / "addon.jar", fillers | _addon())
+    fillers = _fillers()
+    jar = _write(tmp_path / "addon.jar", fillers | _addon(uses=_uses(fillers)))
     assert _keys(jar) == ["item.demo.gem"]
     assert not any("/A0" in name for name in read)
 

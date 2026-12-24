@@ -19,7 +19,7 @@ import json
 import re
 import zipfile
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 
@@ -172,6 +172,23 @@ class _ScanAccumulator:
     skipped_nested: int = 0
     truncated_nested: int = 0
     loader_unchecked: int = 0  # 判斷內嵌 jar 時讀不到的服務檔或載入類別
+    _before: dict[str, tuple[dict, list, dict, list]] = field(default_factory=dict)
+
+    def remember(self, label: str) -> None:
+        """記住開始讀取內嵌 jar ``label`` 之前的內容。"""
+        self._before[label] = (
+            dict(self.result),
+            list(self.entries),
+            dict(self.entry_indexes),
+            list(self.collisions),
+        )
+
+    def discard(self, label: str) -> None:
+        """內嵌 jar 讀到一半才失敗：回到讀取之前，不留下標示為略過的內容。"""
+        if label in self._before:
+            self.result, self.entries, self.entry_indexes, self.collisions = (
+                self._before.pop(label)
+            )
 
 
 def _read_matching_member(
@@ -264,6 +281,7 @@ def _visit_scan_archive(
 
     if depth:
         accumulator.nested_jars += 1
+        accumulator.remember(label)
     for info in zf.infolist():
         raise_if_cancelled()
         if info.is_dir():
@@ -302,6 +320,7 @@ def _on_scan_nested_error(
     accumulator: _ScanAccumulator, label: str, name: str, exc: BaseException
 ) -> None:
     accumulator.skipped_nested += 1
+    accumulator.discard(label)
     log_warning("[jar_browser] 略過內嵌 jar %s：%s", label, exc)
 
 
