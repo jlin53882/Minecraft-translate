@@ -12,7 +12,7 @@ import re
 import zipfile
 import zlib
 from collections import defaultdict
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import ExitStack
 from pathlib import Path
 
@@ -38,6 +38,8 @@ _UNREADABLE = (zipfile.BadZipFile, ZipSizeError, OSError, RuntimeError, zlib.err
 _MAX_SERVICE_BYTES = 64 * 1024
 _MAX_CLASS_BYTES = 1024 * 1024
 _MAX_LOADER_CLASSES = 64
+_MAX_JAR_PATH = 512
+_JAR_SUFFIX = re.compile(rb"\.jar(?![\w.-])")
 
 ArchiveBudget = ZipReadBudget
 ArchiveVisit = Callable[
@@ -107,31 +109,42 @@ def _loader_provider_paths(
     return providers
 
 
-def _names_jar(body: bytes, name: str) -> bool:
-    """類別檔是否直接提到這個檔名或路徑：整個字串就是它，或較長的路徑以它結尾。
+def _mentioned_jars(body: bytes) -> set[str]:
+    """類別檔提到的 JAR 檔名或路徑（只掃描內容一次）。
 
-    字串在類別檔裡是 ``0x01``、兩位元組長度、內容；只比對子字串會把 ``lay.jar`` 當成
-    ``overlay.jar``。
+    字串在類別檔裡是 ``0x01``、兩位元組長度、內容。含 ``/`` 的路徑可能是較長字串的一部分；
+    沒有 ``/`` 時整個字串必須就是檔名，避免把其他文字的結尾當成檔名。
     """
-    text = name.encode()
-    whole = b"\x01" + len(text).to_bytes(2, "big") + text
-    return (
-        whole in body
-        or re.search(b"/" + re.escape(text) + rb"(?![\w.-])", body) is not None
-    )
+    found: set[str] = set()
+    for match in _JAR_SUFFIX.finditer(body):
+        end = match.end()
+        head = body[max(0, end - _MAX_JAR_PATH) : end]
+        start = end - len(re.split(rb"[\x00-\x1f]", head)[-1])
+        # 長度的低位元組可能是可見字元，會被當成字串的第一個字
+        for begin in (start, start + 1):
+            if body[max(0, begin - 3) : begin] == b"\x01" + (end - begin).to_bytes(
+                2, "big"
+            ):
+                found.add(body[begin:end].decode("utf-8", errors="replace"))
+                break
+        else:
+            path = body[start:end].decode("utf-8", errors="replace")
+            if "/" in path:
+                found.add(path.partition("/")[2])
+    return found
 
 
-def _named_archives(body: bytes, candidates: Iterable[str]) -> set[str]:
+def _named_archives(body: bytes, by_name: Mapping[str, Sequence[str]]) -> set[str]:
     """類別檔提到的內嵌 JAR；同名的 JAR 有好幾個時，必須寫出足以分辨的路徑才算。"""
-    by_name: dict[str, list[str]] = defaultdict(list)
-    for path in candidates:
-        by_name[path.rsplit("/", 1)[-1]].append(path)
-    return {
-        path
-        for name, paths in by_name.items()
-        for path in paths
-        if _names_jar(body, path if len(paths) > 1 else name)
-    }
+    found: set[str] = set()
+    for text in _mentioned_jars(body):
+        paths = by_name.get(text.rsplit("/", 1)[-1], ())
+        found.update(
+            path
+            for path in paths
+            if len(paths) == 1 or text == path or text.endswith(f"/{path}")
+        )
+    return found
 
 
 def _self_loaded_archives(
@@ -165,6 +178,9 @@ def _self_loaded_archives(
         ),
         key=lambda name: name not in declared,
     )
+    by_name: dict[str, list[str]] = defaultdict(list)
+    for path in candidates:
+        by_name[path.rsplit("/", 1)[-1]].append(path)
     found: set[str] = set()
     unread: list[tuple[str, BaseException]] = []
     limit = len(declared) + _MAX_LOADER_CLASSES
@@ -181,7 +197,9 @@ def _self_loaded_archives(
         except _UNREADABLE as exc:
             unread.append((name, exc))
             continue
-        found |= _named_archives(body, candidates)
+        found |= _named_archives(body, by_name)
+        if len(found) == len(candidates):
+            break  # 都找到了，不再占用掃描的讀取額度
     if len(found) < len(candidates):
         for name, exc in unread:
             on_error(name, exc)

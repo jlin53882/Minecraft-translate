@@ -297,3 +297,56 @@ def test_corrupt_compressed_data_only_skips_the_nested_jar(tmp_path, monkeypatch
     assert not result.error
     assert [item.mod_id for item in result.items] == ["good"]
     assert result.skipped_nested == 1
+
+
+def test_items_of_a_nested_jar_that_fails_midway_are_discarded(tmp_path, monkeypatch):
+    from translation_tool.translation_db import scanner
+
+    original = scanner._read_json_member
+
+    def read(zf, budget, member):
+        if member and "/zz/" in member:
+            raise zlib.error("invalid block type")
+        return original(zf, budget, member)
+
+    monkeypatch.setattr(scanner, "_read_json_member", read)
+    nested = _zip_bytes(
+        {"assets/aa/lang/en_us.json": _LANG, "assets/zz/lang/en_us.json": _LANG}
+    )
+    members = {
+        "META-INF/jarjar/inner.jar": nested,
+        "assets/good/lang/en_us.json": _LANG,
+    }
+    result = scan_jar(_write(tmp_path / "a.jar", members), ScanOptions("1.21.1"))
+    assert [item.mod_id for item in result.items] == ["good"]
+    assert result.skipped_nested == 1
+
+
+def test_loader_classes_are_not_read_after_all_archives_are_found(
+    tmp_path, monkeypatch
+):
+    from translation_tool.utils import nested_archive
+
+    read = []
+    original = nested_archive.read_limited
+
+    def record(archive, member, **kwargs):
+        read.append(str(getattr(member, "filename", member)))
+        return original(archive, member, **kwargs)
+
+    monkeypatch.setattr(nested_archive, "read_limited", record)
+    fillers = {f"demo/boot/A{index:03}.class": b"x" for index in range(80)}
+    jar = _write(tmp_path / "addon.jar", fillers | _addon())
+    assert _keys(jar) == ["item.demo.gem"]
+    assert not any("/A0" in name for name in read)
+
+
+def test_preview_reports_unreadable_loader(tmp_path, monkeypatch):
+    from translation_tool.core.jar_processor import preview_extraction_generator
+    from translation_tool.utils import nested_archive
+
+    monkeypatch.setattr(nested_archive, "_MAX_SERVICE_BYTES", 200)
+    services = "META-INF/services/net.neoforged.neoforgespi.locating."
+    _write(tmp_path / "a.jar", _addon() | {services + "IModLocator": b"#" * 500})
+    *_, last = preview_extraction_generator(str(tmp_path), "lang")
+    assert last["result"]["partial_jars"][0]["loader_unchecked"] == 1

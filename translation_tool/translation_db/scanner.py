@@ -1170,6 +1170,7 @@ def _scan_archive(
 ) -> None:
     """讀取一個 archive（含內嵌 jar）。安全上限（單一成員、archive、整棵樹）超過時設定 ``result.error``。"""
 
+    items_before: dict[str, int] = {}  # 各內嵌 jar 開始讀取前已有的項目數
     check_tree = ZipReadBudget(label=label)
     check_tree.max_bytes = _UNUSED_CHECK_BYTES
 
@@ -1182,6 +1183,7 @@ def _scan_archive(
     ) -> bool:
         if current_depth:
             result.nested_jars += 1
+        items_before[current_label] = len(result.items)
         names = current.namelist()
         groups = _group_members(names, options, dir_names)
         patchouli_contexts: dict[str, PatchouliContext] = {}
@@ -1268,6 +1270,9 @@ def _scan_archive(
 
     def on_nested_error(child_label: str, name: str, exc: BaseException) -> None:
         result.skipped_nested += 1
+        if child_label in items_before:
+            # 讀到一半才失敗：已取出的項目一併捨棄，才不會匯入標示為略過的內容
+            del result.items[items_before[child_label] :]
         result.notes.append(f"略過內嵌 jar {child_label}：{_reason(exc)}")
         result.issues.append(
             {
