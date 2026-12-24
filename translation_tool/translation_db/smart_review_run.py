@@ -841,6 +841,7 @@ def run_smart_review(
             "no_change_skipped_count": plan.no_change_skipped_count,
             "pending_review_count": plan.pending_review_count,
             "invalidated_by_manual_edit_count": plan.invalidated_count,
+            "rules_changed_count": plan.rules_changed_count,
         },
     )
     try:
