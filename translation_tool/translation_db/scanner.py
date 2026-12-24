@@ -610,6 +610,26 @@ def _read_member_with_padding(
     return _load_legacy_lang(raw), _load_legacy_lang(raw, keep_value_padding=True)
 
 
+def _check_unused_translations(
+    zf: zipfile.ZipFile,
+    budget: ZipReadBudget,
+    members: Mapping[str, str],
+    unparsed: list[str],
+) -> None:
+    """沒有可用英文的語言檔組：譯文不會匯入，只檢查能不能解析，才能把壞檔一起列出。
+
+    過大的檔案也列為讀不到，不可讓只做檢查的讀取中斷同一個 jar 的其他內容。
+    """
+    for locale in ("zh_tw", "zh_cn"):
+        member = members.get(locale)
+        try:
+            _read_member_with_padding(zf, budget, member, unparsed)
+        except ArchiveBudgetError:
+            raise
+        except ZipSizeError:
+            unparsed.append(member)
+
+
 def _with_padded_values(
     document: dict | None, padded: dict | None, keys: Mapping[str, str]
 ) -> dict | None:
@@ -982,10 +1002,8 @@ def _items_for_group(
     if kind == "lang" and en_member and isinstance(en, dict):
         en = _with_book_literals(zf, budget, en_member, en)
     if not options.translated and en is None:
-        if en_member and options.read_jar_translations:
-            # 英文檔壞掉時譯文檔不會再被讀取；先檢查一次，才能把所有壞檔一起列出
-            for locale in ("zh_tw", "zh_cn"):
-                _read_member_with_padding(zf, budget, members.get(locale), unparsed)
+        if unparsed is not None and options.read_jar_translations:
+            _check_unused_translations(zf, budget, members, unparsed)
         return []  # 掃描 jar 以原文為準；沒有 en_us 就沒有可匯入的條目
 
     patchouli_context = _patchouli_context_for_member(

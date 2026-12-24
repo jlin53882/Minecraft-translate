@@ -8,7 +8,9 @@
 from __future__ import annotations
 
 import io
+import re
 import zipfile
+import zlib
 from collections.abc import Callable
 from contextlib import ExitStack
 from pathlib import Path
@@ -31,6 +33,7 @@ _LOADER_SERVICE_NAMES = (
     "IDependencyLocator",
 )
 MAX_NESTED_ARCHIVE_DEPTH = 3
+_UNREADABLE = (zipfile.BadZipFile, ZipSizeError, OSError, RuntimeError, zlib.error)
 _MAX_SERVICE_BYTES = 64 * 1024
 _MAX_CLASS_BYTES = 1024 * 1024
 _MAX_LOADER_CLASSES = 64
@@ -71,11 +74,11 @@ def is_nested_archive_name(name: str) -> bool:
     )
 
 
-def _loader_class_directories(
+def _loader_provider_paths(
     archive: zipfile.ZipFile, budget: ArchiveBudget
-) -> set[str]:
-    """archive 宣告的 Forge／NeoForge 模組載入服務，其實作類別所在的資料夾。"""
-    directories: set[str] = set()
+) -> list[str]:
+    """archive 宣告的 Forge／NeoForge 模組載入服務，其實作類別的路徑（不含副檔名）。"""
+    providers: list[str] = []
     for name in archive.namelist():
         if (
             not name.startswith("META-INF/services/")
@@ -87,18 +90,35 @@ def _loader_class_directories(
         ).decode("utf-8", errors="replace")
         for line in text.splitlines():
             provider = line.split("#", 1)[0].strip()
-            if "." in provider:
-                directories.add(provider.rsplit(".", 1)[0].replace(".", "/") + "/")
-    return directories
+            if provider:
+                providers.append(provider.replace(".", "/"))
+    return providers
+
+
+def _names_jar(body: bytes, name: str) -> bool:
+    """類別檔是否直接提到這個 JAR：整個字串就是檔名，或路徑以它結尾。
+
+    字串在類別檔裡是 ``0x01``、兩位元組長度、內容；只比對子字串會把 ``lay.jar`` 當成
+    ``overlay.jar``。
+    """
+    text = name.rsplit("/", 1)[-1].encode()
+    whole = b"\x01" + len(text).to_bytes(2, "big") + text
+    return (
+        whole in body
+        or re.search(b"/" + re.escape(text) + rb"(?![\w.-])", body) is not None
+    )
 
 
 def _self_loaded_archives(
-    archive: zipfile.ZipFile, budget: ArchiveBudget
+    archive: zipfile.ZipFile,
+    budget: ArchiveBudget,
+    on_error: Callable[[str, BaseException], None],
 ) -> frozenset[str]:
     """模組載入服務自行載入的內嵌 JAR：載入類別的內容寫有該 JAR 檔名的才算。
 
     ``META-INF`` 其他位置也會放一般函式庫，只憑「有載入服務」無法分辨，所以要求載入類別
-    （服務實作所在的資料夾）直接提到檔名。
+    （服務實作及同一資料夾的類別，實作本身優先）直接提到檔名。還有 JAR 沒找到依據、又有
+    類別讀不到時，以 ``on_error`` 回報判斷不完整。
     """
     candidates = [
         name
@@ -109,34 +129,53 @@ def _self_loaded_archives(
     ]
     if not candidates:
         return frozenset()
-    directories = _loader_class_directories(archive, budget)
-    classes = [
-        name
-        for name in archive.namelist()
-        if name.endswith(".class") and name[: name.rfind("/") + 1] in directories
-    ]
+    providers = _loader_provider_paths(archive, budget)
+    directories = {path.rpartition("/")[0] for path in providers}
+    declared = {f"{path}.class" for path in providers}
+    classes = sorted(
+        (
+            name
+            for name in archive.namelist()
+            if name.endswith(".class") and name.rpartition("/")[0] in directories
+        ),
+        key=lambda name: name not in declared,
+    )
     found: set[str] = set()
-    for name in classes[:_MAX_LOADER_CLASSES]:
-        body = read_limited(archive, name, max_bytes=_MAX_CLASS_BYTES, budget=budget)
-        found.update(
-            item for item in candidates if item.rsplit("/", 1)[-1].encode() in body
-        )
+    unread: list[tuple[str, BaseException]] = []
+    for name in classes[: len(declared) + _MAX_LOADER_CLASSES]:
+        try:
+            body = read_limited(
+                archive, name, max_bytes=_MAX_CLASS_BYTES, budget=budget
+            )
+        except ArchiveBudgetError:
+            raise
+        except _UNREADABLE as exc:
+            unread.append((name, exc))
+            continue
+        found.update(item for item in candidates if _names_jar(body, item))
+    if len(found) < len(candidates):
+        for name, exc in unread:
+            on_error(name, exc)
     return frozenset(found)
 
 
 def discover_nested_archives(
-    archive: zipfile.ZipFile, budget: ArchiveBudget
+    archive: zipfile.ZipFile,
+    budget: ArchiveBudget,
+    on_error: Callable[[str, BaseException], None] = lambda _name, _exc: None,
 ) -> NestedNamePredicate:
     """決定 archive 內哪些內嵌 JAR 屬於遊戲會載入的模組。
 
     標準位置（``NESTED_ARCHIVE_DIRS``）一律允許，另外允許由 archive 自己的載入服務載入的
-    JAR；一般函式庫不會被走訪。判斷所需的讀取計入 ``budget``，讀不到時只用標準位置。
+    JAR；一般函式庫不會被走訪。判斷所需的讀取計入 ``budget``，服務宣告讀不到時只用標準位置；
+    讀不到的檔案以 ``on_error(成員, 例外)`` 回報。
     """
     try:
-        self_loaded = _self_loaded_archives(archive, budget)
+        self_loaded = _self_loaded_archives(archive, budget, on_error)
     except ArchiveBudgetError:
         raise
-    except (zipfile.BadZipFile, ZipSizeError, OSError, RuntimeError):
+    except _UNREADABLE as exc:
+        on_error("META-INF/services", exc)
         self_loaded = frozenset()
     return lambda name: is_nested_archive_name(name) or name in self_loaded
 
@@ -190,7 +229,12 @@ def walk_nested_archives(
     ) -> None:
         # 每一層 archive 各自判斷，內嵌模組自己宣告的載入服務同樣有效
         allowed = nested_name_predicate or discover_nested_archives(
-            current, current_budget
+            current,
+            current_budget,
+            lambda name, exc: (
+                on_nested_error is not None
+                and on_nested_error(f"{current_label}!{name}", name, exc)
+            ),
         )
         if depth >= max_depth:
             _report_nested_truncation(

@@ -69,11 +69,16 @@ def test_valid_lang_has_no_issue(tmp_path):
     assert not result.unparsed_lang and not result.issues
 
 
-def _addon(*, mentions: bytes = b"overlay.jar", service=_SERVICE):
+def _constant(text: str) -> bytes:
+    """類別檔常數池的字串：標記、兩位元組長度、內容。"""
+    return b"\x01" + len(text).to_bytes(2, "big") + text.encode()
+
+
+def _addon(*, mentions: str = "/META-INF/addon/overlay.jar", service=_SERVICE):
     """宣告載入服務的外層 jar 內容；``mentions`` 是載入類別常數池裡的文字。"""
     return {
         service: "demo.boot.OverlayReader # comment",
-        "demo/boot/OverlayReader.class": b"\xca\xfe\xba\xbe" + mentions,
+        "demo/boot/OverlayReader.class": b"\xca\xfe\xba\xbe" + _constant(mentions),
         "META-INF/addon/overlay.jar": _nested(),
     }
 
@@ -96,11 +101,13 @@ def test_jar_loaded_by_a_declared_loader_service_is_scanned(tmp_path):
 @pytest.mark.parametrize(
     "members",
     [
-        _addon(mentions=b"another.jar"),
+        _addon(mentions="another.jar"),
+        _addon(mentions="my-overlay.jar"),
+        _addon(mentions="/overlay.jar.sha256"),
         _addon(service="META-INF/services/java.sql.Driver"),
         {**_addon(), "META-INF/addon/overlay.jar": b"not a zip"},
     ],
-    ids=["not-mentioned", "other-service", "damaged"],
+    ids=["not-mentioned", "suffix", "prefix", "other-service", "damaged"],
 )
 def test_other_bundled_jars_are_not_scanned(tmp_path, members):
     assert not _keys(_write(tmp_path / "addon.jar", members))
@@ -130,3 +137,57 @@ def test_every_unreadable_language_file_of_a_group_is_reported(tmp_path):
     names = [f"assets/demo/lang/{name}.json" for name in ("en_us", "zh_tw", "zh_cn")]
     jar = _outer_jar(tmp_path / "a.jar", direct=dict.fromkeys(names, "{ broken"))
     assert sorted(scan_jar(jar, ScanOptions("1.21.1")).unparsed_lang) == sorted(names)
+
+
+def test_groups_without_english_still_report_unreadable_translations(tmp_path):
+    jar = _outer_jar(tmp_path / "a.jar", direct={"assets/demo/lang/zh_tw.json": "{"})
+    result = scan_jar(jar, ScanOptions("1.21.1"))
+    assert result.unparsed_lang == ["assets/demo/lang/zh_tw.json"]
+
+
+def test_oversized_unused_translation_does_not_drop_other_content(
+    tmp_path, monkeypatch
+):
+    from translation_tool.translation_db import scanner
+
+    original = scanner._read_json_member
+
+    def read(zf, budget, member):
+        if member and member.endswith("bad/lang/zh_tw.json"):
+            raise scanner.ZipSizeError("too large")
+        return original(zf, budget, member)
+
+    monkeypatch.setattr(scanner, "_read_json_member", read)
+    jar = _outer_jar(
+        tmp_path / "a.jar",
+        direct={
+            "assets/bad/lang/en_us.json": "{",
+            "assets/bad/lang/zh_tw.json": "{}",
+            "assets/good/lang/en_us.json": _LANG,
+        },
+    )
+    result = scan_jar(jar, ScanOptions("1.21.1"))
+    assert [item.mod_id for item in result.items] == ["good"]
+    assert len(result.unparsed_lang) == 2
+
+
+def test_declared_provider_is_read_before_the_class_limit(tmp_path):
+    fillers = {f"demo/boot/A{index:03}.class": b"x" for index in range(80)}
+    assert _keys(_write(tmp_path / "addon.jar", fillers | _addon())) == [
+        "item.demo.gem"
+    ]
+
+
+def test_unreadable_loader_class_keeps_other_findings_and_is_reported(
+    tmp_path, monkeypatch
+):
+    from translation_tool.utils import nested_archive
+
+    monkeypatch.setattr(nested_archive, "_MAX_CLASS_BYTES", 200)
+    members = _addon() | {
+        "demo/boot/Big.class": b"x" * 500,
+        "META-INF/libs/library.jar": _nested("library"),
+    }
+    result = scan_jar(_write(tmp_path / "addon.jar", members), ScanOptions("1.21.1"))
+    assert [item.key for item in result.items] == ["item.demo.gem"]
+    assert any("Big.class" in issue["source_member"] for issue in result.issues)
