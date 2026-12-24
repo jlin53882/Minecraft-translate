@@ -17,10 +17,10 @@ import subprocess
 import tempfile
 import uuid
 from collections import defaultdict
-from collections.abc import Callable
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, NamedTuple
 
 from translation_tool.core.format_diagnostics import analyze_format_diagnostics
 from translation_tool.core.source_locale import (
@@ -52,6 +52,7 @@ from translation_tool.translation_db.schema import (
     KIND_KUBEJS_SCRIPT,
     KIND_LANG,
 )
+from translation_tool.utils.cancellation import raise_if_cancelled
 
 _OUTPUT_OWNERSHIP_MARKER = ".minecraft-translate-overlay.json"
 _OUTPUT_OWNERSHIP_SCHEMA = "minecraft_translate.pack_overlay.v1"
@@ -63,10 +64,65 @@ _KUBEJS_LANG_SELECTOR = re.compile(
 )
 _KUBEJS_LANG_KINDS = frozenset({KIND_LANG, KIND_KUBEJS_LANG})
 _FTB_KINDS = frozenset({KIND_FTB_QUESTS, KIND_FTB_QUEST_LANG})
+# 部分輸出時，來源檔本來就有、且與本次寫入無關的掃描問題：該欄位維持原文並列入報告
+_UNTRANSLATED_SOURCE_REASONS = frozenset({"ftb_component_json_unsupported"})
 
 
 class PackOutputError(RuntimeError):
-    """來源過期、格式衝突或輸出契約不成立時拒絕產出。"""
+    """來源過期、格式衝突或輸出契約不成立時拒絕產出。
+
+    ``report`` 為拒絕當下的報告（部分輸出模式才附上），供呼叫端列出每一組的原因。
+    """
+
+    def __init__(self, message: str, report: PackOutputReport | None = None) -> None:
+        super().__init__(message)
+        self.report = report
+
+
+# 掃描器已容錯、不影響匯入與輸出的來源警告
+_RECOVERED_ISSUES = frozenset({"snbt_trailing_braces_ignored"})
+
+
+@dataclass(frozen=True)
+class SkippedOutputGroup:
+    """部分輸出時整組略過的目標檔；同一目標的所有來源一起處理，不會只寫一半。"""
+
+    target: str
+    sources: tuple[str, ...]
+    category: str
+    reasons: tuple[str, ...]
+    entries: int
+    # 其中同一段文字已由其他可發布的來源輸出（例如任務檔已合併成單一語系檔）的筆數
+    superseded: int = 0
+    # 有譯文的各筆文字識別，供最後決定發布內容後重算 ``superseded``
+    texts: tuple[tuple[str, str, str, str], ...] = field(default=(), repr=False)
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "target": self.target,
+            "sources": list(self.sources),
+            "category": self.category,
+            "reasons": list(self.reasons),
+            "entries": self.entries,
+            "superseded": self.superseded,
+            "next_step": _SKIP_NEXT_STEPS[self.category],
+        }
+
+
+SKIP_SOURCE_MISSING = "source_missing"
+SKIP_SOURCE_CHANGED = "source_changed"
+SKIP_SOURCE_UNREADABLE = "source_unreadable"
+SKIP_CONFLICT = "conflict"
+SKIP_UNSUPPORTED = "unsupported"
+SKIP_VERIFY_FAILED = "verify_failed"
+_SKIP_NEXT_STEPS = {
+    SKIP_SOURCE_MISSING: "來源檔已不在模組包內；確認是否已合併或移除，仍需要時重新掃描",
+    SKIP_SOURCE_CHANGED: "來源檔內容與掃描時不同；重新掃描模組包後再輸出",
+    SKIP_SOURCE_UNREADABLE: "來源檔讀不到或無法解析；修正該檔後重新掃描模組包",
+    SKIP_CONFLICT: "同一目標有互相矛盾的內容；確認來源與譯文後重新掃描",
+    SKIP_UNSUPPORTED: "來源格式沒有對應的輸出方式；維持原文",
+    SKIP_VERIFY_FAILED: "寫入後重讀驗證未通過；依原因修正譯文或來源後再輸出",
+}
 
 
 @dataclass
@@ -91,6 +147,19 @@ class PackOutputReport:
     conflicts: list[str] = field(default_factory=list)
     stale_sources: list[str] = field(default_factory=list)
     unapplied: list[str] = field(default_factory=list)
+    # 以下只在部分輸出模式使用
+    skipped_groups: list[SkippedOutputGroup] = field(default_factory=list)
+    untranslated_fields: list[str] = field(default_factory=list)
+    unreadable_sources: list[str] = field(default_factory=list)  # 單一組的判定用
+
+    @property
+    def status(self) -> str:
+        """``failed``／``empty``（沒有內容可發布）／``partial``／``complete``。"""
+        if not self.ok:
+            return "failed"
+        if self.skipped_groups or self.untranslated_fields:
+            return "partial" if self.entries_verified else "empty"
+        return "complete"
 
     @property
     def ok(self) -> bool:
@@ -117,6 +186,9 @@ class PackOutputReport:
             "conflicts": list(self.conflicts),
             "stale_sources": list(self.stale_sources),
             "unapplied": list(self.unapplied),
+            "skipped_groups": [group.as_dict() for group in self.skipped_groups],
+            "untranslated_fields": list(self.untranslated_fields),
+            "status": self.status,
             "ok": self.ok,
         }
 
@@ -138,6 +210,8 @@ def export_pack_overlay(
     dry_run: bool = False,
     allowed_kinds: frozenset[str] | set[str] | None = None,
     progress: Callable[[str], None] | None = None,
+    allow_partial: bool = False,
+    source_issues: Iterable[dict[str, str]] = (),
 ) -> PackOutputReport:
     """輸出生效譯文 overlay，不修改來源模組包或資料庫。
 
@@ -152,13 +226,22 @@ def export_pack_overlay(
 
     Resource Pack 打包器不會自動收集這些目錄；呼叫端必須依部署類型另行
     包裝，避免把 Config／腳本內容偽裝成 Resource Pack。
+
+    預設任何一個來源有問題就整批拒絕。``allow_partial=True`` 時以目標檔為單位分組：
+    有問題的整組略過並記在 ``skipped_groups``，其餘照常驗證；有略過時發布到
+    ``<output_root>-partial``，不動上一份完整輸出，全部略過則視為失敗。
+    ``source_issues`` 是呼叫端掃描整個模組包得到的問題，部分輸出時一併列為未翻譯。
     """
     root = Path(pack_root).expanduser().resolve()
     output = Path(output_root).expanduser().resolve()
     if not root.is_dir():
         raise PackOutputError(f"模組包根目錄不存在：{root}")
     scope = pack_scope or pack_scope_for_root(root)
-    _validate_output_destination(root, output, scope)
+    if allow_partial:
+        # 是否改發布到 ``-partial`` 要規劃後才知道；管理身分在決定發布位置時才檢查
+        _validate_output_boundary(root, output)
+    else:
+        _validate_output_destination(root, output, scope)
     report = PackOutputReport(str(scope), str(output), bool(dry_run))
     items = db.effective_pack_translations(version, scope)
     if allowed_kinds is not None:
@@ -170,14 +253,24 @@ def export_pack_overlay(
         ]
     report.entries_considered = len(items)
     _note(progress, f"📋 overlay 規劃：候選 {len(items):,} 筆")
-    plans = _make_plan(root, items, report)
-    _note(progress, f"🔍 驗證來源檔：計畫 {len(plans):,} 筆")
-    _validate_sources(root, plans, report)
-    if not report.ok:
-        raise PackOutputError(_format_report_error(report))
+    if allow_partial:
+        plans = _plan_publishable_groups(root, items, report, source_issues)
+    else:
+        plans = _make_plan(root, items, report)
+        _note(progress, f"🔍 驗證來源檔：計畫 {len(plans):,} 筆")
+        _validate_sources(root, plans, report)
+        if not report.ok:
+            raise PackOutputError(_format_report_error(report))
     _note(progress, f"✅ 來源檔驗證通過：{report.source_files_checked:,} 個檔案")
     # 先驗證全部來源再排除：被排除的計畫所引用的來源過期時，同樣不可發布。
-    plans = _drop_mod_provided(db, root, version, plans, report, progress)
+    plans = _drop_mod_provided(
+        db, root, version, plans, report, progress, allow_partial=allow_partial
+    )
+    if allow_partial:
+        plans = _isolate_failing_groups(root, version, plans, report, progress)
+        output = _resolve_partial_destination(root, output, scope, plans, report)
+        if report.skipped_groups or report.untranslated_fields:
+            _note(progress, _partial_summary(report))
 
     if dry_run:
         stage = Path(tempfile.mkdtemp(prefix="pack-output-preview-"))
@@ -191,8 +284,11 @@ def export_pack_overlay(
         report.entries_applied = _write_plan(root, stage, plans, report)
         if not report.ok:
             raise PackOutputError(_format_report_error(report))
+        raise_if_cancelled()
         _note(progress, "🔁 重掃描驗證輸出內容")
-        _verify_stage_with_rescan(root, stage, version, plans, report)
+        _verify_stage_with_rescan(
+            root, stage, version, plans, report, allow_partial=allow_partial
+        )
         if not report.ok:
             raise PackOutputError(_format_report_error(report))
         _note(
@@ -200,10 +296,13 @@ def export_pack_overlay(
             f"✅ 重掃描驗證通過：{report.entries_rescan_verified:,} 筆",
         )
         report.files_written = sum(1 for path in stage.rglob("*") if path.is_file())
+        if report.status == "empty":
+            raise PackOutputError(_format_all_skipped(report), report)
         if dry_run:
             report.entries_applied = len(plans)
             return report
-        _write_output_ownership_marker(stage, root, scope)
+        raise_if_cancelled()
+        _write_output_ownership_marker(stage, root, scope, report)
         _note(progress, f"📤 發布到輸出目錄：{output}")
         _publish_stage(stage, output, root, scope)
         return report
@@ -225,6 +324,382 @@ def export_pack_overlay(
 def _note(progress: Callable[[str], None] | None, message: str) -> None:
     if progress is not None:
         progress(message)
+
+
+def _output_group(item: EffectivePackTranslation) -> str:
+    """寫進同一個實際輸出檔的來源屬於同一組，必須一起通過或一起略過。"""
+    origin = item.origin
+    path = overlay_target_path(
+        KIND_KUBEJS_LANG if _is_kubejs_lang_origin(origin) else origin.source_kind,
+        origin.source_path,
+        format_profile=origin.format_profile,
+    )
+    return path or f"unsupported:{origin.source_kind}/{origin.source_path}"
+
+
+def _plan_publishable_groups(
+    pack_root: Path,
+    items: list[EffectivePackTranslation],
+    report: PackOutputReport,
+    source_issues: Iterable[dict[str, str]],
+) -> list[_PlannedTranslation]:
+    """逐組規劃並驗證來源；不合格的整組記入 ``skipped_groups``，回傳其餘計畫。"""
+    unreadable: dict[str, _UnreadableSource] = {}
+    unreadable_files: dict[str, tuple[str, str]] = {}
+    for issue in source_issues:
+        if issue.get("reason") in _RECOVERED_ISSUES:
+            continue
+        text = _untranslated_text(issue, pack_root)
+        if not source_is_unreadable(issue):
+            _record_untranslated(report, text)
+            continue
+        found = _unreadable_target(pack_root, issue)
+        source = _issue_source(issue, pack_root)
+        unreadable_files[text] = (source, found[0] if found else source)
+        if found is not None:
+            target, locale = found
+            # 同一目標有多個壞檔時，保留英文來源的那一筆：它一定影響整組
+            if target not in unreadable or locale == "en_us":
+                unreadable[target] = _UnreadableSource(
+                    locale, text, _may_hold_scripts(issue)
+                )
+    groups: dict[str, list[EffectivePackTranslation]] = defaultdict(list)
+    names: dict[str, str] = {}
+    for item in items:
+        target = _output_group(item)
+        # 不分大小寫的檔案系統上，只差大小寫的目標是同一個檔案
+        groups[names.setdefault(target.casefold(), target)].append(item)
+    kept: list[_PlannedTranslation] = []
+    skipped: list[tuple[str, list[EffectivePackTranslation], PackOutputReport]] = []
+    for target, group_items in groups.items():
+        probe = PackOutputReport(report.pack_scope, report.output_root, True)
+        plans: list[_PlannedTranslation] = []
+        probe.unreadable_sources.extend(
+            _unreadable_reasons(target, group_items, unreadable)
+        )
+        try:
+            plans = _make_plan(pack_root, group_items, probe)
+            _validate_sources(pack_root, plans, probe)
+        except PackOutputError as exc:
+            # 來源路徑不安全（symlink、junction、越界）：只略過這一組
+            probe.stale_sources.append(str(exc))
+        except OSError as exc:
+            # 檔案存在但讀不到（權限、磁碟錯誤）：同樣只略過這一組
+            probe.unreadable_sources.append(f"{target}：{exc}")
+        report.source_files_checked += probe.source_files_checked
+        if probe.ok and not probe.unreadable_sources:
+            kept.extend(plans)
+        else:
+            skipped.append((target, group_items, probe))
+    published = {_text_identity(plan.item) for plan in kept}
+    for target, group_items, probe in skipped:
+        report.skipped_groups.append(
+            _skipped_group(pack_root, target, group_items, probe, published)
+        )
+    targets = {_output_group(plan.item).casefold() for plan in kept}
+    _report_unreadable_files(report, unreadable_files, targets)
+    return kept
+
+
+def _report_unreadable_files(
+    report: PackOutputReport,
+    files: dict[str, tuple[str, str]],
+    published_targets: set[str],
+) -> None:
+    """列出整個讀不到、又沒有出現在任何略過組的來源檔（例如資料庫還沒有它的條目）。
+
+    目標仍由其他來源正常輸出時（英文正常、只有某個外語檔壞掉），沒有整檔內容被略過，
+    只列為維持原文。
+    """
+    listed = {reason for group in report.skipped_groups for reason in group.reasons}
+    for text, (source, target) in files.items():
+        if target in published_targets:
+            _record_untranslated(report, text)
+        elif text not in listed:
+            report.skipped_groups.append(
+                SkippedOutputGroup(
+                    source, (source,), SKIP_SOURCE_UNREADABLE, (text,), 0
+                )
+            )
+
+
+def source_is_unreadable(issue: dict[str, str]) -> bool:
+    """掃描問題是否代表整個來源檔（或連結資料夾）讀不到，而不是單一欄位的問題。"""
+    return (
+        issue.get("status") == "parse_failed"
+        or issue.get("reason") == "source_link_skipped"
+    )
+
+
+def _unreadable_target(
+    pack_root: Path, issue: dict[str, str]
+) -> tuple[str, str | None] | None:
+    """掃描時整個讀不到的來源檔（或連結資料夾）會影響哪個輸出目標，以及它的語系。"""
+    if not source_is_unreadable(issue):
+        return None
+    try:
+        relative = Path(issue.get("source_archive", "")).relative_to(pack_root)
+    except ValueError:
+        return None
+    path = relative.as_posix()
+    quests, scripts = "config/ftbquests/quests/", "kubejs/"
+    if path.startswith(quests):
+        target = quests + _ftb_lang_target(path.removeprefix(quests))
+    elif path.startswith(scripts):
+        inner = path.removeprefix(scripts)
+        is_lang = relative.suffix.lower() == ".json" and relative.parent.name == "lang"
+        target = scripts + (_kubejs_lang_target(inner) if is_lang else inner)
+    else:
+        return None
+    return target.casefold(), locale_from_source_path(path)
+
+
+class _UnreadableSource(NamedTuple):
+    """掃描時讀不到的來源：語系（資料夾與腳本為 ``None``）、說明、是否可能含有腳本。"""
+
+    locale: str | None
+    text: str
+    may_hold_scripts: bool
+
+
+def _may_hold_scripts(issue: dict[str, str]) -> bool:
+    """讀不到的是腳本，或是可能放有腳本的資料夾。"""
+    path = issue.get("source_archive", "")
+    return path.lower().endswith(".js") or not os.path.isfile(path)
+
+
+def _unreadable_reasons(
+    target: str,
+    items: list[EffectivePackTranslation],
+    unreadable: dict[str, _UnreadableSource],
+) -> list[str]:
+    """這一組因來源讀不到而不可發布的原因。
+
+    英文來源壞掉時掃描會改用其他語系，輸出會拿錯原文；英文來源正常、只有其他語系的檔案
+    壞掉時不影響這一組。連結資料夾沒有被掃描，底下的目標都算受影響。
+    """
+    name = target.casefold()
+    scope = _locale_scope(name)
+    foreign_script = any(
+        _is_kubejs_js_origin(item.origin)
+        and item.origin.source_locale not in {None, "", "en_us"}
+        for item in items
+    )
+    foreign = any(
+        item.origin.source_locale not in {None, "", "en_us"} for item in items
+    )
+    return [
+        source.text
+        for path, source in unreadable.items()
+        if (
+            (name == path or name.startswith(f"{path}/"))
+            and (foreign or source.locale in {None, "en_us"})
+        )
+        # 來源語系以整個命名空間（或整個任務語系資料夾）為單位選擇：先用英文，沒有英文才比較
+        # 各語系的筆數。同範圍內少讀任何一個語系檔，改用其他語系的目標都可能拿錯原文
+        or (foreign and scope is not None and scope == _locale_scope(path))
+        # 腳本內的語系文字跨腳本選擇來源語系，讀不到的腳本或資料夾可能就有英文那一份
+        or (foreign_script and path.startswith("kubejs/") and source.may_hold_scripts)
+    ]
+
+
+def _locale_scope(target: str) -> str | None:
+    """選擇來源語系的範圍；不是語系檔的目標回傳 ``None``。"""
+    parts = target.split("/")
+    if parts[:2] == ["kubejs", "assets"] and len(parts) > 3:
+        return "/".join(parts[:3])
+    quests = "config/ftbquests/quests/lang/"
+    return quests if target.startswith(quests) else None
+
+
+def _text_identity(item: EffectivePackTranslation) -> tuple[str, str, str, str]:
+    """跨來源檔辨識同一段文字：內容種類、命名空間、不含檔案位置的鍵與原文。"""
+    if item.origin.source_kind == KIND_FTB_QUEST_LANG:
+        key = _ftb_lang_update_key(item.origin.selector) or item.key
+    else:
+        key = item.key
+    return item.origin.source_kind, _namespace(item), key, item.en_us
+
+
+def _skipped_group(
+    pack_root: Path,
+    target: str,
+    items: list[EffectivePackTranslation],
+    probe: PackOutputReport,
+    published: set[tuple[str, str, str, str]],
+) -> SkippedOutputGroup:
+    translated = [
+        item for item in items if item.zh_tw.strip() and item.zh_tw != item.en_us
+    ]
+    texts = tuple(_text_identity(item) for item in translated)
+    if probe.unreadable_sources:
+        category = SKIP_SOURCE_UNREADABLE
+    elif probe.unsupported:
+        category = SKIP_UNSUPPORTED
+    elif probe.conflicts:
+        category = SKIP_CONFLICT
+    elif probe.stale_sources:
+        missing = any(_source_is_missing(pack_root, item) for item in items)
+        category = SKIP_SOURCE_MISSING if missing else SKIP_SOURCE_CHANGED
+    else:
+        category = SKIP_VERIFY_FAILED
+    reasons = (
+        *probe.unreadable_sources,
+        *probe.unsupported,
+        *probe.conflicts,
+        *probe.stale_sources,
+        *probe.unapplied,
+    )
+    return SkippedOutputGroup(
+        target=target,
+        sources=tuple(sorted({item.origin.source_path for item in items})),
+        category=category,
+        reasons=tuple(dict.fromkeys(reasons)),
+        entries=len(translated),
+        superseded=sum(text in published for text in texts),
+        texts=texts,
+    )
+
+
+def _source_is_missing(pack_root: Path, item: EffectivePackTranslation) -> bool:
+    try:
+        return not _source_path(pack_root, item).is_file()
+    except PackOutputError:
+        return False  # 路徑不安全，不是檔案不存在
+
+
+def _isolate_failing_groups(
+    pack_root: Path,
+    version: str,
+    plans: list[_PlannedTranslation],
+    report: PackOutputReport,
+    progress: Callable[[str], None] | None,
+) -> list[_PlannedTranslation]:
+    """先整批試寫；有失敗才逐組試寫，只留下能獨立通過寫入與重掃描的組。"""
+    if not plans:
+        _update_superseded(report, plans)
+        return plans
+    whole = _trial_stage(pack_root, version, plans, report)
+    if whole.ok:
+        for text in whole.untranslated_fields:
+            _record_untranslated(report, text)
+        _update_superseded(report, plans)
+        return plans
+    groups: dict[str, list[_PlannedTranslation]] = defaultdict(list)
+    for plan in plans:
+        groups[_output_group(plan.item).casefold()].append(plan)
+    _note(progress, f"🔎 有目標驗證未通過，逐組檢查 {len(groups):,} 個目標檔")
+    kept: list[_PlannedTranslation] = []
+    failed: list[tuple[list[_PlannedTranslation], PackOutputReport]] = []
+    for group in groups.values():
+        raise_if_cancelled()
+        probe = _trial_stage(pack_root, version, group, report)
+        if probe.ok:
+            kept.extend(group)
+            for text in probe.untranslated_fields:
+                _record_untranslated(report, text)
+        else:
+            failed.append((group, probe))
+    published = {_text_identity(plan.item) for plan in kept}
+    _update_superseded(report, kept)
+    for group, probe in failed:
+        items = [plan.item for plan in group]
+        report.skipped_groups.append(
+            _skipped_group(pack_root, _output_group(items[0]), items, probe, published)
+        )
+    return kept
+
+
+def _update_superseded(
+    report: PackOutputReport, plans: list[_PlannedTranslation]
+) -> None:
+    """依最後要發布的內容重算先前略過的組有幾筆已由其他檔案輸出。
+
+    代為輸出的計畫之後仍可能被排除（模組已提供譯文、試寫失敗）。
+    """
+    published = {_text_identity(plan.item) for plan in plans}
+    report.skipped_groups[:] = [
+        replace(group, superseded=sum(text in published for text in group.texts))
+        for group in report.skipped_groups
+    ]
+
+
+def _trial_stage(
+    pack_root: Path,
+    version: str,
+    plans: list[_PlannedTranslation],
+    report: PackOutputReport,
+) -> PackOutputReport:
+    """在系統暫存目錄試寫並重掃描；回傳獨立報告，不影響正式報告的計數。"""
+    probe = PackOutputReport(report.pack_scope, report.output_root, True)
+    with tempfile.TemporaryDirectory(prefix="pack-output-trial-") as temp:
+        stage = Path(temp)
+        try:
+            _write_plan(pack_root, stage, plans, probe)
+            if probe.ok:
+                _verify_stage_with_rescan(
+                    pack_root, stage, version, plans, probe, allow_partial=True
+                )
+        except (PackOutputError, OSError, UnicodeError, ValueError) as exc:
+            probe.unapplied.append(f"寫入失敗：{exc}")
+    return probe
+
+
+def _record_untranslated(report: PackOutputReport, text: str) -> None:
+    if text not in report.untranslated_fields:
+        report.untranslated_fields.append(text)
+
+
+def _issue_source(issue: dict[str, str], root: Path) -> str:
+    source = issue.get("source_path") or issue.get("source_archive") or "來源"
+    try:
+        return Path(source).relative_to(root).as_posix()
+    except ValueError:
+        return source
+
+
+def _untranslated_text(issue: dict[str, str], root: Path) -> str:
+    """問題的顯示文字；路徑相對於掃描的資料夾，試寫與重掃描的暫存副本才會得到同一筆。"""
+    source = _issue_source(issue, root)
+    return f"{source} {issue.get('detail', '')} ({issue.get('reason', '')})"
+
+
+def _resolve_partial_destination(
+    pack_root: Path,
+    output: Path,
+    scope: str,
+    plans: list[_PlannedTranslation],
+    report: PackOutputReport,
+) -> Path:
+    """決定發布位置：有內容沒輸出時另存 ``-partial``，沒有可發布內容時拒絕。"""
+    if not report.skipped_groups and not report.untranslated_fields:
+        _validate_output_destination(pack_root, output, scope)
+        return output
+    if not plans:
+        raise PackOutputError(_format_all_skipped(report), report)
+    partial = output.with_name(f"{output.name}-partial")
+    _validate_output_destination(pack_root, partial, scope)
+    report.output_root = str(partial)
+    return partial
+
+
+def _partial_summary(report: PackOutputReport) -> str:
+    lost = sum(group.entries - group.superseded for group in report.skipped_groups)
+    return (
+        f"⚠️ 部分輸出：略過 {len(report.skipped_groups):,} 個目標檔"
+        f"（{lost:,} 筆譯文沒有輸出）、{len(report.untranslated_fields):,} 個欄位維持原文；"
+        f"發布位置 {report.output_root}"
+    )
+
+
+def _format_all_skipped(report: PackOutputReport) -> str:
+    details = "；".join(
+        f"{group.target}（{group.category}）" for group in report.skipped_groups[:5]
+    )
+    return (
+        f"沒有可發布的內容，未產生 overlay；略過 {len(report.skipped_groups):,} 個目標檔"
+        f"、{len(report.untranslated_fields):,} 個欄位維持原文：{details}"
+    )
 
 
 def _make_plan(
@@ -273,6 +748,8 @@ def _drop_mod_provided(
     plans: list[_PlannedTranslation],
     report: PackOutputReport,
     progress: Callable[[str], None] | None,
+    *,
+    allow_partial: bool = False,
 ) -> list[_PlannedTranslation]:
     """拿掉外語來源、而模組本身已有繁中的 KubeJS 語系 JSON 計畫（見 ``mod_provided``）。
 
@@ -307,7 +784,9 @@ def _drop_mod_provided(
     ]
     report.mod_provided_skipped = len(dropped)
     _note(progress, f"⏭️ 模組已有繁中，不覆蓋：{len(dropped):,} 個鍵（外語來源）")
-    _count_retained(pack_root, dropped, {plan.target for plan in kept}, report)
+    # 部分輸出時，會寫入的檔案讀不到只影響該組，交給逐組試寫略過
+    written = set() if allow_partial else {plan.target for plan in kept}
+    _count_retained(pack_root, dropped, written, report)
     if report.mod_provided_retained:
         _note(
             progress,
@@ -705,8 +1184,14 @@ def _verify_stage_with_rescan(
     version: str,
     plans: list[_PlannedTranslation],
     report: PackOutputReport,
+    *,
+    allow_partial: bool = False,
 ) -> None:
-    """在發布前以同一掃描器重讀 stage，避免只相信 writer 的計數。"""
+    """在發布前以同一掃描器重讀 stage，避免只相信 writer 的計數。
+
+    ``allow_partial`` 時，來源檔原本就有的不支援欄位只列入 ``untranslated_fields``；
+    寫入後才出現的問題仍視為失敗。
+    """
     if not plans:
         return
     _validate_stage_files(stage, report)
@@ -715,18 +1200,46 @@ def _verify_stage_with_rescan(
     with tempfile.TemporaryDirectory(prefix="pack-output-rescan-") as temp:
         verification_root = Path(temp)
         _copy_plan_sources(pack_root, verification_root, plans)
+        source_issues = (
+            _untranslated_issue_ids(scan_pack_sources(verification_root, version))
+            if allow_partial
+            else frozenset()
+        )
         _copy_stage_files(stage, verification_root)
         result = scan_pack_sources(verification_root, version)
         report.entries_reparsed = len(result.items)
         for issue in result.issues:
             reason = issue.get("reason", "unknown")
-            if reason == "snbt_trailing_braces_ignored":
+            if reason in _RECOVERED_ISSUES:
                 # 掃描器已明確容錯來源結尾多餘的括號，輸出的檔案仍會經過嚴格驗證；
                 # 這是來源的警告，不是覆蓋層套用失敗。
                 continue
             source = issue.get("source_path") or issue.get("source_archive") or "來源"
+            if _issue_id(issue) in source_issues:
+                _record_untranslated(
+                    report, _untranslated_text(issue, verification_root)
+                )
+                continue
             report.unapplied.append(f"重掃描問題：{source} ({reason})")
         _check_rescan_identity(plans, result, report)
+
+
+def _issue_id(issue: dict[str, str]) -> tuple[str, str, str]:
+    return (
+        issue.get("source_archive", ""),
+        issue.get("reason", ""),
+        issue.get("detail", ""),
+    )
+
+
+def _untranslated_issue_ids(
+    result: PackScanResult,
+) -> frozenset[tuple[str, str, str, str]]:
+    return frozenset(
+        _issue_id(issue)
+        for issue in result.issues
+        if issue.get("reason") in _UNTRANSLATED_SOURCE_REASONS
+    )
 
 
 def _copy_plan_sources(
@@ -1076,8 +1589,10 @@ def _validate_output_destination(root: Path, output: Path, scope: str) -> None:
         )
 
 
-def _write_output_ownership_marker(stage: Path, root: Path, scope: str) -> None:
-    """在成功發布的快照中記錄輸出目錄的管理身分。"""
+def _write_output_ownership_marker(
+    stage: Path, root: Path, scope: str, report: PackOutputReport
+) -> None:
+    """在成功發布的快照中記錄輸出目錄的管理身分，以及是否為部分輸出與略過原因。"""
     marker = stage / _OUTPUT_OWNERSHIP_MARKER
     marker.write_text(
         json.dumps(
@@ -1085,6 +1600,9 @@ def _write_output_ownership_marker(stage: Path, root: Path, scope: str) -> None:
                 "schema": _OUTPUT_OWNERSHIP_SCHEMA,
                 "source_root": str(root),
                 "pack_scope": scope,
+                "status": report.status,
+                "skipped_groups": [group.as_dict() for group in report.skipped_groups],
+                "untranslated_fields": report.untranslated_fields,
             },
             ensure_ascii=False,
             indent=2,
@@ -1129,6 +1647,8 @@ def _format_report_error(report: PackOutputReport) -> str:
 __all__ = [
     "PackOutputError",
     "PackOutputReport",
+    "SkippedOutputGroup",
     "export_pack_overlay",
     "overlay_target_path",
+    "source_is_unreadable",
 ]

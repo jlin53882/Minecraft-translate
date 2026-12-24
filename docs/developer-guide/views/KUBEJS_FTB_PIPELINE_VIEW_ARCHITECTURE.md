@@ -9,6 +9,8 @@
 一鍵執行的三步精靈（`app/views/pipeline/kubejs_ftb_wizard.py`），不佔用工作台版面。四個步驟各自對應一個服務模式：分析來源（唯讀候選探索）、預覽同步計畫
 （dry-run）、同步 ModDB（寫入 DB，啟用 LM 時翻譯待處理條目，不輸出檔案）、輸出 overlay
 （正式發布）。精靈第 2 步另有 `read_zh_cn`（勾選「讀取 zh_cn 語系檔」，預設值由 `get_pack_read_zh_cn_default()` 讀 `translator.pack_read_zh_cn`），經 `run_kubejs_ftb_pipeline_service` 的 `read_zh_cn` 進入 `PackPipelineOptions`，最後傳給 `scan_pack_sources`；只影響本次掃描，DB 內先前由 zh_cn 建立的條目與譯文照舊保留並輸出。
+同一步的 `allow_partial`（勾選「允許部分輸出」，預設關閉）經 `run_kubejs_ftb_pipeline_service` 進入 `PackPipelineOptions`，
+再傳給 `export_pack_overlay`；頁面只依報告的 `state` 與 `skipped_groups` 顯示結果，不自行判斷哪些檔案可以發布。
 實際來源識別、掃描、DB 同步與輸出由下列共用核心負責：
 
 | 層 | 入口 | 契約 |

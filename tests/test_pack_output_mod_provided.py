@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -195,3 +196,40 @@ def test_unreadable_zh_tw_of_a_skipped_file_does_not_block_publish(tmp_path: Pat
     assert report.mod_provided_retained == 0
     assert report.mod_provided_unchecked == ["kubejs/assets/demo/lang/zh_tw.json"]
     assert any("無法讀取" in message for message in messages)
+
+
+def test_partial_output_skips_only_the_file_whose_zh_tw_is_unreadable(tmp_path: Path):
+    root = tmp_path / "pack"
+    _write_lang(root, "pt_br", {"demo.west": "O", "demo.pack_only": "Meu"})
+    script = root / "kubejs/client_scripts/tip.js"
+    script.parent.mkdir(parents=True)
+    script.write_text(
+        "ItemEvents.tooltip(event => {\n"
+        "  event.add('demo:x', Text.of('Good tip'));\n"
+        "});\n",
+        encoding="utf-8",
+    )
+    with closing(TranslationDB(tmp_path / "translation.db")) as db:
+        db.ingest("1.21.1", scan_pack_sources(root, "1.21.1").items)
+        for (entry_id,) in db._conn.execute("SELECT id FROM entry").fetchall():
+            db.save_manual(entry_id, f"譯 {entry_id}", propagate=False)
+        db.ingest("1.21.1", [_mod("demo.west", "西")])
+        broken = root / "kubejs/assets/demo/lang/zh_tw.json"
+
+        def break_zh_tw(message: str) -> None:
+            if "來源檔驗證通過" in message:
+                broken.write_text("{", encoding="utf-8")
+
+        report = export_pack_overlay(
+            db,
+            root,
+            "1.21.1",
+            tmp_path / "out",
+            allow_partial=True,
+            progress=break_zh_tw,
+        )
+    assert report.mod_provided_skipped == 1
+    assert [group.target for group in report.skipped_groups] == [
+        "kubejs/assets/demo/lang/zh_tw.json"
+    ]
+    assert (tmp_path / "out-partial/kubejs/client_scripts/tip.js").is_file()
