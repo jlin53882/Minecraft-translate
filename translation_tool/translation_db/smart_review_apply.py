@@ -32,6 +32,7 @@ from translation_tool.translation_db.smart_review_validation import (
     SMART_REVIEW_MANUAL_EDIT_STATUSES,
     _validate_text,
 )
+from translation_tool.translation_db.sql_helpers import source_locale_sql
 
 logger = logging.getLogger(__name__)
 
@@ -960,11 +961,13 @@ class SmartReviewApplyMixin:
         """把代表條目的譯文一併寫給同文且目前狀態相同的條目，回傳寫入筆數。
 
         只處理候選記錄的 ``twin_entry_ids``（選取時被去重掉的條目），並再確認它們
-        仍與代表條目套用前同版本、模組、種類、英文、目前譯文、生效來源與審核狀態；
-        已人工審核的人工列不覆蓋。
+        仍與代表條目套用前同版本、模組、種類、原文、目前譯文、生效來源、審核狀態與
+        來源語系；任一條目的來源語系無法確認時不連動。已人工審核的人工列不覆蓋。
+        選取後才改變而不再符合的條目維持原樣，並寫入 log。
         在呼叫端的交易內執行，每筆各自留下 ``smart_review_apply`` history。
         """
         kind, mc_version, mod_id, _key, en_us, zh_tw, source, status = current[:8]
+        source_locale = current[9]
         twin_ids = sorted(
             int(row[0])
             for row in conn.execute(
@@ -972,7 +975,10 @@ class SmartReviewApplyMixin:
                 "WHERE e.mc_version=? AND e.mod_id=? AND e.kind=? AND e.en_us=? "
                 "AND e.id!=? AND f.zh_tw=? AND f.source IS ? AND ("
                 + _effective_review_sql()
-                + ") IS ? AND e.id IN (SELECT value FROM json_each(?))",
+                + ") IS ? AND "
+                # 語系未知時參數為 NULL，``=`` 不成立，因此不會連動
+                + source_locale_sql("e")
+                + "=? AND e.id IN (SELECT value FROM json_each(?))",
                 (
                     mc_version,
                     mod_id,
@@ -982,10 +988,20 @@ class SmartReviewApplyMixin:
                     zh_tw,
                     source,
                     status,
+                    source_locale,
                     json.dumps([int(value) for value in candidate_twin_ids]),
                 ),
             )
         )
+        changed = sorted({int(value) for value in candidate_twin_ids} - set(twin_ids))
+        if changed:
+            logger.info(
+                "Smart Review 略過 %d 筆已不符合同文條件的條目：run=%s ordinal=%s ids=%s",
+                len(changed),
+                run_id,
+                ordinal,
+                changed[:20],
+            )
         written = 0
         for twin_id in twin_ids:
             twin_manual = conn.execute(
