@@ -437,3 +437,73 @@ def test_superseded_count_excludes_replacements_that_fail_verification(
         "verify_failed",
     ]
     assert [group["superseded"] for group in groups] == [0, 0]
+
+
+def test_recovered_source_warning_is_not_an_untranslated_field(pack, db, tmp_path):
+    chapter = pack / "config/ftbquests/quests/chapters/one.snbt"
+    chapter.write_text('{id:"one",title:"Quest one"}}', encoding="utf-8")
+    _translate_all(db, pack)
+    result = scan_pack_sources(pack, VERSION)
+    assert [issue["reason"] for issue in result.issues] == [
+        "snbt_trailing_braces_ignored"
+    ]
+    report = export_pack_overlay(
+        db,
+        pack,
+        VERSION,
+        tmp_path / "out",
+        allow_partial=True,
+        source_issues=result.issues,
+    )
+    assert report.untranslated_fields == []
+    assert report.output_root == str(tmp_path / "out")
+
+
+def test_partial_mode_skips_lm_translation_when_a_source_is_unreadable(
+    pack, db, tmp_path
+):
+    from dataclasses import replace
+
+    _translate_all(db, pack)
+    chapter = pack / "config/ftbquests/quests/chapters/one.snbt"
+    chapter.write_text("{id:", encoding="utf-8")
+    calls = []
+
+    def runner(*args):
+        calls.append(args)
+        return {"status": "DONE"}
+
+    options = replace(_options(tmp_path), translate_missing=True)
+    report = run_pack_pipeline(
+        db, pack, options, pack_root=pack, translation_runner=runner
+    )
+    assert calls == []
+    assert report.output is not None and report.output.skipped_groups
+
+
+def test_superseded_count_excludes_replacements_dropped_as_mod_provided(
+    pack, db, tmp_path, monkeypatch
+):
+    from translation_tool.translation_db import pack_output
+
+    quests = pack / "config/ftbquests/quests/lang"
+    (quests / "en_us/chapters").mkdir(parents=True)
+    split = quests / "en_us/chapters/a.snbt"
+    split.write_text('{quest.A1.title:"Alpha title"}', encoding="utf-8")
+    db.ingest(VERSION, scan_pack_sources(pack, VERSION).items)
+    split.unlink()
+    (quests / "en_us.snbt").write_text(
+        '{quest.A1.title:"Alpha title"}', encoding="utf-8"
+    )
+    _translate_all(db, pack)
+    monkeypatch.setattr(
+        pack_output,
+        "_drop_mod_provided",
+        lambda _db, _root, _version, plans, _report, _progress: [
+            plan for plan in plans if not plan.item.key.endswith("quest.A1.title")
+        ],
+    )
+    report = export_pack_overlay(
+        db, pack, VERSION, tmp_path / "out", allow_partial=True
+    )
+    assert _only_group(report)["superseded"] == 0

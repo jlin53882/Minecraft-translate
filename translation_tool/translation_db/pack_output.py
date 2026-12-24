@@ -79,6 +79,10 @@ class PackOutputError(RuntimeError):
         self.report = report
 
 
+# 掃描器已容錯、不影響匯入與輸出的來源警告
+_RECOVERED_ISSUES = frozenset({"snbt_trailing_braces_ignored"})
+
+
 @dataclass(frozen=True)
 class SkippedOutputGroup:
     """部分輸出時整組略過的目標檔；同一目標的所有來源一起處理，不會只寫一半。"""
@@ -340,6 +344,8 @@ def _plan_publishable_groups(
     """逐組規劃並驗證來源；不合格的整組記入 ``skipped_groups``，回傳其餘計畫。"""
     unreadable: dict[str, tuple[str | None, str]] = {}
     for issue in source_issues:
+        if issue.get("reason") in _RECOVERED_ISSUES:
+            continue
         text = _untranslated_text(issue)
         _record_untranslated(report, text)
         found = _unreadable_target(pack_root, issue)
@@ -384,14 +390,19 @@ def _plan_publishable_groups(
     return kept
 
 
+def source_is_unreadable(issue: dict[str, str]) -> bool:
+    """掃描問題是否代表整個來源檔（或連結資料夾）讀不到，而不是單一欄位的問題。"""
+    return (
+        issue.get("status") == "parse_failed"
+        or issue.get("reason") == "source_link_skipped"
+    )
+
+
 def _unreadable_target(
     pack_root: Path, issue: dict[str, str]
 ) -> tuple[str, str | None] | None:
     """掃描時整個讀不到的來源檔（或連結資料夾）會影響哪個輸出目標，以及它的語系。"""
-    if (
-        issue.get("status") != "parse_failed"
-        and issue.get("reason") != "source_link_skipped"
-    ):
+    if not source_is_unreadable(issue):
         return None
     try:
         relative = Path(issue.get("source_archive", "")).relative_to(pack_root)
@@ -497,11 +508,13 @@ def _isolate_failing_groups(
 ) -> list[_PlannedTranslation]:
     """先整批試寫；有失敗才逐組試寫，只留下能獨立通過寫入與重掃描的組。"""
     if not plans:
+        _update_superseded(report, plans)
         return plans
     whole = _trial_stage(pack_root, version, plans, report)
     if whole.ok:
         for text in whole.untranslated_fields:
             _record_untranslated(report, text)
+        _update_superseded(report, plans)
         return plans
     groups: dict[str, list[_PlannedTranslation]] = defaultdict(list)
     for plan in plans:
@@ -519,17 +532,27 @@ def _isolate_failing_groups(
         else:
             failed.append((group, probe))
     published = {_text_identity(plan.item) for plan in kept}
-    # 先前略過的組可能原本由這次才失敗的組代為輸出，改用最後留下的內容重算
-    report.skipped_groups[:] = [
-        replace(group, superseded=sum(text in published for text in group.texts))
-        for group in report.skipped_groups
-    ]
+    _update_superseded(report, kept)
     for group, probe in failed:
         items = [plan.item for plan in group]
         report.skipped_groups.append(
             _skipped_group(pack_root, _output_group(items[0]), items, probe, published)
         )
     return kept
+
+
+def _update_superseded(
+    report: PackOutputReport, plans: list[_PlannedTranslation]
+) -> None:
+    """依最後要發布的內容重算先前略過的組有幾筆已由其他檔案輸出。
+
+    代為輸出的計畫之後仍可能被排除（模組已提供譯文、試寫失敗）。
+    """
+    published = {_text_identity(plan.item) for plan in plans}
+    report.skipped_groups[:] = [
+        replace(group, superseded=sum(text in published for text in group.texts))
+        for group in report.skipped_groups
+    ]
 
 
 def _trial_stage(
@@ -1105,7 +1128,7 @@ def _verify_stage_with_rescan(
         report.entries_reparsed = len(result.items)
         for issue in result.issues:
             reason = issue.get("reason", "unknown")
-            if reason == "snbt_trailing_braces_ignored":
+            if reason in _RECOVERED_ISSUES:
                 # 掃描器已明確容錯來源結尾多餘的括號，輸出的檔案仍會經過嚴格驗證；
                 # 這是來源的警告，不是覆蓋層套用失敗。
                 continue
@@ -1543,4 +1566,5 @@ __all__ = [
     "SkippedOutputGroup",
     "export_pack_overlay",
     "overlay_target_path",
+    "source_is_unreadable",
 ]

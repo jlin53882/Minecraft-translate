@@ -24,6 +24,7 @@ from translation_tool.translation_db.pack_output import (
     PackOutputReport,
     export_pack_overlay,
     overlay_target_path,
+    source_is_unreadable,
 )
 from translation_tool.translation_db.pack_sources import (
     PackScanResult,
@@ -269,6 +270,14 @@ def _run_translation_phase(
         raise PackPipelineError("LM 翻譯需要資料庫")
     if _blocking_issues(options, report):
         _log(session, f"⏭️ [{run_id}] 來源有問題，跳過 LM 翻譯；請先處理掃描問題")
+        return
+    if any(source_is_unreadable(issue) for issue in report.issues):
+        # 部分輸出會略過受影響的目標；翻譯是依模組選取條目，無法排除它們，所以整個不執行
+        _log(
+            session,
+            f"⏭️ [{run_id}] 有來源檔讀不到，跳過 LM 翻譯（避免以其他語系的原文翻譯）；"
+            "仍會輸出可發布的內容",
+        )
         return
     if translation_runner is None:
         raise PackPipelineError("LM 翻譯已啟用，但未提供共用翻譯服務入口")
