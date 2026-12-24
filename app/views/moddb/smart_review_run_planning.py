@@ -22,6 +22,12 @@ from app.views.moddb.smart_review_job import SmartReviewRequest
 from translation_tool.utils.config_manager import get_smart_review_settings
 
 
+def _rules_changed_text(result: dict[str, Any]) -> str:
+    """校對規則改版而重新送審的筆數；沒有時不顯示。"""
+    count = int(result.get("rules_changed_count") or 0)
+    return f"校對規則已更新而重新送審 {count:,}；" if count else ""
+
+
 @dataclass(frozen=True)
 class SmartReviewPlanPreviewRequest:
     """執行頁送給規劃控制器的完整、不可變預估輸入。"""
@@ -516,7 +522,8 @@ class SmartReviewRunPlanningMixin:
                 f"快速預估範圍 {result['selected_count']:,} 筆；歷史重用 "
                 f"{result['reused_count']:,}；估算送 AI "
                 f"{result['estimated_to_process_count']:,}；待人工審查 "
-                f"{result['pending_review_count']:,}；讀取同版本歷史 "
+                f"{result['pending_review_count']:,}；"
+                f"{_rules_changed_text(result)}讀取同版本歷史 "
                 f"{result['history_runs_consulted']} 份歷史；開始執行前會重新計算精確計畫。"
             )
             self.plan_preview_text.color = C.MUTED
