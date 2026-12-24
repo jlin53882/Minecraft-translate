@@ -19,7 +19,7 @@ import json
 import re
 import zipfile
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 
@@ -161,21 +161,6 @@ class _JarScanDetails:
 
 
 @dataclass
-class _NestedStart:
-    """開始讀取某個內嵌 jar 時的位置，以及之後被合併取代的既有條目原本的內容。"""
-
-    label: str
-    entries: int
-    collisions: int
-    replaced: dict[int, tuple[str | None, ScannedEntry]] = field(default_factory=dict)
-
-    def keep(self, index: int, text: str | None, entry: ScannedEntry) -> None:
-        """每個既有條目只保留最早的內容；開始讀取後才新增的條目不需要保留。"""
-        if index < self.entries:
-            self.replaced.setdefault(index, (text, entry))
-
-
-@dataclass
 class _ScanAccumulator:
     """Mutable state for one bounded outer-JAR scan."""
 
@@ -187,44 +172,6 @@ class _ScanAccumulator:
     skipped_nested: int = 0
     truncated_nested: int = 0
     loader_unchecked: int = 0  # 判斷內嵌 jar 時讀不到的服務檔或載入類別
-    # 正在讀取的內嵌 jar，由外到內；讀完的會在讀取下一個同層 jar 時併入上一層
-    _open: list[_NestedStart] = field(default_factory=list)
-
-    def replace_entry(
-        self, index: int, merged: str | None, entry: ScannedEntry
-    ) -> None:
-        """以合併後的內容取代既有條目，並保留還原所需的原內容。"""
-        old = self.entries[index]
-        if self._open:
-            self._open[-1].keep(index, self.result[old.logical_path], old)
-        self.result[old.logical_path] = merged
-        self.entries[index] = entry
-
-    def enter_nested(self, label: str, depth: int) -> None:
-        """開始讀取第 ``depth`` 層的內嵌 jar；同層與更深的 jar 此時都已讀完。"""
-        while len(self._open) >= depth:
-            done = self._open.pop()
-            if self._open:
-                for index, (text, entry) in done.replaced.items():
-                    self._open[-1].keep(index, text, entry)
-        self._open.append(_NestedStart(label, len(self.entries), len(self.collisions)))
-
-    def discard_nested(self, label: str) -> None:
-        """內嵌 jar 讀到一半才失敗：回到讀取之前，不留下標示為略過的內容。"""
-        if all(start.label != label for start in self._open):
-            return  # 還沒開始讀取就失敗
-        while self._open:
-            start = self._open.pop()
-            for index, (text, entry) in start.replaced.items():
-                self.entries[index] = entry
-                self.result[entry.logical_path] = text
-            for entry in self.entries[start.entries :]:
-                del self.result[entry.logical_path]
-                del self.entry_indexes[entry.logical_path]
-            del self.entries[start.entries :]
-            del self.collisions[start.collisions :]
-            if start.label == label:
-                return
 
 
 def _read_matching_member(
@@ -278,15 +225,12 @@ def _record_scan_member(
         accumulator.collisions.append(note)
         log_warning("[jar_browser] %s", note)
         if merged_ok:
-            accumulator.replace_entry(
-                first_index,
-                merged,
-                ScannedEntry(
-                    logical_path=first_entry.logical_path,
-                    member_chain=first_entry.member_chain,
-                    content=merged,
-                    size=first_entry.size + info.file_size,
-                ),
+            accumulator.result[name] = merged
+            accumulator.entries[first_index] = ScannedEntry(
+                logical_path=first_entry.logical_path,
+                member_chain=first_entry.member_chain,
+                content=merged,
+                size=first_entry.size + info.file_size,
             )
         return
 
@@ -316,11 +260,14 @@ def _visit_scan_archive(
     archive_chain: tuple[str, ...],
     archive_budget: ZipReadBudget,
 ) -> bool:
-    """Visit one archive level and record only matching members."""
+    """Visit one archive level and record only matching members.
+
+    整個 archive 都讀取成功才記錄，讀到一半失敗的內嵌 jar 不會留下部分內容。
+    """
 
     if depth:
         accumulator.nested_jars += 1
-        accumulator.enter_nested(label, depth)
+    found: list[tuple[str, str | None, bytes, zipfile.ZipInfo]] = []
     for info in zf.infolist():
         raise_if_cancelled()
         if info.is_dir():
@@ -343,6 +290,8 @@ def _visit_scan_archive(
             text = data.decode("utf-8")
         except UnicodeDecodeError:
             text = None
+        found.append((name, text, data if text is None else b"", info))
+    for name, text, data, info in found:
         _record_scan_member(
             accumulator,
             name=name,
@@ -359,7 +308,6 @@ def _on_scan_nested_error(
     accumulator: _ScanAccumulator, label: str, name: str, exc: BaseException
 ) -> None:
     accumulator.skipped_nested += 1
-    accumulator.discard_nested(label)
     log_warning("[jar_browser] 略過內嵌 jar %s：%s", label, exc)
 
 

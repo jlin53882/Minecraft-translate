@@ -27,7 +27,12 @@ from translation_tool.utils.zip_safety import (
 )
 
 NESTED_ARCHIVE_DIRS = ("META-INF/jarjar/", "META-INF/jars/")
-# 宣告這些載入器服務的 jar 會自行載入放在 META-INF 其他位置的內嵌 jar
+# 宣告這些載入器服務的 jar 會自行載入放在 META-INF 其他位置的內嵌 jar。
+# 介面所在的套件隨載入器版本不同，所以分開比對載入器的命名空間與介面名稱
+_LOADER_SERVICE_ROOTS = (
+    "META-INF/services/net.minecraftforge.",
+    "META-INF/services/net.neoforged.",
+)
 _LOADER_SERVICE_NAMES = (
     "IModFileReader",
     "IModLocator",
@@ -96,7 +101,7 @@ def _loader_provider_paths(
     providers: list[str] = []
     for name in archive.namelist():
         if (
-            not name.startswith("META-INF/services/")
+            not name.startswith(_LOADER_SERVICE_ROOTS)
             or name.rsplit(".", 1)[-1] not in _LOADER_SERVICE_NAMES
         ):
             continue

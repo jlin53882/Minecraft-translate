@@ -97,8 +97,9 @@ def _collect_sniffed_preview_matches(
         _kind: str,
         _archive_chain: tuple[str, ...],
         _budget: ZipReadBudget,
-    ) -> None:
-        matches.append((member, zf.getinfo(member).file_size))
+    ) -> Callable[[], None]:
+        match = (member, zf.getinfo(member).file_size)
+        return lambda: matches.append(match)
 
     def claimed(name: str) -> bool:
         return _is_preview_claimed(

@@ -125,6 +125,7 @@ def test_jar_loaded_by_a_declared_loader_service_is_scanned(tmp_path):
         _addon(mentions="META-INF/other/overlay.jar"),
         _addon(mentions="jar:META-INF/overlay.jar!/assets"),
         _addon(service="META-INF/services/java.sql.Driver"),
+        _addon(service="META-INF/services/com.example.IModLocator"),
         {**_addon(), "META-INF/addon/overlay.jar": b"not a zip"},
     ],
     ids=[
@@ -134,6 +135,7 @@ def test_jar_loaded_by_a_declared_loader_service_is_scanned(tmp_path):
         "other-directory",
         "other-directory-in-url",
         "other-service",
+        "same-name-service",
         "damaged",
     ],
 )
@@ -493,6 +495,60 @@ def test_failed_nested_jar_keeps_what_finished_before_it(tmp_path, monkeypatch):
     assert set(json.loads(scanned[jar][shared])) == {"direct", "outer", "a", "c"}
     assert scanned.entries[jar][0].content == scanned[jar][shared]
     assert scanned.skipped_nested[jar] == 2
+
+
+def test_sniffed_output_of_a_nested_jar_that_fails_midway_is_discarded(
+    tmp_path, monkeypatch
+):
+    """失敗的內嵌 jar 不寫出檔案，也不擋住後面 jar 的同路徑檔案；預覽一致。"""
+    from translation_tool.core import jar_sniff_extract
+    from translation_tool.core.jar_processor_preview import (
+        _collect_sniffed_preview_matches,
+    )
+
+    def guides(text, *names):
+        return _zip_bytes(
+            {
+                f"assets/demo/ae2guide/{name}.md": f"# {text}\n\nConnect the bus to the network and it is ready.\n"
+                for name in names
+            }
+        )
+
+    members = {
+        "META-INF/jarjar/a.jar": guides("Broken", "one", "two"),
+        "META-INF/jarjar/b.jar": guides("Healthy", "one"),
+    }
+    jar = _write(tmp_path / "guide.jar", members)
+    original = jar_sniff_extract.read_limited
+
+    def read(zf, member, *args, **kwargs):
+        if member.endswith("two.md"):
+            raise zlib.error("invalid block type")
+        return original(zf, member, *args, **kwargs)
+
+    monkeypatch.setattr(jar_sniff_extract, "read_limited", read)
+    output = tmp_path / "out"
+    counts = jar_sniff_extract.extract_sniffed_from_jar(
+        str(jar), str(output), lambda _name: False, {"en_us"}
+    )
+    assert counts == (1, 0)
+    files = [path for path in output.rglob("*") if path.is_file()]
+    assert [path.name for path in files] == ["one.md"]
+    assert "Healthy" in files[0].read_text(encoding="utf-8")
+
+    def sniff(archive, *args, **kwargs):
+        found = groups(archive, *args, **kwargs)
+        if any(name.endswith("two.md") for name in archive.namelist()):
+            raise zlib.error("invalid block type")
+        return found
+
+    groups = jar_sniff_extract.sniffed_groups_detailed
+    monkeypatch.setattr(jar_sniff_extract, "sniffed_groups_detailed", sniff)
+    matches, status = _collect_sniffed_preview_matches(
+        str(jar), "book", None, None, None, ["en_us"], False
+    )
+    assert [name for name, _size in matches] == ["assets/demo/ae2guide/one.md"]
+    assert status.incomplete
 
 
 def test_encrypted_nested_jar_is_skipped(tmp_path):

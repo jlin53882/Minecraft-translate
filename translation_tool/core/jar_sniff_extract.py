@@ -46,6 +46,11 @@ from translation_tool.utils.zip_safety import (
 )
 
 _BOOK_KINDS = (KIND_PATCHOULI, KIND_GUIDE)
+# 讀取成員後回傳「寫出結果」的動作；沒有東西要寫出時回傳 None
+SniffedMemberReader = Callable[
+    [zipfile.ZipFile, str, str, tuple[str, ...], ZipReadBudget],
+    Callable[[], None] | None,
+]
 
 
 @dataclass
@@ -97,15 +102,15 @@ def _walk_sniffed_members(
     jar_path: str,
     claimed: Callable[[str], bool],
     langs: set[str],
-    on_member: Callable[
-        [zipfile.ZipFile, str, str, tuple[str, ...], ZipReadBudget], None
-    ],
+    on_member: SniffedMemberReader,
 ) -> SniffTraversalStatus:
     """在 outer／nested archive 中找出未被路徑規則認領的書籍／指南成員。
 
     DB scanner 與 Book extraction 必須使用同一個 ``sniffed_groups_detailed`` 判斷。
     這裡保留 archive 仍開啟時執行的 callback，讓提取端可以安全讀取 nested
     member，也讓預覽端只取檔案大小而不必把內容留在記憶體。
+
+    內嵌 jar 要整個讀取成功才執行 callback 回傳的寫出動作，讀到一半失敗時不留下部分內容。
     """
     jar_name = os.path.basename(jar_path)
     budget = ZipReadBudget(label=jar_name)
@@ -133,13 +138,25 @@ def _walk_sniffed_members(
         groups = sniff_result.groups
         for member in dict.fromkeys(diagnostics):
             log_warning("[Sniff] 略過無法解析的書籍 JSON：%s（來源 %s）", member, label)
-        for (kind, _mod, _key), members in groups.items():
-            if kind not in _BOOK_KINDS:
+        selected = {
+            member: kind
+            for (kind, _mod, _key), members in groups.items()
+            if kind in _BOOK_KINDS
+            for lang, member in members.items()
+            if lang in langs and member not in seen_members
+        }
+        commits: list[Callable[[], None]] = []
+        for member, kind in selected.items():
+            commit = on_member(current, member, kind, archive_chain, current_budget)
+            if commit is None:
                 continue
-            for lang, member in members.items():
-                if lang in langs and member not in seen_members:
-                    seen_members.add(member)
-                    on_member(current, member, kind, archive_chain, current_budget)
+            if archive_chain:
+                commits.append(commit)
+            else:
+                commit()
+        for commit in commits:
+            commit()
+        seen_members.update(selected)
         return True
 
     def on_nested_error(label: str, name: str, exc: BaseException) -> None:
@@ -206,19 +223,20 @@ def _extract_sniffed_from_jar_detailed(
     archive_members: dict[int, set[str]] = {}
     copied_support: set[tuple[int, str]] = set()
 
-    def copy_referenced_support(
+    def read_referenced_support(
         zf: zipfile.ZipFile,
         member: str,
         data: bytes,
         archive_chain: tuple[str, ...],
         budget: ZipReadBudget,
-    ) -> None:
-        """Copy support files explicitly referenced by a selected guide."""
+    ) -> list[Callable[[], None]]:
+        """Read support files explicitly referenced by a selected guide."""
 
+        commits: list[Callable[[], None]] = []
         try:
             text = data.decode("utf-8-sig")
         except UnicodeDecodeError:
-            return
+            return commits
         members = archive_members.setdefault(id(zf), set(zf.namelist()))
         for reference in _guide_support_references(text):
             target_member = _resolve_archive_reference(member, reference)
@@ -228,22 +246,37 @@ def _extract_sniffed_from_jar_detailed(
             if identity in copied_support:
                 continue
             copied_support.add(identity)
-            write_member(
+            commit = read_member(
                 zf,
                 target_member,
                 "guide_support",
                 archive_chain,
                 budget,
             )
+            if commit is not None:
+                commits.append(commit)
+        return commits
 
-    def write_member(
+    def write_file(target: str, data: bytes) -> None:
+        nonlocal written, skipped
+        if os.path.exists(target):
+            with open(target, "rb") as existing:
+                if get_file_hash(existing.read()) == get_file_hash(data):
+                    skipped += 1
+                    return
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with open(target, "wb") as out:
+            out.write(data)
+        written += 1
+
+    def read_member(
         zf: zipfile.ZipFile,
         member: str,
         _kind: str,
         archive_chain: tuple[str, ...],
         budget: ZipReadBudget,
-    ) -> None:
-        nonlocal written, skipped
+    ) -> Callable[[], None] | None:
+        nonlocal skipped
         if (
             direct_asset_winners is not None
             and not archive_chain
@@ -257,7 +290,7 @@ def _extract_sniffed_from_jar_detailed(
                     jar_path,
                 )
                 skipped += 1
-                return
+                return None
         try:
             target = _output_path(
                 output_root,
@@ -271,32 +304,30 @@ def _extract_sniffed_from_jar_detailed(
         except UnsafePathError:
             log_error("拒絕提取不安全路徑: %s（來源 %s）", member, jar_path)
             skipped += 1
-            return
+            return None
         except ArchiveBudgetError:
             raise
         except ZipSizeError as exc:
             log_error("略過過大檔案 %s: %s", member, exc)
             skipped += 1
-            return
-        already_present = False
-        if os.path.exists(target):
-            with open(target, "rb") as existing:
-                if get_file_hash(existing.read()) == get_file_hash(data):
-                    skipped += 1
-                    already_present = True
-        if not already_present:
-            os.makedirs(os.path.dirname(target), exist_ok=True)
-            with open(target, "wb") as out:
-                out.write(data)
-            written += 1
-
+            return None
         # A guide can load structures/images that are not themselves
         # translatable.  Extract them after the guide has been read, including
         # when the guide file already exists from another extraction phase.
-        if _kind == KIND_GUIDE:
-            copy_referenced_support(zf, member, data, archive_chain, budget)
+        support = (
+            read_referenced_support(zf, member, data, archive_chain, budget)
+            if _kind == KIND_GUIDE
+            else []
+        )
 
-    status = _walk_sniffed_members(jar_path, claimed, langs, write_member)
+        def commit() -> None:
+            write_file(target, data)
+            for write_support in support:
+                write_support()
+
+        return commit
+
+    status = _walk_sniffed_members(jar_path, claimed, langs, read_member)
     return written, skipped, status
 
 
