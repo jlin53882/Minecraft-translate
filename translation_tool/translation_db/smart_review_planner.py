@@ -248,7 +248,11 @@ def _choose_historical_result(
     *,
     skip_valid_history: bool,
 ) -> tuple[dict[str, Any] | None, str, str]:
-    """選擇最新可用候選，必要時只回看暫時失敗的較舊結果。"""
+    """選擇最新可用候選，必要時只回看暫時失敗的較舊結果。
+
+    依時間順序選出的結果若出自不同的校對規則，回傳 ``rules_changed`` 重新送審，
+    不改用更舊的結果，避免較新的結論被舊結論蓋過。
+    """
     if not matching:
         return None, "", "process"
     candidate = matching[0]
@@ -260,6 +264,8 @@ def _choose_historical_result(
     }:
         if not skip_valid_history:
             return None, status, "rerun_valid"
+        if not _rules_are_current(candidate):
+            return None, status, "rules_changed"
         reason = (
             "applied_skipped"
             if status == SmartReviewStatus.APPLIED
@@ -267,6 +273,8 @@ def _choose_historical_result(
         )
         return result, status, reason
     if result is not None:
+        if not _rules_are_current(candidate):
+            return None, status, "rules_changed"
         return result, status, "reuse"
     if status not in {
         SmartReviewStatus.REQUEST_FAILED,
@@ -288,6 +296,8 @@ def _choose_historical_result(
             and not skip_valid_history
         ):
             continue
+        if not _rules_are_current(older):
+            return None, older_status, "rules_changed"
         reason = (
             "applied_skipped"
             if older_status == SmartReviewStatus.APPLIED
@@ -356,17 +366,15 @@ def _group_historical_candidates(
     provider: str | None,
     model: str | None,
     include_context: bool,
-) -> tuple[_HistoryIndex, _HistoryIndex]:
-    """建立歷史的 fingerprint 索引：可重用的，以及因校對規則不同而不可重用的。"""
+) -> _HistoryIndex:
+    """建立歷史的 fingerprint 索引，保留傳入的時間順序。"""
     grouped: _HistoryIndex = {}
-    outdated: _HistoryIndex = {}
     for candidate in historical_candidates:
         if not _history_matches_request(candidate, provider=provider, model=model):
             continue
         fingerprint = payload_fingerprint(candidate, include_context=include_context)
-        index = grouped if _rules_are_current(candidate) else outdated
-        index.setdefault(fingerprint, []).append(candidate)
-    return grouped, outdated
+        grouped.setdefault(fingerprint, []).append(candidate)
+    return grouped
 
 
 def _is_pending_review_result(result: Mapping[str, Any], status: str) -> bool:
@@ -403,7 +411,7 @@ def plan_new_smart_review(
         model = plan_input.model
     resolved_mode = _resolve_plan_mode(compare_context, mode)
     include_context = resolved_mode is SmartReviewPlanMode.EXACT_EXECUTION
-    candidates_by_fingerprint, outdated_rules = _group_historical_candidates(
+    candidates_by_fingerprint = _group_historical_candidates(
         historical_candidates,
         provider=provider,
         model=model,
@@ -431,17 +439,11 @@ def plan_new_smart_review(
             no_change_skipped += 1
         elif reason == "rerun_valid":
             invalidated += 1
+        elif reason == "rules_changed":
+            # 只計入規則沒變就會重用的項目；依目前選項本來就要重跑的不算規則造成
+            rules_changed += 1
 
         if result is None:
-            # 只計入規則沒變就會重用的項目；依目前選項本來就要重跑的不算規則造成
-            rules_changed += (
-                _choose_historical_result(
-                    outdated_rules.get(fingerprint, []),
-                    snapshot.ordinal,
-                    skip_valid_history=skip_valid_history,
-                )[0]
-                is not None
-            )
             to_process.append(snapshot)
             continue
 

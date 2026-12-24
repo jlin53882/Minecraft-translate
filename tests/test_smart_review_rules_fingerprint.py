@@ -173,3 +173,21 @@ def test_results_resent_by_choice_are_not_counted_as_rules_changed(
     assert _plan(candidates).rules_changed_count == 1
     plan = _plan(candidates, skip_valid_history=False)
     assert (plan.actual_ai_count, plan.rules_changed_count) == (1, 0)
+
+
+@pytest.mark.parametrize("newest", ["ready", "no_change"])
+def test_newer_outdated_result_is_not_replaced_by_an_older_one(
+    tmp_path, monkeypatch, newest
+):
+    """最新結論出自舊規則時要重新送審，不可退回更舊、但規則相同的結論。"""
+    store = SmartReviewHistoryStore(tmp_path / "r.db")
+    _set_rules(monkeypatch, "current")
+    _run(store, "no_change")
+    older = store.recent_candidate_payloads()[1]
+    _set_rules(monkeypatch, "other")
+    _run(store, newest)
+    recent = store.recent_candidate_payloads()[1]
+    newer = [item for item in recent if item["_history_rules"] == "other"]
+    _set_rules(monkeypatch, "current")
+    plan = _plan([*newer, *older])
+    assert (plan.actual_ai_count, plan.rules_changed_count) == (1, 1)
