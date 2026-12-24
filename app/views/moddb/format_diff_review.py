@@ -18,6 +18,7 @@ from app.services_impl.moddb_format_diff_service import (
     SourcePairComparison,
     analyze_format_diagnostics,
     diagnostic_action,
+    issues_for_keys,
 )
 from app.ui import design, kit
 from app.ui.design import C
@@ -338,11 +339,7 @@ class FormatDiffReview:
         self, result: FormatDiagnosticsResult, pair: SourcePairComparison
     ) -> list[ft.Control]:
         """雙原文比對：只標示兩份原文都指出的問題，並列出推定英文原文供對照。"""
-        shared = [
-            issue
-            for issue in result.issues
-            if (issue.category, issue.direction, issue.identifier) in pair.shared
-        ]
+        shared = issues_for_keys(result, pair.shared)
         if pair.shared:
             summary = kit.chip("與兩份原文都不一致", "red", icon=ft.Icons.WARNING_AMBER)
         elif pair.diverges:
@@ -377,7 +374,7 @@ class FormatDiffReview:
                 ),
                 *panels,
             ]
-        self.printf.update(result)
+        self.printf.update(result, compared_with=self.source_label)
         return [
             ft.Row([summary], wrap=True),
             *(

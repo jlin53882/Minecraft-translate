@@ -1598,11 +1598,13 @@ class TranslationDB(
     # ------------------------------------------------------------ 條目查詢
     def _entry_rows(self, rows: Sequence[tuple]) -> list[EntryRow]:
         """條目清單列；外語來源條目一次查出格式檢查的比對原文（見 ``check_source``）。"""
-        sources = (
-            check_sources_for_entries(self._conn, ((r[0], r[1]) for r in rows))
-            if self.has_source_locale
-            else {}
-        )
+        sources: dict[int, tuple[str | None, str]] = {}
+        if self.has_source_locale:
+            # 與寫入共用連線：持有同一個鎖，才不會讀到其他執行緒尚未提交的來源
+            with self._lock:
+                sources = check_sources_for_entries(
+                    self._conn, ((r[0], r[1]) for r in rows)
+                )
         return [self._row(r, sources.get(int(r[0]))) for r in rows]
 
     def _row(self, r: tuple, check: tuple[str, str] | None = None) -> EntryRow:

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -672,6 +672,43 @@ def compare_source_pair(
     )
 
 
+def _color_group(key: IssueKey) -> str:
+    """同類色碼合併列出時的識別（見 ``_shared_color_omissions``）。"""
+    return f"{_COLOR_CODE_CLASSES.get(_color_code_class(key) or '', '')}色碼"
+
+
+def issues_for_keys(result, keys: Collection[IssueKey]) -> list:
+    """把雙依據比對的問題識別對回單一原文診斷的項目（畫面標示位置用）。
+
+    參數問題以編號識別（``%s`` 與 ``%1$s`` 都是參數 1），診斷則保留原始 token，要經由
+    參數契約換算。
+    """
+    indexes = {
+        (direction, int(found[1]))
+        for category, direction, identifier in keys
+        if category == "placeholder" and (found := re.match(r"%(\d+)\$", identifier))
+    }
+    contract = result.printf_contract
+    references = (
+        [*contract.source.references, *contract.target.references] if contract else []
+    )
+    return [
+        item
+        for item in result.issues
+        if (key := (item.category, item.direction, item.identifier)) in keys
+        # 兩份原文色碼不同而共同少了色碼（見 ``_shared_color_omissions``）
+        or (_color_code_class(key), item.direction, _color_group(key)) in keys
+        or (
+            _is_argument_diagnostic(item, contract)
+            and any(
+                reference.token == item.identifier
+                and (item.direction, reference.index) in indexes
+                for reference in references
+            )
+        )
+    ]
+
+
 def pair_quality_state(
     stored: str, checked: str, translated: str, *, kind: str | None = None
 ) -> tuple[str, tuple[str, ...], str]:
@@ -874,6 +911,7 @@ __all__ = [
     "format_token_spans",
     "format_tokens",
     "guide_structure_issues",
+    "issues_for_keys",
     "matches_quality",
     "quality_state",
     "repair_input_issues",

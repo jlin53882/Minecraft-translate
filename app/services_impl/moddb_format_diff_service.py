@@ -31,6 +31,7 @@ from translation_tool.core.printf_contract import (
 from translation_tool.translation_db.quality import (
     SourcePairComparison,
     compare_source_pair,
+    issues_for_keys,
 )
 
 
@@ -65,5 +66,6 @@ __all__ = [
     "default_sample_value",
     "diagnostic_action",
     "format_token_label",
+    "issues_for_keys",
     "simulate_printf",
 ]

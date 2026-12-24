@@ -887,3 +887,57 @@ def test_format_review_panel_uses_both_sources():
     texts = _shown_texts(review.control)
     assert "Energy %s" not in texts
     assert any("請補回" in text for text in texts)
+
+
+def _pair_review(stored: str, checked: str, text: str):
+    from types import SimpleNamespace
+
+    from app.views.moddb.format_diff_review import FormatDiffReview
+
+    entry = SimpleNamespace(en_us=stored, check_source=checked, kind=KIND_KUBEJS_LANG)
+    review = FormatDiffReview(context_label="測試")
+    review.render(stored, text, kind=entry.kind, entry=entry)
+    return review
+
+
+def test_shared_argument_is_highlighted_when_sources_write_it_differently():
+    """外語原文寫 %s、推定英文寫 %1$s：共同缺少的參數仍要標出外語原文裡的位置。"""
+    from app.views.moddb.format_diff_review import (
+        analyze_format_diagnostics,
+        issues_for_keys,
+    )
+    from translation_tool.translation_db.quality import compare_source_pair
+
+    stored, text = "§aEnergia %s", "§a能量"
+    pair = compare_source_pair(stored, "§aEnergy %1$s", text, kind=KIND_KUBEJS_LANG)
+    result = analyze_format_diagnostics(stored, text, kind=KIND_KUBEJS_LANG)
+    assert [item.identifier for item in issues_for_keys(result, pair.shared)] == ["%s"]
+    assert issues_for_keys(result, {}) == []
+
+
+def test_printf_panel_does_not_call_a_one_sided_difference_a_hard_error():
+    review = _pair_review("§aEnergia %s %s", "§aEnergy %s", "§a能量 %s")
+    review.printf.row.value = True
+    review.printf._toggle()
+    texts = _shown_texts(review.printf.box)
+    assert any(text.startswith("只和「") for text in texts)
+    assert not any("硬錯誤" in text for text in texts)
+
+
+def test_entry_rows_wait_for_a_running_write(db):
+    """另一個執行緒持有寫入鎖時，條目清單不可用同一條連線讀到尚未提交的來源。"""
+    import threading
+
+    rows = db._q("SELECT id, kind FROM entry LIMIT 1") or [(1, KIND_KUBEJS_LANG)]
+    done = threading.Event()
+
+    def read():
+        db._entry_rows([(*rows[0], "", "", "", "a", "b", 0, "", None, 0)])
+        done.set()
+
+    with db._lock:
+        worker = threading.Thread(target=read, daemon=True)
+        worker.start()
+        assert not done.wait(0.2)
+    assert done.wait(5)
+    worker.join()
