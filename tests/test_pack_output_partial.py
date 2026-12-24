@@ -184,6 +184,18 @@ def test_component_json_field_stays_untranslated_and_is_listed(pack, db, tmp_pat
     assert report.status == "partial"
     assert not report.skipped_groups
     assert len(report.untranslated_fields) == 1
+    # 管線先掃描過來源時，試寫與重掃描的暫存副本不可再記成另一筆
+    scanned = export_pack_overlay(
+        db,
+        pack,
+        VERSION,
+        tmp_path / "out",
+        allow_partial=True,
+        dry_run=True,
+        source_issues=scan_pack_sources(pack, VERSION).issues,
+    )
+    assert scanned.untranslated_fields == report.untranslated_fields
+    assert str(tmp_path) not in scanned.untranslated_fields[0]
     text = (
         tmp_path / "out-partial/config/ftbquests/quests/chapters/one.snbt"
     ).read_text(encoding="utf-8")
@@ -499,7 +511,7 @@ def test_superseded_count_excludes_replacements_dropped_as_mod_provided(
     monkeypatch.setattr(
         pack_output,
         "_drop_mod_provided",
-        lambda _db, _root, _version, plans, _report, _progress: [
+        lambda _db, _root, _version, plans, _report, _progress, **_kwargs: [
             plan for plan in plans if not plan.item.key.endswith("quest.A1.title")
         ],
     )

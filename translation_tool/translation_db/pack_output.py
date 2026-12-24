@@ -263,7 +263,9 @@ def export_pack_overlay(
             raise PackOutputError(_format_report_error(report))
     _note(progress, f"✅ 來源檔驗證通過：{report.source_files_checked:,} 個檔案")
     # 先驗證全部來源再排除：被排除的計畫所引用的來源過期時，同樣不可發布。
-    plans = _drop_mod_provided(db, root, version, plans, report, progress)
+    plans = _drop_mod_provided(
+        db, root, version, plans, report, progress, allow_partial=allow_partial
+    )
     if allow_partial:
         plans = _isolate_failing_groups(root, version, plans, report, progress)
         output = _resolve_partial_destination(root, output, scope, plans, report)
@@ -346,7 +348,7 @@ def _plan_publishable_groups(
     for issue in source_issues:
         if issue.get("reason") in _RECOVERED_ISSUES:
             continue
-        text = _untranslated_text(issue)
+        text = _untranslated_text(issue, pack_root)
         _record_untranslated(report, text)
         found = _unreadable_target(pack_root, issue)
         if found is not None:
@@ -581,8 +583,13 @@ def _record_untranslated(report: PackOutputReport, text: str) -> None:
         report.untranslated_fields.append(text)
 
 
-def _untranslated_text(issue: dict[str, str]) -> str:
+def _untranslated_text(issue: dict[str, str], root: Path) -> str:
+    """問題的顯示文字；路徑相對於掃描的資料夾，試寫與重掃描的暫存副本才會得到同一筆。"""
     source = issue.get("source_path") or issue.get("source_archive") or "來源"
+    try:
+        source = Path(source).relative_to(root).as_posix()
+    except ValueError:
+        pass
     return f"{source} {issue.get('detail', '')} ({issue.get('reason', '')})"
 
 
@@ -670,6 +677,8 @@ def _drop_mod_provided(
     plans: list[_PlannedTranslation],
     report: PackOutputReport,
     progress: Callable[[str], None] | None,
+    *,
+    allow_partial: bool = False,
 ) -> list[_PlannedTranslation]:
     """拿掉外語來源、而模組本身已有繁中的 KubeJS 語系 JSON 計畫（見 ``mod_provided``）。
 
@@ -704,7 +713,9 @@ def _drop_mod_provided(
     ]
     report.mod_provided_skipped = len(dropped)
     _note(progress, f"⏭️ 模組已有繁中，不覆蓋：{len(dropped):,} 個鍵（外語來源）")
-    _count_retained(pack_root, dropped, {plan.target for plan in kept}, report)
+    # 部分輸出時，會寫入的檔案讀不到只影響該組，交給逐組試寫略過
+    written = set() if allow_partial else {plan.target for plan in kept}
+    _count_retained(pack_root, dropped, written, report)
     if report.mod_provided_retained:
         _note(
             progress,
@@ -1134,7 +1145,9 @@ def _verify_stage_with_rescan(
                 continue
             source = issue.get("source_path") or issue.get("source_archive") or "來源"
             if _issue_id(issue) in source_issues:
-                _record_untranslated(report, _untranslated_text(issue))
+                _record_untranslated(
+                    report, _untranslated_text(issue, verification_root)
+                )
                 continue
             report.unapplied.append(f"重掃描問題：{source} ({reason})")
         _check_rescan_identity(plans, result, report)
