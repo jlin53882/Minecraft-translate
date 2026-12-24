@@ -95,7 +95,7 @@ class SkippedOutputGroup:
     # 其中同一段文字已由其他可發布的來源輸出（例如任務檔已合併成單一語系檔）的筆數
     superseded: int = 0
     # 有譯文的各筆文字識別，供最後決定發布內容後重算 ``superseded``
-    texts: tuple[tuple[str, str, str], ...] = field(default=(), repr=False)
+    texts: tuple[tuple[str, str, str, str], ...] = field(default=(), repr=False)
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -464,6 +464,11 @@ def _unreadable_reasons(
     """
     name = target.casefold()
     scope = _locale_scope(name)
+    foreign_script = any(
+        _is_kubejs_js_origin(item.origin)
+        and item.origin.source_locale not in {None, "", "en_us"}
+        for item in items
+    )
     foreign = any(
         item.origin.source_locale not in {None, "", "en_us"} for item in items
     )
@@ -482,6 +487,8 @@ def _unreadable_reasons(
             and scope == _locale_scope(path)
             and locale in {None, "en_us"}
         )
+        # 腳本內的語系文字跨腳本選擇來源語系，讀不到的腳本可能就是英文那一份
+        or (foreign_script and path.startswith("kubejs/") and path.endswith(".js"))
     ]
 
 
@@ -494,13 +501,13 @@ def _locale_scope(target: str) -> str | None:
     return quests if target.startswith(quests) else None
 
 
-def _text_identity(item: EffectivePackTranslation) -> tuple[str, str, str]:
-    """跨來源檔辨識同一段文字：內容種類、不含檔案位置的鍵與原文。"""
+def _text_identity(item: EffectivePackTranslation) -> tuple[str, str, str, str]:
+    """跨來源檔辨識同一段文字：內容種類、命名空間、不含檔案位置的鍵與原文。"""
     if item.origin.source_kind == KIND_FTB_QUEST_LANG:
         key = _ftb_lang_update_key(item.origin.selector) or item.key
     else:
         key = item.key
-    return item.origin.source_kind, key, item.en_us
+    return item.origin.source_kind, _namespace(item), key, item.en_us
 
 
 def _skipped_group(
@@ -508,7 +515,7 @@ def _skipped_group(
     target: str,
     items: list[EffectivePackTranslation],
     probe: PackOutputReport,
-    published: set[tuple[str, str, str]],
+    published: set[tuple[str, str, str, str]],
 ) -> SkippedOutputGroup:
     translated = [
         item for item in items if item.zh_tw.strip() and item.zh_tw != item.en_us
@@ -1216,7 +1223,7 @@ def _issue_id(issue: dict[str, str]) -> tuple[str, str, str]:
 
 def _untranslated_issue_ids(
     result: PackScanResult,
-) -> frozenset[tuple[str, str, str]]:
+) -> frozenset[tuple[str, str, str, str]]:
     return frozenset(
         _issue_id(issue)
         for issue in result.issues

@@ -550,3 +550,49 @@ def test_unreadable_english_blocks_fallback_locales_in_the_same_namespace(
     )
     assert _only_group(report)["target"] == "kubejs/assets/demo/b/lang/zh_tw.json"
     assert not (tmp_path / "out-partial/kubejs/assets").exists()
+
+
+def _lang_script(pack: Path, name: str, locale: str, text: str) -> Path:
+    path = pack / f"kubejs/client_scripts/{name}.js"
+    path.write_text(
+        f"ClientEvents.lang('{locale}', event => {{\n"
+        f"  event.add('demo', 'demo.key', '{text}');\n"
+        "});\n",
+        encoding="utf-8",
+    )
+    return path
+
+
+def test_unreadable_script_blocks_fallback_script_texts(pack, db, tmp_path):
+    """讀不到的腳本可能是英文那一份：其他腳本的外語文字不可當成原文輸出。"""
+    _lang_script(pack, "lang_cn", "zh_cn", "你好朋友")
+    _translate_all(db, pack)
+    broken = pack / "kubejs/client_scripts/lang_en.js"
+    issue = {
+        "source_archive": str(broken),
+        "status": "parse_failed",
+        "reason": "read_failed",
+        "detail": "x",
+    }
+    report = export_pack_overlay(
+        db,
+        pack,
+        VERSION,
+        tmp_path / "out",
+        allow_partial=True,
+        source_issues=[issue],
+    )
+    assert _only_group(report)["target"] == "kubejs/client_scripts/lang_cn.js"
+
+
+def test_same_key_in_another_namespace_is_not_a_replacement(pack, db, tmp_path):
+    for name in ("one", "two"):
+        path = pack / f"kubejs/assets/{name}/lang/en_us.json"
+        path.parent.mkdir(parents=True)
+        path.write_text('{"same.key": "Same text"}', encoding="utf-8")
+    _translate_all(db, pack)
+    (pack / "kubejs/assets/one/lang/en_us.json").unlink()
+    report = export_pack_overlay(
+        db, pack, VERSION, tmp_path / "out", allow_partial=True
+    )
+    assert _only_group(report)["superseded"] == 0
