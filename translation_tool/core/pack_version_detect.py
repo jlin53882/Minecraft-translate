@@ -209,8 +209,7 @@ def read_pack_identity(source: str | None) -> PackIdentity | None:
 
     只看所選資料夾與上一層的描述檔，不往下找，避免把放著多個模組包的資料夾當成其中一個。
     Prism／MultiMC 把描述檔放在遊戲目錄（``.minecraft``）的外層，所以上一層是遊戲目錄時
-    再看它的上一層。
-    描述檔之間版本不一致時視為無法判斷。
+    再看它的上一層。各層描述檔之間版本不一致時視為無法判斷。
     """
     if not source or not source.strip():
         return None
@@ -218,19 +217,17 @@ def read_pack_identity(source: str | None) -> PackIdentity | None:
     candidates = [folder, folder.parent]
     if folder.parent.name.lower() in _GAME_DIRECTORY_NAMES:
         candidates.append(folder.parent.parent)
-    for candidate in candidates:
-        found = [
-            identity
-            for name in sorted(_DESCRIPTOR_NAMES)
-            if (path := candidate / name).is_file()
-            and (identity := _identity_from_file(path)) is not None
-        ]
-        if found:
-            same = all(
-                same_minecraft_release(item.version, found[0].version) for item in found
-            )
-            return found[0] if same else None
-    return None
+    found = [
+        identity
+        for candidate in candidates
+        for name in sorted(_DESCRIPTOR_NAMES)
+        if (path := candidate / name).is_file()
+        and (identity := _identity_from_file(path)) is not None
+    ]
+    if not found:
+        return None
+    same = all(same_minecraft_release(item.version, found[0].version) for item in found)
+    return found[0] if same else None
 
 
 def same_minecraft_release(left: str, right: str) -> bool:

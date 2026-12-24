@@ -63,7 +63,7 @@ def test_conflicting_version_is_not_written(db_path, tmp_path, sub):  # noqa: F8
 
 def test_confirmed_mismatch_is_written_with_a_warning(db_path, tmp_path):  # noqa: F811
     root = _pack(tmp_path / "pack")
-    snap, logs = _scan(root, "26.1", allow_version_mismatch=True)
+    snap, logs = _scan(root, "26.1", confirmed_pack_version="1.21.1")
     assert snap["summary"]["new_entries"] == 1 and "遊戲版本不符" in logs
     db = TranslationDB(db_path)
     assert db.versions() == ["26.1"]
@@ -118,7 +118,7 @@ def test_second_click_confirms_only_the_same_source_and_version(
     real = scan_panel.run_moddb_scan_service
 
     def record(*args, **kwargs):
-        calls.append(kwargs["allow_version_mismatch"])
+        calls.append(kwargs["confirmed_pack_version"])
         real(*args, **kwargs)
 
     def launch(_page, target, **_kwargs):
@@ -146,9 +146,9 @@ def test_second_click_confirms_only_the_same_source_and_version(
     assert not finished and not db_path.exists()
     click("26.2")
     click("26.1")
-    assert calls == [False, False, False] and not db_path.exists()
+    assert calls == ["", "", ""] and not db_path.exists()
     click("26.1")
-    assert calls[-1] is True and finished == [True]
+    assert calls[-1] == "1.21.1" and finished == [True]
 
 
 def test_scan_uses_the_version_shown_when_it_was_started(
@@ -192,3 +192,16 @@ def test_descriptor_outside_the_game_directory_is_found(tmp_path, game):
     other = instance / "other" / "mods"
     other.mkdir(parents=True)
     assert read_pack_identity(str(other)) is None
+
+
+def test_confirmation_does_not_cover_a_replaced_pack(db_path, tmp_path):  # noqa: F811
+    root = _pack(tmp_path / "pack", version="1.20.1")
+    snap, _logs = _scan(root, "26.1", confirmed_pack_version="1.21.1")
+    assert snap["summary"]["version_conflict"]["detected"] == "1.20.1"
+    assert not db_path.exists()
+
+
+def test_game_and_instance_descriptors_must_agree(tmp_path):
+    instance = _pack(tmp_path / "instance", version="1.20.1")
+    game = _pack(instance / ".minecraft", version="1.21.1")
+    assert read_pack_identity(str(game / "mods")) is None

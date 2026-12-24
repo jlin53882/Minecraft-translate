@@ -510,7 +510,7 @@ def _consume_scan(session, db, folder, options, cancelled, workers: int) -> None
 
 
 def _check_pack_version(
-    session, folder: str, options: ScanOptions, *, allow_mismatch: bool
+    session, folder: str, options: ScanOptions, *, confirmed_pack_version: str
 ) -> bool:
     """把模組包身分寫進日誌；版本與選擇不同系列且未確認時回傳 False，不可寫入。"""
     if options.translated:
@@ -526,7 +526,7 @@ def _check_pack_version(
     if same_minecraft_release(options.version, identity.version):
         return True
     message = f"遊戲版本不符：選擇 {options.version}，模組包是 {identity.version}"
-    if options.dry_run or allow_mismatch:
+    if options.dry_run or confirmed_pack_version == identity.version:
         _log_both(session, message, "warning")
         return True
     _log_both(session, f"{message}；未寫入資料庫", "error")
@@ -548,12 +548,12 @@ def run_moddb_scan_service(
     session,
     *,
     manage_session: bool = True,
-    allow_version_mismatch: bool = False,
+    confirmed_pack_version: str = "",
 ) -> None:
     """掃描 mods 資料夾並寫入資料庫（背景執行；進度與日誌寫入 ``session``）。
 
     模組包描述檔的遊戲版本與 ``options.version`` 不同系列時不寫入，摘要帶
-    ``version_conflict``；使用者確認後以 ``allow_version_mismatch=True`` 重新執行。
+    ``version_conflict``；使用者確認後以 ``confirmed_pack_version``（提示過的版本）重跑，版本又變時再擋。
     """
     ensure_pipeline_logging()
     db: TranslationDB | None = None
@@ -566,7 +566,7 @@ def run_moddb_scan_service(
             session.start()
         UI_LOG_HANDLER.set_session(session)
         if not _check_pack_version(
-            session, folder, options, allow_mismatch=allow_version_mismatch
+            session, folder, options, confirmed_pack_version=confirmed_pack_version
         ):
             return
         db = open_database(create=not options.dry_run)

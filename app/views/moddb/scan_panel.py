@@ -118,8 +118,8 @@ class ScanPanel(ft.Column):
         self._db_versions: set[str] = set()
         self.mode = "jar"
         self._last_scan_version = ""
-        # 已提示版本不符的（來源、版本）；同一組再按一次「開始掃描」才寫入
-        self._mismatch_shown: tuple[str, str] | None = None
+        # 已提示版本不符的（來源、版本）與當時的模組包版本；同一組再按一次「開始掃描」才寫入
+        self._mismatch_shown: tuple[tuple[str, str], str] | None = None
         self._started_with = ("", "")
         self._last_reuse_history_id: int | None = None
         self.refresh_indicator = ft.Text(
@@ -641,7 +641,8 @@ class ScanPanel(ft.Column):
         # 選項在啟動前固定：確認過的版本與背景工作實際寫入的版本是同一個值
         options = self.build_options(dry_run=dry_run)
         self._started_with = (folder, options.version)
-        confirmed = not dry_run and self._mismatch_shown == self._started_with
+        shown, pack_version = self._mismatch_shown or (None, "")
+        confirmed = pack_version if shown == self._started_with else ""
         self._mismatch_shown = None
         self.session = tag_session(
             TaskSession(), "Mod 資料庫掃描", "moddb", page=self._page
@@ -659,7 +660,7 @@ class ScanPanel(ft.Column):
                 folder,
                 options,
                 self.session,
-                allow_version_mismatch=confirmed,
+                confirmed_pack_version=confirmed,
             ),
             name="Mod 資料庫掃描",
             owner="moddb-scan",
@@ -732,7 +733,7 @@ class ScanPanel(ft.Column):
             if status == "ERROR":
                 self._set_status("掃描發生錯誤", "red")
             elif conflict:
-                self._mismatch_shown = self._started_with
+                self._mismatch_shown = (self._started_with, conflict["detected"])
                 self._set_status(version_conflict_text(conflict), "gold")
                 summary = {}
             elif getattr(session, "cancel_requested", False):
