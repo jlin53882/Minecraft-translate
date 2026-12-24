@@ -384,7 +384,7 @@ def walk_nested_archives(
                     )
             except ArchiveBudgetError:
                 raise
-            except (zipfile.BadZipFile, ZipSizeError, OSError, zlib.error) as exc:
+            except _UNREADABLE as exc:
                 if on_nested_error is not None:
                     on_nested_error(nested_label, name, exc)
 

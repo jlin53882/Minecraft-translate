@@ -456,6 +456,58 @@ def test_extraction_browser_discards_a_nested_jar_that_fails_midway(
     assert scanned.skipped_nested[jar] == 1
 
 
+def test_failed_nested_jar_keeps_what_finished_before_it(tmp_path, monkeypatch):
+    """第二層失敗只還原自己；外層與先讀完的同層 jar 合併的內容保留。"""
+    from translation_tool.utils import jar_browser
+
+    original = jar_browser.read_limited
+
+    def read(zf, member, **kwargs):
+        if "/zz/" in getattr(member, "filename", member):
+            raise zlib.error("invalid block type")
+        return original(zf, member, **kwargs)
+
+    monkeypatch.setattr(jar_browser, "read_limited", read)
+    shared = "assets/shared/lang/en_us.json"
+
+    def jar_bytes(key, **others):
+        return _zip_bytes({shared: json.dumps({key: key})} | others)
+
+    broken = jar_bytes("broken", **{"assets/zz/lang/en_us.json": _LANG})
+    outer = jar_bytes(
+        "outer",
+        **{
+            "META-INF/jarjar/a.jar": jar_bytes("a"),
+            "META-INF/jarjar/b.jar": broken,
+            "META-INF/jarjar/c.jar": jar_bytes("c"),
+        },
+    )
+    members = {
+        shared: json.dumps({"direct": "direct"}),
+        "META-INF/jarjar/outer.jar": outer,
+        "META-INF/jarjar/z.jar": broken,
+    }
+    jar = _write(tmp_path / "a.jar", members)
+    scanned = jar_browser.scan_jars(tmp_path, [re.compile("en_us")])
+    assert list(scanned[jar]) == [shared]
+    assert set(json.loads(scanned[jar][shared])) == {"direct", "outer", "a", "c"}
+    assert scanned.entries[jar][0].content == scanned[jar][shared]
+    assert scanned.skipped_nested[jar] == 2
+
+
+def test_encrypted_nested_jar_is_skipped(tmp_path):
+    jar = _write(tmp_path / "a.jar", _addon() | {"assets/good/lang/en_us.json": _LANG})
+    data = bytearray(jar.read_bytes())
+    name = b"META-INF/addon/overlay.jar"
+    data[data.index(name) - 30 + 6] |= 1  # 本機檔頭的加密旗標
+    data[data.rindex(name) - 46 + 8] |= 1  # 中央目錄的加密旗標
+    jar.write_bytes(data)
+    result = scan_jar(jar, ScanOptions("1.21.1"))
+    assert not result.error
+    assert [item.mod_id for item in result.items] == ["good"]
+    assert result.skipped_nested == 1
+
+
 def test_loader_classes_are_not_read_after_all_archives_are_found(
     tmp_path, monkeypatch
 ):

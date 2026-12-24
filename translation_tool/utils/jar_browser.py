@@ -161,6 +161,21 @@ class _JarScanDetails:
 
 
 @dataclass
+class _NestedStart:
+    """開始讀取某個內嵌 jar 時的位置，以及之後被合併取代的既有條目原本的內容。"""
+
+    label: str
+    entries: int
+    collisions: int
+    replaced: dict[int, tuple[str | None, ScannedEntry]] = field(default_factory=dict)
+
+    def keep(self, index: int, text: str | None, entry: ScannedEntry) -> None:
+        """每個既有條目只保留最早的內容；開始讀取後才新增的條目不需要保留。"""
+        if index < self.entries:
+            self.replaced.setdefault(index, (text, entry))
+
+
+@dataclass
 class _ScanAccumulator:
     """Mutable state for one bounded outer-JAR scan."""
 
@@ -172,41 +187,44 @@ class _ScanAccumulator:
     skipped_nested: int = 0
     truncated_nested: int = 0
     loader_unchecked: int = 0  # 判斷內嵌 jar 時讀不到的服務檔或載入類別
-    # 合併前的內容，以及各內嵌 jar 開始讀取時（條目、衝突紀錄、合併）的數量；供失敗時還原
-    _merges: list[tuple[int, str | None, ScannedEntry]] = field(default_factory=list)
-    _starts: dict[str, tuple[int, int, int]] = field(default_factory=dict)
+    # 正在讀取的內嵌 jar，由外到內；讀完的會在讀取下一個同層 jar 時併入上一層
+    _open: list[_NestedStart] = field(default_factory=list)
 
     def replace_entry(
         self, index: int, merged: str | None, entry: ScannedEntry
     ) -> None:
         """以合併後的內容取代既有條目，並保留還原所需的原內容。"""
         old = self.entries[index]
-        self._merges.append((index, self.result[old.logical_path], old))
+        if self._open:
+            self._open[-1].keep(index, self.result[old.logical_path], old)
         self.result[old.logical_path] = merged
         self.entries[index] = entry
 
-    def remember(self, label: str) -> None:
-        """記住開始讀取內嵌 jar ``label`` 時的位置。"""
-        self._starts[label] = (
-            len(self.entries),
-            len(self.collisions),
-            len(self._merges),
-        )
+    def enter_nested(self, label: str, depth: int) -> None:
+        """開始讀取第 ``depth`` 層的內嵌 jar；同層與更深的 jar 此時都已讀完。"""
+        while len(self._open) >= depth:
+            done = self._open.pop()
+            if self._open:
+                for index, (text, entry) in done.replaced.items():
+                    self._open[-1].keep(index, text, entry)
+        self._open.append(_NestedStart(label, len(self.entries), len(self.collisions)))
 
-    def discard(self, label: str) -> None:
+    def discard_nested(self, label: str) -> None:
         """內嵌 jar 讀到一半才失敗：回到讀取之前，不留下標示為略過的內容。"""
-        if label not in self._starts:
-            return
-        entries, collisions, merges = self._starts.pop(label)
-        while len(self._merges) > merges:
-            index, text, entry = self._merges.pop()
-            self.entries[index] = entry
-            self.result[entry.logical_path] = text
-        for entry in self.entries[entries:]:
-            del self.result[entry.logical_path]
-            del self.entry_indexes[entry.logical_path]
-        del self.entries[entries:]
-        del self.collisions[collisions:]
+        if all(start.label != label for start in self._open):
+            return  # 還沒開始讀取就失敗
+        while self._open:
+            start = self._open.pop()
+            for index, (text, entry) in start.replaced.items():
+                self.entries[index] = entry
+                self.result[entry.logical_path] = text
+            for entry in self.entries[start.entries :]:
+                del self.result[entry.logical_path]
+                del self.entry_indexes[entry.logical_path]
+            del self.entries[start.entries :]
+            del self.collisions[start.collisions :]
+            if start.label == label:
+                return
 
 
 def _read_matching_member(
@@ -302,7 +320,7 @@ def _visit_scan_archive(
 
     if depth:
         accumulator.nested_jars += 1
-        accumulator.remember(label)
+        accumulator.enter_nested(label, depth)
     for info in zf.infolist():
         raise_if_cancelled()
         if info.is_dir():
@@ -341,7 +359,7 @@ def _on_scan_nested_error(
     accumulator: _ScanAccumulator, label: str, name: str, exc: BaseException
 ) -> None:
     accumulator.skipped_nested += 1
-    accumulator.discard(label)
+    accumulator.discard_nested(label)
     log_warning("[jar_browser] 略過內嵌 jar %s：%s", label, exc)
 
 
