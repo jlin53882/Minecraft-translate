@@ -39,6 +39,7 @@ from app.views.moddb.formatting import format_count
 from app.views.moddb.operation_summaries import (
     scan_added_text,
     scan_reuse_text,
+    scan_unread_text,
     version_conflict_text,
 )
 from app.views.moddb.version_diff_dialog import VersionDiffDialog
@@ -767,10 +768,8 @@ class ScanPanel(ft.Column):
         self.stat_skip.set_value(format_count(s.get("existing")), delta=preview)
         self.stat_changed.set_value(format_count(s.get("en_changed")), delta=preview)
         self.stat_nolang.set_value(format_count(s.get("jars_without_lang")))
-        skipped = s.get("skipped_nested") or 0
         self.stat_failed.set_value(
-            format_count(s.get("jars_failed")),
-            delta=f"另略過內嵌 jar {skipped:,} 個" if skipped else "",
+            format_count(s.get("jars_failed")), delta=scan_unread_text(s)
         )
         self._apply_reuse_summary(s)
 

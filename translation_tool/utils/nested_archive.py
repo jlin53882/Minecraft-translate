@@ -23,6 +23,12 @@ from translation_tool.utils.zip_safety import (
 )
 
 NESTED_ARCHIVE_DIRS = ("META-INF/jarjar/", "META-INF/jars/")
+# 由模組自己的程式載入、不在標準位置的內嵌 JAR；``META-INF`` 其他位置多半是一般函式庫，
+# 所以只列出確認過含有語系檔的路徑
+SELF_LOADED_ARCHIVES = (
+    # Flux Networks Ultimate Addon
+    "META-INF/fluxnetworks-ultimate-addon/fluxnetworks-overlay.jar",
+)
 MAX_NESTED_ARCHIVE_DEPTH = 3
 
 ArchiveBudget = ZipReadBudget
@@ -63,6 +69,8 @@ def _report_nested_truncation(
 def is_nested_archive_name(name: str) -> bool:
     """回傳名稱是否是一般模組允許遞迴的內嵌 JAR。"""
     normalized = name.replace("\\", "/").lower()
+    if normalized in {path.lower() for path in SELF_LOADED_ARCHIVES}:
+        return True
     return normalized.endswith(".jar") and normalized.startswith(
         tuple(prefix.lower() for prefix in NESTED_ARCHIVE_DIRS)
     )
@@ -193,6 +201,7 @@ def read_archive_member_chain(
 __all__ = [
     "MAX_NESTED_ARCHIVE_DEPTH",
     "NESTED_ARCHIVE_DIRS",
+    "SELF_LOADED_ARCHIVES",
     "is_nested_archive_name",
     "read_archive_member_chain",
     "walk_nested_archives",
