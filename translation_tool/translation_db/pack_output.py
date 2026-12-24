@@ -20,7 +20,7 @@ from collections import defaultdict
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, NamedTuple
 
 from translation_tool.core.format_diagnostics import analyze_format_diagnostics
 from translation_tool.core.source_locale import (
@@ -344,7 +344,7 @@ def _plan_publishable_groups(
     source_issues: Iterable[dict[str, str]],
 ) -> list[_PlannedTranslation]:
     """逐組規劃並驗證來源；不合格的整組記入 ``skipped_groups``，回傳其餘計畫。"""
-    unreadable: dict[str, tuple[str | None, str]] = {}
+    unreadable: dict[str, _UnreadableSource] = {}
     unreadable_files: dict[str, tuple[str, str]] = {}
     for issue in source_issues:
         if issue.get("reason") in _RECOVERED_ISSUES:
@@ -360,7 +360,9 @@ def _plan_publishable_groups(
             target, locale = found
             # 同一目標有多個壞檔時，保留英文來源的那一筆：它一定影響整組
             if target not in unreadable or locale == "en_us":
-                unreadable[target] = (locale, text)
+                unreadable[target] = _UnreadableSource(
+                    locale, text, _may_hold_scripts(issue)
+                )
     groups: dict[str, list[EffectivePackTranslation]] = defaultdict(list)
     names: dict[str, str] = {}
     for item in items:
@@ -452,10 +454,24 @@ def _unreadable_target(
     return target.casefold(), locale_from_source_path(path)
 
 
+class _UnreadableSource(NamedTuple):
+    """掃描時讀不到的來源：語系（資料夾與腳本為 ``None``）、說明、是否可能含有腳本。"""
+
+    locale: str | None
+    text: str
+    may_hold_scripts: bool
+
+
+def _may_hold_scripts(issue: dict[str, str]) -> bool:
+    """讀不到的是腳本，或是可能放有腳本的資料夾。"""
+    path = issue.get("source_archive", "")
+    return path.lower().endswith(".js") or not os.path.isfile(path)
+
+
 def _unreadable_reasons(
     target: str,
     items: list[EffectivePackTranslation],
-    unreadable: dict[str, tuple[str | None, str]],
+    unreadable: dict[str, _UnreadableSource],
 ) -> list[str]:
     """這一組因來源讀不到而不可發布的原因。
 
@@ -473,22 +489,17 @@ def _unreadable_reasons(
         item.origin.source_locale not in {None, "", "en_us"} for item in items
     )
     return [
-        text
-        for path, (locale, text) in unreadable.items()
+        source.text
+        for path, source in unreadable.items()
         if (
             (name == path or name.startswith(f"{path}/"))
-            and (foreign or locale in {None, "en_us"})
+            and (foreign or source.locale in {None, "en_us"})
         )
-        # 來源語系以整個命名空間（或整個任務語系資料夾）為單位選擇：其中一個英文檔讀不到，
-        # 同範圍內改用其他語系的目標都拿錯原文
-        or (
-            foreign
-            and scope is not None
-            and scope == _locale_scope(path)
-            and locale in {None, "en_us"}
-        )
-        # 腳本內的語系文字跨腳本選擇來源語系，讀不到的腳本可能就是英文那一份
-        or (foreign_script and path.startswith("kubejs/") and path.endswith(".js"))
+        # 來源語系以整個命名空間（或整個任務語系資料夾）為單位選擇：先用英文，沒有英文才比較
+        # 各語系的筆數。同範圍內少讀任何一個語系檔，改用其他語系的目標都可能拿錯原文
+        or (foreign and scope is not None and scope == _locale_scope(path))
+        # 腳本內的語系文字跨腳本選擇來源語系，讀不到的腳本或資料夾可能就有英文那一份
+        or (foreign_script and path.startswith("kubejs/") and source.may_hold_scripts)
     ]
 
 

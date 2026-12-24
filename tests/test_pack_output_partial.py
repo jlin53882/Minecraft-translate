@@ -526,13 +526,14 @@ def test_superseded_count_excludes_replacements_dropped_as_mod_provided(
     assert _only_group(report)["superseded"] == 0
 
 
-def test_unreadable_english_blocks_fallback_locales_in_the_same_namespace(
-    pack, db, tmp_path
+@pytest.mark.parametrize("broken", ["en_us", "pt_br"])
+def test_unreadable_locale_blocks_fallback_locales_in_the_same_namespace(
+    pack, db, tmp_path, broken
 ):
-    """來源語系以命名空間為單位選擇：a 的英文檔壞掉時，b 的西班牙文不可當成原文輸出。"""
+    """來源語系以命名空間為單位選擇：a 的英文檔或可能成為來源的語系檔壞掉時，b 不可輸出。"""
     lang = pack / "kubejs/assets/demo"
     for folder, name, text in (
-        ("a", "en_us", "{ broken"),
+        ("a", broken, "{ broken"),
         ("b", "es_es", json.dumps({"demo.b": "Hola amigo"})),
     ):
         path = lang / folder / "lang" / f"{name}.json"
@@ -563,11 +564,25 @@ def _lang_script(pack: Path, name: str, locale: str, text: str) -> Path:
     return path
 
 
-def test_unreadable_script_blocks_fallback_script_texts(pack, db, tmp_path):
-    """讀不到的腳本可能是英文那一份：其他腳本的外語文字不可當成原文輸出。"""
+def test_unreadable_quest_locale_blocks_the_fallback_locale(pack, db, tmp_path):
+    lang = pack / "config/ftbquests/quests/lang"
+    lang.mkdir(parents=True)
+    (lang / "es_es.snbt").write_text('{quest.A1.title:"Hola"}', encoding="utf-8")
+    (lang / "pt_br.snbt").write_text("{ broken", encoding="utf-8")
+    _translate_all(db, pack)
+    report = run_pack_pipeline(db, pack, _options(tmp_path), pack_root=pack)
+    group = _only_group(report.output)
+    assert group["target"] == "config/ftbquests/quests/lang/zh_tw.snbt"
+
+
+@pytest.mark.parametrize("source", ["lang_en.js", "linked"])
+def test_unreadable_script_blocks_fallback_script_texts(pack, db, tmp_path, source):
+    """讀不到的腳本或資料夾可能有英文那一份：其他腳本的外語文字不可當成原文輸出。"""
     _lang_script(pack, "lang_cn", "zh_cn", "你好朋友")
     _translate_all(db, pack)
-    broken = pack / "kubejs/client_scripts/lang_en.js"
+    broken = pack / "kubejs/client_scripts" / source
+    if source == "linked":
+        broken.mkdir()
     issue = {
         "source_archive": str(broken),
         "status": "parse_failed",
@@ -582,7 +597,9 @@ def test_unreadable_script_blocks_fallback_script_texts(pack, db, tmp_path):
         allow_partial=True,
         source_issues=[issue],
     )
-    assert _only_group(report)["target"] == "kubejs/client_scripts/lang_cn.js"
+    targets = [group.target for group in report.skipped_groups]
+    assert "kubejs/client_scripts/lang_cn.js" in targets
+    assert "kubejs/client_scripts/good.js" not in targets
 
 
 def test_same_key_in_another_namespace_is_not_a_replacement(pack, db, tmp_path):
