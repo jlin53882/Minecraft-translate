@@ -240,12 +240,15 @@ def test_declared_provider_is_read_before_the_class_limit(tmp_path):
     ]
 
 
-def test_only_classes_used_by_the_loader_count(tmp_path):
+@pytest.mark.parametrize(
+    "path", ["demo/boot/Helper", "demo/boot/internal/Helper", "demo/util/Helper"]
+)
+def test_only_classes_used_by_the_loader_count(tmp_path, path):
     """載入類別引用的類別算線索；只是放在同一資料夾的類別不算。"""
-    helper = {"demo/boot/Helper.class": _class("/META-INF/addon/overlay.jar")}
+    helper = {f"{path}.class": _class("/META-INF/addon/overlay.jar")}
     unrelated = _addon(mentions="x") | helper
     assert not _keys(_write(tmp_path / "unrelated.jar", unrelated))
-    used = _addon(mentions="x", uses=("demo/boot/Helper", "java/lang/Object")) | helper
+    used = _addon(mentions="x", uses=(path, "java/lang/Object")) | helper
     assert _keys(_write(tmp_path / "used.jar", used)) == ["item.demo.gem"]
 
 

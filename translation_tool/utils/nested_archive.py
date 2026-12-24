@@ -208,8 +208,8 @@ def _self_loaded_archives(
     """模組載入服務自行載入的內嵌 JAR：載入類別的內容寫有該 JAR 檔名的才算。
 
     ``META-INF`` 其他位置也會放一般函式庫，只憑「有載入服務」無法分辨，所以要求載入類別
-    直接提到檔名。載入類別是服務的實作，以及從實作開始逐層引用到的同資料夾類別；只是放在
-    同一資料夾的類別不算。還有 JAR 沒找到依據、又有類別讀不到、不在 archive 內、超過檢查
+    直接提到檔名。載入類別是服務的實作，以及從實作開始逐層引用到、也在這個 archive 內
+    的類別（由近到遠）；只是放在同一資料夾的類別不算。還有 JAR 沒找到依據、又有類別讀不到、不在 archive 內、超過檢查
     上限或同名 JAR 無法分辨時，以 ``on_error`` 回報判斷不完整。
     """
     names = archive.namelist()
@@ -223,7 +223,6 @@ def _self_loaded_archives(
     if not candidates:
         return frozenset()
     providers = _loader_provider_paths(archive, budget, on_error)
-    directories = {path.rpartition("/")[0] for path in providers}
     members = set(names)
     pending = list(dict.fromkeys(providers))
     seen = set(pending)
@@ -253,7 +252,7 @@ def _self_loaded_archives(
         if len(references.found) == len(candidates):
             break  # 都找到了，不再占用掃描的讀取額度
         for other in sorted(used - seen):
-            if other.rpartition("/")[0] in directories and f"{other}.class" in members:
+            if f"{other}.class" in members:
                 seen.add(other)
                 pending.append(other)
     if len(references.found) < len(candidates):
