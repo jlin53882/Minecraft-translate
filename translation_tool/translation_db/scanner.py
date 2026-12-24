@@ -99,7 +99,6 @@ from translation_tool.utils.bounded_executor import bounded_as_completed
 from translation_tool.utils.config_manager import load_config
 from translation_tool.utils.log_unit import log_info, log_warning
 from translation_tool.utils.nested_archive import (
-    nested_name_predicate_for,
     walk_nested_archives,
 )
 from translation_tool.utils.text_processor import (
@@ -983,6 +982,10 @@ def _items_for_group(
     if kind == "lang" and en_member and isinstance(en, dict):
         en = _with_book_literals(zf, budget, en_member, en)
     if not options.translated and en is None:
+        if en_member and options.read_jar_translations:
+            # 英文檔壞掉時譯文檔不會再被讀取；先檢查一次，才能把所有壞檔一起列出
+            for locale in ("zh_tw", "zh_cn"):
+                _read_member_with_padding(zf, budget, members.get(locale), unparsed)
         return []  # 掃描 jar 以原文為準；沒有 en_us 就沒有可匯入的條目
 
     patchouli_context = _patchouli_context_for_member(
@@ -1245,7 +1248,7 @@ def _scan_archive(
             nested_name_predicate=(
                 (lambda name: name.lower().endswith(".jar"))
                 if options.translated
-                else nested_name_predicate_for(zf)
+                else None
             ),
         )
     except ArchiveBudgetError as exc:

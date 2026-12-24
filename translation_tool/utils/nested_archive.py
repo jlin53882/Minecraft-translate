@@ -31,6 +31,9 @@ _LOADER_SERVICE_NAMES = (
     "IDependencyLocator",
 )
 MAX_NESTED_ARCHIVE_DEPTH = 3
+_MAX_SERVICE_BYTES = 64 * 1024
+_MAX_CLASS_BYTES = 1024 * 1024
+_MAX_LOADER_CLASSES = 64
 
 ArchiveBudget = ZipReadBudget
 ArchiveVisit = Callable[
@@ -42,28 +45,21 @@ NestedTruncationHandler = Callable[[str, int], None]
 
 
 def _is_allowed_nested_member(
-    info: zipfile.ZipInfo, nested_name_predicate: NestedNamePredicate | None
+    info: zipfile.ZipInfo, allowed: NestedNamePredicate
 ) -> bool:
-    if info.is_dir():
-        return False
-    if nested_name_predicate is not None:
-        return nested_name_predicate(info.filename)
-    return is_nested_archive_name(info.filename)
+    return not info.is_dir() and allowed(info.filename)
 
 
 def _report_nested_truncation(
     current: zipfile.ZipFile,
     current_label: str,
     depth: int,
-    nested_name_predicate: NestedNamePredicate | None,
+    allowed: NestedNamePredicate,
     on_nested_truncated: NestedTruncationHandler | None,
 ) -> None:
     if on_nested_truncated is None:
         return
-    if any(
-        _is_allowed_nested_member(info, nested_name_predicate)
-        for info in current.infolist()
-    ):
+    if any(_is_allowed_nested_member(info, allowed) for info in current.infolist()):
         on_nested_truncated(current_label, depth)
 
 
@@ -75,29 +71,74 @@ def is_nested_archive_name(name: str) -> bool:
     )
 
 
-def _has_loader_service(archive: zipfile.ZipFile) -> bool:
-    """archive 是否宣告自己的 Forge／NeoForge 模組載入服務。"""
-    return any(
-        name.startswith("META-INF/services/")
-        and name.rsplit(".", 1)[-1] in _LOADER_SERVICE_NAMES
-        for name in archive.namelist()
-    )
+def _loader_class_directories(
+    archive: zipfile.ZipFile, budget: ArchiveBudget
+) -> set[str]:
+    """archive 宣告的 Forge／NeoForge 模組載入服務，其實作類別所在的資料夾。"""
+    directories: set[str] = set()
+    for name in archive.namelist():
+        if (
+            not name.startswith("META-INF/services/")
+            or name.rsplit(".", 1)[-1] not in _LOADER_SERVICE_NAMES
+        ):
+            continue
+        text = read_limited(
+            archive, name, max_bytes=_MAX_SERVICE_BYTES, budget=budget
+        ).decode("utf-8", errors="replace")
+        for line in text.splitlines():
+            provider = line.split("#", 1)[0].strip()
+            if "." in provider:
+                directories.add(provider.rsplit(".", 1)[0].replace(".", "/") + "/")
+    return directories
 
 
-def nested_name_predicate_for(archive: zipfile.ZipFile) -> NestedNamePredicate:
-    """依外層 archive 決定哪些內嵌 JAR 屬於遊戲會載入的模組。
+def _self_loaded_archives(
+    archive: zipfile.ZipFile, budget: ArchiveBudget
+) -> frozenset[str]:
+    """模組載入服務自行載入的內嵌 JAR：載入類別的內容寫有該 JAR 檔名的才算。
 
-    標準位置（``NESTED_ARCHIVE_DIRS``）一律允許；只有宣告載入器服務的 archive 才另外允許
-    ``META-INF`` 其他位置的 JAR，一般模組夾帶的函式庫不會被走訪。
+    ``META-INF`` 其他位置也會放一般函式庫，只憑「有載入服務」無法分辨，所以要求載入類別
+    （服務實作所在的資料夾）直接提到檔名。
     """
-    if not _has_loader_service(archive):
-        return is_nested_archive_name
+    candidates = [
+        name
+        for name in archive.namelist()
+        if name.upper().startswith("META-INF/")
+        and name.lower().endswith(".jar")
+        and not is_nested_archive_name(name)
+    ]
+    if not candidates:
+        return frozenset()
+    directories = _loader_class_directories(archive, budget)
+    classes = [
+        name
+        for name in archive.namelist()
+        if name.endswith(".class") and name[: name.rfind("/") + 1] in directories
+    ]
+    found: set[str] = set()
+    for name in classes[:_MAX_LOADER_CLASSES]:
+        body = read_limited(archive, name, max_bytes=_MAX_CLASS_BYTES, budget=budget)
+        found.update(
+            item for item in candidates if item.rsplit("/", 1)[-1].encode() in body
+        )
+    return frozenset(found)
 
-    def allowed(name: str) -> bool:
-        normalized = name.replace("\\", "/").lower()
-        return normalized.endswith(".jar") and normalized.startswith("meta-inf/")
 
-    return allowed
+def discover_nested_archives(
+    archive: zipfile.ZipFile, budget: ArchiveBudget
+) -> NestedNamePredicate:
+    """決定 archive 內哪些內嵌 JAR 屬於遊戲會載入的模組。
+
+    標準位置（``NESTED_ARCHIVE_DIRS``）一律允許，另外允許由 archive 自己的載入服務載入的
+    JAR；一般函式庫不會被走訪。判斷所需的讀取計入 ``budget``，讀不到時只用標準位置。
+    """
+    try:
+        self_loaded = _self_loaded_archives(archive, budget)
+    except ArchiveBudgetError:
+        raise
+    except (zipfile.BadZipFile, ZipSizeError, OSError, RuntimeError):
+        self_loaded = frozenset()
+    return lambda name: is_nested_archive_name(name) or name in self_loaded
 
 
 def walk_nested_archives(
@@ -123,6 +164,8 @@ def walk_nested_archives(
     「每個 archive + 整棵 tree」安全模型；一般翻譯流程則可以傳入同一份
     budget，讓預掃描與抽取共用累計上限。
 
+    ``nested_name_predicate`` 未指定時，每一層依 ``discover_nested_archives`` 決定要走訪的內嵌 JAR。
+
     損毀或過大的單一內嵌 JAR 會交給 ``on_nested_error`` 後略過；整棵 tree
     的 ``ArchiveBudgetError`` 會往外拋出，讓呼叫端把該 outer JAR 標記為失敗。
     """
@@ -145,17 +188,21 @@ def walk_nested_archives(
         archive_chain: tuple[str, ...],
         current_budget: ArchiveBudget,
     ) -> None:
+        # 每一層 archive 各自判斷，內嵌模組自己宣告的載入服務同樣有效
+        allowed = nested_name_predicate or discover_nested_archives(
+            current, current_budget
+        )
         if depth >= max_depth:
             _report_nested_truncation(
                 current,
                 current_label,
                 depth,
-                nested_name_predicate,
+                allowed,
                 on_nested_truncated,
             )
             return
         for info in current.infolist():
-            if not _is_allowed_nested_member(info, nested_name_predicate):
+            if not _is_allowed_nested_member(info, allowed):
                 continue
             if should_cancel is not None and should_cancel():
                 raise_if_cancelled()
@@ -225,8 +272,8 @@ def read_archive_member_chain(
 __all__ = [
     "MAX_NESTED_ARCHIVE_DEPTH",
     "NESTED_ARCHIVE_DIRS",
+    "discover_nested_archives",
     "is_nested_archive_name",
-    "nested_name_predicate_for",
     "read_archive_member_chain",
     "walk_nested_archives",
 ]

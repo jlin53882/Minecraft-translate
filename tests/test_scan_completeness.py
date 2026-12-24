@@ -69,40 +69,64 @@ def test_valid_lang_has_no_issue(tmp_path):
     assert not result.unparsed_lang and not result.issues
 
 
+def _addon(*, mentions: bytes = b"overlay.jar", service=_SERVICE):
+    """宣告載入服務的外層 jar 內容；``mentions`` 是載入類別常數池裡的文字。"""
+    return {
+        service: "demo.boot.OverlayReader # comment",
+        "demo/boot/OverlayReader.class": b"\xca\xfe\xba\xbe" + mentions,
+        "META-INF/addon/overlay.jar": _nested(),
+    }
+
+
+def _write(path, members):
+    path.write_bytes(_zip_bytes(members))
+    return path
+
+
+def _keys(jar, **options):
+    return [item.key for item in scan_jar(jar, ScanOptions("1.21.1", **options)).items]
+
+
 def test_jar_loaded_by_a_declared_loader_service_is_scanned(tmp_path):
-    jar = _outer_jar(
-        tmp_path / "addon.jar",
-        direct={_SERVICE: "demo.OverlayReader"},
-        nested={"META-INF/addon/overlay.jar": _nested()},
-    )
-    result = scan_jar(jar, ScanOptions("1.21.1"))
+    jar = _write(tmp_path / "addon.jar", _addon())
+    assert _keys(jar) == ["item.demo.gem"]
+    assert not _keys(jar, scan_nested=False)
+
+
+@pytest.mark.parametrize(
+    "members",
+    [
+        _addon(mentions=b"another.jar"),
+        _addon(service="META-INF/services/java.sql.Driver"),
+        {**_addon(), "META-INF/addon/overlay.jar": b"not a zip"},
+    ],
+    ids=["not-mentioned", "other-service", "damaged"],
+)
+def test_other_bundled_jars_are_not_scanned(tmp_path, members):
+    assert not _keys(_write(tmp_path / "addon.jar", members))
+
+
+def test_library_next_to_a_self_loaded_jar_is_not_scanned(tmp_path):
+    members = _addon() | {"META-INF/libs/library.jar": _nested("library")}
+    result = scan_jar(_write(tmp_path / "addon.jar", members), ScanOptions("1.21.1"))
     assert result.nested_jars == 1
-    assert [item.key for item in result.items] == ["item.demo.gem"]
+    assert {item.mod_id for item in result.items} == {"demo"}
 
 
-def test_bundled_library_without_loader_service_is_not_scanned(tmp_path):
-    jar = _outer_jar(
-        tmp_path / "addon.jar",
-        direct={"META-INF/services/java.sql.Driver": "demo.Driver"},
-        nested={"META-INF/libs/library.jar": _nested()},
-    )
-    result = scan_jar(jar, ScanOptions("1.21.1"))
-    assert result.nested_jars == 0 and not result.items
+def test_loader_service_of_a_nested_mod_is_honoured(tmp_path):
+    members = {"META-INF/jarjar/addon.jar": _zip_bytes(_addon())}
+    assert _keys(_write(tmp_path / "outer.jar", members)) == ["item.demo.gem"]
 
 
-def test_loader_service_does_not_open_jars_outside_meta_inf(tmp_path):
-    jar = _outer_jar(
-        tmp_path / "addon.jar",
-        direct={_SERVICE: "demo.OverlayReader"},
-        nested={"data/demo/sample.jar": _nested()},
-    )
-    assert scan_jar(jar, ScanOptions("1.21.1")).nested_jars == 0
+def test_extraction_browser_finds_the_same_jar(tmp_path):
+    from translation_tool.utils.jar_browser import _scan_single_jar_detailed
+
+    jar = _write(tmp_path / "addon.jar", _addon())
+    details = _scan_single_jar_detailed(jar, [r"assets/.+/lang/en_us\.json"])
+    assert "assets/demo/lang/en_us.json" in repr(details)
 
 
-def test_loader_service_nested_scan_can_be_turned_off(tmp_path):
-    jar = _outer_jar(
-        tmp_path / "addon.jar",
-        direct={_SERVICE: "demo.OverlayReader"},
-        nested={"META-INF/addon/overlay.jar": _nested()},
-    )
-    assert not scan_jar(jar, ScanOptions("1.21.1", scan_nested=False)).items
+def test_every_unreadable_language_file_of_a_group_is_reported(tmp_path):
+    names = [f"assets/demo/lang/{name}.json" for name in ("en_us", "zh_tw", "zh_cn")]
+    jar = _outer_jar(tmp_path / "a.jar", direct=dict.fromkeys(names, "{ broken"))
+    assert sorted(scan_jar(jar, ScanOptions("1.21.1")).unparsed_lang) == sorted(names)

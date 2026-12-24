@@ -11,7 +11,7 @@
 
 ### 掃描會指出讀不到的語系檔，並讀取由模組自行載入的內嵌 jar
 - 語系檔存在但不是有效 JSON 時，掃描日誌、內容處置紀錄與失敗統計卡都會列出，不再只顯示整個 jar 成功。
-- 外層 jar 宣告 Forge／NeoForge 模組載入服務時，也讀取 `META-INF` 其他位置的內嵌 jar（例如 Flux Networks Ultimate Addon 的 `fluxnetworks-overlay.jar`）；一般模組夾帶的函式庫維持不讀取。
+- jar 宣告 Forge／NeoForge 模組載入服務，且載入類別直接提到 `META-INF` 其他位置的內嵌 jar 時（例如 Flux Networks Ultimate Addon 的 `fluxnetworks-overlay.jar`），掃描、JAR 提取與預覽都會讀取它；內嵌模組自己的載入服務同樣有效，一般函式庫維持不讀取。
 
 ### 模組資料庫掃描補回需要翻譯的過短字串
 - mods 資料夾掃描的語言檔不再一律略過過短字串：同 jar 的繁中／簡中同鍵有中文譯文，或鍵名語意表示是方向縮寫、運算子、拼句片段（` and `）、時間格式（`%ss`）、常用 UI 字時，照常匯入並保留前後空白。模組譯者保留原文的、同時命中 `skip_terms`／羅馬數字／純數字等其他規則的、`minecraft` 命名空間與翻譯 ZIP 模式都不受影響。
