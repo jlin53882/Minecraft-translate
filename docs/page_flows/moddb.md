@@ -93,7 +93,7 @@ Quests」會透過共用的 pack source scanner 讀取 `kubejs` 與
 config 與 KubeJS script pipeline。
 匯入選項「沿用其他版本已審核的相同譯文」（`reuse_row`，預設開啟）決定掃描完成後是否執行跨版本沿用，結果顯示在統計卡下方的摘要列（`reuse_row_summary`）。
 
-語系檔存在但不是有效 JSON 時，同一個 jar 的其他內容照常匯入，該檔列入內容處置紀錄（`invalid_lang_json`）與掃描日誌，失敗統計卡顯示檔數（`unparsed_lang`）。沒有英文的語系檔只檢查能否解析，用另一份讀取額度；讀不到時記為 `unused_lang_not_checked`，該 jar 列為部分完成並在日誌顯示檔數，不影響同一個 jar 的其他內容。內嵌 jar 只走訪 `META-INF/jarjar/` 與 `META-INF/jars/`；每一層 jar 若宣告 Forge／NeoForge 模組載入服務，且服務實作或它逐層引用的類別寫有 `META-INF` 其他位置某個 jar 的檔名（寫有資料夾時路徑也要相符；同名而無法分辨時不走訪並回報），也走訪該 jar（`discover_nested_archives`，提取流程共用），深度、大小與取消限制相同。
+語系檔存在但不是有效 JSON 時，同一個 jar 的其他內容照常匯入，該檔列入內容處置紀錄（`invalid_lang_json`）與掃描日誌，失敗統計卡顯示檔數（`unparsed_lang`）。沒有英文的語系檔只檢查能否解析，用另一份讀取額度；讀不到時記為 `unused_lang_not_checked`，該 jar 列為部分完成並在日誌顯示檔數，不影響同一個 jar 的其他內容。內嵌 jar 只走訪 `META-INF/jarjar/`、`META-INF/jars/`，以及 `SELF_LOADED_ARCHIVES` 列出的路徑（由模組自己的程式載入、不在標準位置）；掃描、JAR 提取與預覽共用同一份清單。
 
 寫入前 `_check_pack_version` 以 `read_pack_identity` 讀所選資料夾與上一層的模組包描述檔（`manifest.json`、`modrinth.index.json`、`mmc-pack.json`、`minecraftinstance.json`、`instance.cfg`），把名稱、遊戲版本與載入器寫進日誌。遊戲版本與選擇的版本前兩段不同（例如選 26.1、模組包是 1.21.1）時不開啟資料庫也不寫入，摘要帶 `version_conflict`；使用者改選版本，或對同一來源與版本再按一次「開始掃描」才照樣寫入。預覽只記警告。沒有描述檔、描述檔版本互相矛盾或匯入翻譯 ZIP 時不阻擋。
 

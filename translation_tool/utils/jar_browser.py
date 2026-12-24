@@ -124,7 +124,6 @@ class ScanResults(dict):
         self.nested_jars: dict[Path, int] = {}
         self.skipped_nested: dict[Path, int] = {}
         self.truncated_nested: dict[Path, int] = {}
-        self.loader_unchecked: dict[Path, int] = {}
         self.partial_jars: set[Path] = set()
         self.collision_notes: dict[Path, list[str]] = {}
         # Direct assets are merged into one shared output tree.  Freeze the
@@ -155,7 +154,6 @@ class _JarScanDetails:
     nested_jars: int = 0
     skipped_nested: int = 0
     truncated_nested: int = 0
-    loader_unchecked: int = 0  # 判斷內嵌 jar 時讀不到的服務檔或載入類別
     collision_notes: list[str] | None = None
     error: str | None = None
 
@@ -171,7 +169,6 @@ class _ScanAccumulator:
     nested_jars: int = 0
     skipped_nested: int = 0
     truncated_nested: int = 0
-    loader_unchecked: int = 0  # 判斷內嵌 jar 時讀不到的服務檔或載入類別
 
 
 def _read_matching_member(
@@ -260,14 +257,10 @@ def _visit_scan_archive(
     archive_chain: tuple[str, ...],
     archive_budget: ZipReadBudget,
 ) -> bool:
-    """Visit one archive level and record only matching members.
-
-    整個 archive 都讀取成功才記錄，讀到一半失敗的內嵌 jar 不會留下部分內容。
-    """
+    """Visit one archive level and record only matching members."""
 
     if depth:
         accumulator.nested_jars += 1
-    found: list[tuple[str, str | None, bytes, zipfile.ZipInfo]] = []
     for info in zf.infolist():
         raise_if_cancelled()
         if info.is_dir():
@@ -290,8 +283,6 @@ def _visit_scan_archive(
             text = data.decode("utf-8")
         except UnicodeDecodeError:
             text = None
-        found.append((name, text, data if text is None else b"", info))
-    for name, text, data, info in found:
         _record_scan_member(
             accumulator,
             name=name,
@@ -309,13 +300,6 @@ def _on_scan_nested_error(
 ) -> None:
     accumulator.skipped_nested += 1
     log_warning("[jar_browser] 略過內嵌 jar %s：%s", label, exc)
-
-
-def _on_scan_loader_error(
-    accumulator: _ScanAccumulator, label: str, name: str, exc: BaseException
-) -> None:
-    accumulator.loader_unchecked += 1
-    log_warning("[jar_browser] 無法檢查內嵌模組的載入宣告 %s：%s", label, exc)
 
 
 def _on_scan_nested_truncated(
@@ -457,7 +441,6 @@ def _scan_single_jar_detailed(
                 budget_factory=partial(_reuse_scan_budget, budget),
                 on_nested_error=partial(_on_scan_nested_error, accumulator),
                 on_nested_truncated=partial(_on_scan_nested_truncated, accumulator),
-                on_loader_error=partial(_on_scan_loader_error, accumulator),
                 scan_nested=scan_nested,
             )
     except zipfile.BadZipFile:
@@ -491,7 +474,6 @@ def _scan_single_jar_detailed(
         nested_jars=accumulator.nested_jars,
         skipped_nested=accumulator.skipped_nested,
         truncated_nested=accumulator.truncated_nested,
-        loader_unchecked=accumulator.loader_unchecked,
         collision_notes=accumulator.collisions,
     )
 
@@ -599,12 +581,7 @@ def scan_jars(
                 results.nested_jars[jar_path] = details.nested_jars
                 results.skipped_nested[jar_path] = details.skipped_nested
                 results.truncated_nested[jar_path] = details.truncated_nested
-                results.loader_unchecked[jar_path] = details.loader_unchecked
-                if (
-                    details.skipped_nested
-                    or details.truncated_nested
-                    or details.loader_unchecked
-                ):
+                if details.skipped_nested or details.truncated_nested:
                     results.partial_jars.add(jar_path)
                 if details.collision_notes:
                     results.collision_notes[jar_path] = details.collision_notes

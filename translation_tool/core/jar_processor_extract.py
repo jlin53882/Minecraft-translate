@@ -913,9 +913,6 @@ def run_extraction_process_impl(
         truncated_nested = getattr(all_scan_results, "truncated_nested", {}).get(
             partial_jar, 0
         )
-        unchecked = getattr(all_scan_results, "loader_unchecked", {}).get(
-            partial_jar, 0
-        )
         yield {
             "progress": extraction_progress_start,
             "current": 0,
@@ -923,7 +920,6 @@ def run_extraction_process_impl(
             "log": (
                 f"[WARNING] 部分掃描 {partial_jar.name}："
                 f"略過 nested={skipped_nested}，深度截斷={truncated_nested}"
-                + (f"，載入宣告讀不到={unchecked}" if unchecked else "")
             ),
         }
     for failed_jar in failed_jars:

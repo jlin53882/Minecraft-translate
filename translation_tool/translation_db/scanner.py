@@ -99,6 +99,7 @@ from translation_tool.utils.bounded_executor import bounded_as_completed
 from translation_tool.utils.config_manager import load_config
 from translation_tool.utils.log_unit import log_info, log_warning
 from translation_tool.utils.nested_archive import (
+    is_nested_archive_name,
     walk_nested_archives,
 )
 from translation_tool.utils.safe_json_loader import loads_game_json
@@ -160,8 +161,6 @@ class JarResult:
     cancelled: bool = False
     notes: list[str] = field(default_factory=list)  # 略過內嵌 jar 的原因（供日誌顯示）
     invalid_books: list[str] = field(default_factory=list)
-    # 判斷內嵌 jar 時讀不到的服務檔或載入類別：可能有內嵌模組沒被找到
-    loader_unchecked: list[str] = field(default_factory=list)
     unparsed_lang: list[str] = field(default_factory=list)  # 存在但無法解析的語系檔
     unchecked_lang: list[str] = field(
         default_factory=list
@@ -1174,7 +1173,6 @@ def _scan_archive(
 ) -> None:
     """讀取一個 archive（含內嵌 jar）。安全上限（單一成員、archive、整棵樹）超過時設定 ``result.error``。"""
 
-    items_before: dict[str, int] = {}  # 各內嵌 jar 開始讀取前已有的項目數
     check_tree = ZipReadBudget(label=label)
     check_tree.max_bytes = _UNUSED_CHECK_BYTES
 
@@ -1187,7 +1185,6 @@ def _scan_archive(
     ) -> bool:
         if current_depth:
             result.nested_jars += 1
-        items_before[current_label] = len(result.items)
         names = current.namelist()
         groups = _group_members(names, options, dir_names)
         patchouli_contexts: dict[str, PatchouliContext] = {}
@@ -1274,9 +1271,6 @@ def _scan_archive(
 
     def on_nested_error(child_label: str, name: str, exc: BaseException) -> None:
         result.skipped_nested += 1
-        if child_label in items_before:
-            # 讀到一半才失敗：已取出的項目一併捨棄，才不會匯入標示為略過的內容
-            del result.items[items_before[child_label] :]
         result.notes.append(f"略過內嵌 jar {child_label}：{_reason(exc)}")
         result.issues.append(
             {
@@ -1286,22 +1280,6 @@ def _scan_archive(
                 "status": "excluded",
                 "reason": "nested_archive_read_failed",
                 "detail": _reason(exc),
-            }
-        )
-
-    def on_loader_error(member_label: str, name: str, exc: BaseException) -> None:
-        result.loader_unchecked.append(member_label)
-        result.notes.append(
-            f"無法檢查內嵌模組的載入宣告 {member_label}：{_reason(exc)}"
-        )
-        result.issues.append(
-            {
-                "source_archive": label,
-                "source_member": member_label,
-                "kind": "nested_archive",
-                "status": "pending",
-                "reason": "nested_loader_unreadable",
-                "detail": f"可能有內嵌模組沒被找到：{_reason(exc)}",
             }
         )
 
@@ -1331,13 +1309,12 @@ def _scan_archive(
             max_depth=MAX_NESTED_DEPTH,
             on_nested_error=on_nested_error,
             on_nested_truncated=on_nested_truncated,
-            on_loader_error=on_loader_error,
             archive_max_bytes=MAX_FILE_BYTES,
             scan_nested=options.scan_nested,
             nested_name_predicate=(
                 (lambda name: name.lower().endswith(".jar"))
                 if options.translated
-                else None
+                else is_nested_archive_name
             ),
         )
     except ArchiveBudgetError as exc:
@@ -1432,10 +1409,6 @@ def _progress(
             details.append(f"截斷 {result.truncated_nested} 個超過深度上限的內嵌 jar")
         if result.sniff_incomplete:
             details.append("Book sniff 讀取預算耗盡，僅保留已確認的項目")
-        if result.loader_unchecked:
-            details.append(
-                f"{len(result.loader_unchecked)} 個載入宣告讀不到，可能有內嵌模組沒被找到"
-            )
         if result.unparsed_lang:
             details.append(f"{len(result.unparsed_lang)} 個語系檔無法解析")
         if result.unchecked_lang:
@@ -1456,7 +1429,6 @@ def _is_partial_result(result: JarResult) -> bool:
         or result.sniff_incomplete
         or result.unparsed_lang
         or result.unchecked_lang
-        or result.loader_unchecked
     )
 
 

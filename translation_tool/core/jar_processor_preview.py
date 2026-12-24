@@ -97,9 +97,8 @@ def _collect_sniffed_preview_matches(
         _kind: str,
         _archive_chain: tuple[str, ...],
         _budget: ZipReadBudget,
-    ) -> Callable[[], None]:
-        match = (member, zf.getinfo(member).file_size)
-        return lambda: matches.append(match)
+    ) -> None:
+        matches.append((member, zf.getinfo(member).file_size))
 
     def claimed(name: str) -> bool:
         return _is_preview_claimed(
@@ -133,7 +132,6 @@ def _preview_error_result(jar_name: str, jar_size: int, details: Any) -> dict[st
         "partial": False,
         "skipped_nested": details.skipped_nested,
         "truncated_nested": details.truncated_nested,
-        "loader_unchecked": details.loader_unchecked,
         "sniff_incomplete": False,
     }
 
@@ -152,18 +150,12 @@ def _build_preview_result(
     skipped_nested = details.skipped_nested
     truncated_nested = details.truncated_nested
     sniff_incomplete = bool(sniff_status and sniff_status.incomplete)
-    partial = bool(
-        skipped_nested
-        or truncated_nested
-        or sniff_incomplete
-        or details.loader_unchecked
-    )
+    partial = bool(skipped_nested or truncated_nested or sniff_incomplete)
     status = {
         "error": None,
         "partial": partial,
         "skipped_nested": skipped_nested,
         "truncated_nested": truncated_nested,
-        "loader_unchecked": details.loader_unchecked,
         "sniff_incomplete": sniff_incomplete,
     }
     if mode == "dual":
@@ -476,7 +468,6 @@ def preview_extraction_generator_impl(
                     "jar": result["jar"],
                     "skipped_nested": result.get("skipped_nested", 0),
                     "truncated_nested": result.get("truncated_nested", 0),
-                    "loader_unchecked": result.get("loader_unchecked", 0),
                     "sniff_incomplete": result.get("sniff_incomplete", False),
                 }
             )

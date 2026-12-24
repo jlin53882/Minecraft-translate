@@ -11,7 +11,7 @@
 
 ### 掃描會指出讀不到的語系檔，並讀取由模組自行載入的內嵌 jar
 - 語系檔存在但不是有效 JSON 時，掃描日誌、內容處置紀錄與失敗統計卡都會列出，不再只顯示整個 jar 成功。
-- jar 宣告 Forge／NeoForge 模組載入服務，且載入類別直接提到 `META-INF` 其他位置的內嵌 jar 時（例如 Flux Networks Ultimate Addon 的 `fluxnetworks-overlay.jar`），掃描、JAR 提取與預覽都會讀取它；內嵌模組自己的載入服務同樣有效，一般函式庫維持不讀取。
+- 掃描、JAR 提取與預覽會讀取 Flux Networks Ultimate Addon 自行載入的 `fluxnetworks-overlay.jar`；其他不在標準位置的內嵌 jar 維持不讀取。
 
 ### KubeJS／FTB 流水線可明確選擇部分輸出
 - 精靈新增「允許部分輸出」（預設關閉，未勾選時任何來源有問題仍整批不發布）。勾選後，有問題的目標檔整組略過並列出原因與下一步，其餘通過驗證的內容發布到「輸出目錄-partial」，不覆蓋上一份完整輸出。
