@@ -1,0 +1,615 @@
+"""overlay 部分輸出：有問題的目標檔整組略過，其餘照常驗證並另存到 ``-partial``。"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from app.views.kubejs_ftb_pipeline_view import _partial_output_lines
+from translation_tool.translation_db.pack_output import (
+    PackOutputError,
+    export_pack_overlay,
+)
+from translation_tool.translation_db.pack_pipeline import (
+    PackPipelineOptions,
+    run_pack_pipeline,
+)
+from translation_tool.translation_db.pack_sources import scan_pack_sources
+from translation_tool.translation_db.repository import TranslationDB
+from translation_tool.utils.cancellation import TaskCancelled, cancel_scope
+
+VERSION = "1.21.1"
+_COMPONENT = (
+    '{\\"text\\": \\"Click here\\", \\"clickEvent\\": '
+    '{\\"action\\": \\"change_page\\", \\"value\\": \\"1A\\"}}'
+)
+
+
+@pytest.fixture
+def pack(tmp_path: Path) -> Path:
+    root = tmp_path / "pack"
+    for name, text in (("good", "Good tip"), ("bad", "Bad tip")):
+        script = root / f"kubejs/client_scripts/{name}.js"
+        script.parent.mkdir(parents=True, exist_ok=True)
+        script.write_text(
+            "ItemEvents.tooltip(event => {\n"
+            f"  event.add('demo:{name}', Text.of('{text}'));\n"
+            "});\n",
+            encoding="utf-8",
+        )
+    chapters = root / "config/ftbquests/quests/chapters"
+    chapters.mkdir(parents=True)
+    (chapters / "one.snbt").write_text('{id:"one",title:"Quest one"}', encoding="utf-8")
+    return root
+
+
+@pytest.fixture
+def db(tmp_path: Path):
+    database = TranslationDB(tmp_path / "translation.db")
+    yield database
+    database.close()
+
+
+def _translate_all(db: TranslationDB, pack: Path) -> None:
+    db.ingest(VERSION, scan_pack_sources(pack, VERSION).items)
+    for (entry_id,) in db._conn.execute("SELECT id FROM entry").fetchall():
+        db.save_manual(entry_id, f"譯文{entry_id}", propagate=False)
+
+
+def _files(root: Path) -> set[str]:
+    return {
+        path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file()
+    }
+
+
+def _only_group(report) -> dict:
+    assert len(report.skipped_groups) == 1
+    return report.skipped_groups[0].as_dict()
+
+
+def test_default_mode_still_rejects_everything(pack, db, tmp_path):
+    _translate_all(db, pack)
+    (pack / "kubejs/client_scripts/bad.js").unlink()
+    with pytest.raises(PackOutputError):
+        export_pack_overlay(db, pack, VERSION, tmp_path / "out")
+    assert not (tmp_path / "out").exists()
+    assert not (tmp_path / "out-partial").exists()
+
+
+@pytest.mark.parametrize(
+    ("damage", "category"),
+    [
+        (lambda path: path.unlink(), "source_missing"),
+        (
+            lambda path: path.write_text("// changed", encoding="utf-8"),
+            "source_changed",
+        ),
+    ],
+)
+def test_partial_skips_only_the_broken_target(pack, db, tmp_path, damage, category):
+    _translate_all(db, pack)
+    complete = export_pack_overlay(
+        db, pack, VERSION, tmp_path / "out", allow_partial=True
+    )
+    assert complete.status == "complete"
+    before = _files(tmp_path / "out")
+
+    damage(pack / "kubejs/client_scripts/bad.js")
+    report = export_pack_overlay(
+        db, pack, VERSION, tmp_path / "out", allow_partial=True
+    )
+
+    partial = tmp_path / "out-partial"
+    assert report.status == "partial"
+    assert report.output_root == str(partial)
+    group = _only_group(report)
+    assert group["category"] == category
+    assert group["target"] == "kubejs/client_scripts/bad.js"
+    assert group["entries"] == 1
+    assert group["next_step"]
+    files = _files(partial)
+    assert "kubejs/client_scripts/good.js" in files
+    assert "config/ftbquests/quests/chapters/one.snbt" in files
+    assert "kubejs/client_scripts/bad.js" not in files
+    # 上一份完整輸出不受影響，部分輸出的標記檔寫明狀態與原因
+    assert _files(tmp_path / "out") == before
+    marker = json.loads(
+        (partial / ".minecraft-translate-overlay.json").read_text(encoding="utf-8")
+    )
+    assert marker["status"] == "partial"
+    assert marker["skipped_groups"][0]["category"] == category
+
+
+def test_sources_sharing_one_target_are_skipped_together(pack, db, tmp_path):
+    lang = pack / "config/ftbquests/quests/lang/en_us"
+    lang.mkdir(parents=True)
+    (lang / "a.snbt").write_text('{quest.A1.title:"Alpha title"}', encoding="utf-8")
+    (lang / "b.snbt").write_text('{quest.B1.title:"Beta title"}', encoding="utf-8")
+    _translate_all(db, pack)
+    from translation_tool.translation_db.pack_output import overlay_target_path
+
+    targets = {
+        overlay_target_path("ftb_quest_lang", f"lang/en_us/{name}.snbt")
+        for name in ("a", "b")
+    }
+    (lang / "b.snbt").unlink()
+    report = export_pack_overlay(
+        db, pack, VERSION, tmp_path / "out", allow_partial=True
+    )
+    skipped = {group.target for group in report.skipped_groups}
+    assert skipped <= targets
+    assert skipped
+    published = _files(tmp_path / "out-partial")
+    assert not skipped & published
+    assert (targets - skipped) <= published
+
+
+def test_text_already_written_by_another_file_is_counted_as_superseded(
+    pack, db, tmp_path
+):
+    quests = pack / "config/ftbquests/quests/lang"
+    (quests / "en_us/chapters").mkdir(parents=True)
+    split = quests / "en_us/chapters/a.snbt"
+    split.write_text('{quest.A1.title:"Alpha title"}', encoding="utf-8")
+    db.ingest(VERSION, scan_pack_sources(pack, VERSION).items)
+    split.unlink()
+    (quests / "en_us.snbt").write_text(
+        '{quest.A1.title:"Alpha title"}', encoding="utf-8"
+    )
+    _translate_all(db, pack)
+
+    report = export_pack_overlay(
+        db, pack, VERSION, tmp_path / "out", allow_partial=True
+    )
+    group = _only_group(report)
+    assert group["category"] == "source_missing"
+    assert (group["entries"], group["superseded"]) == (1, 1)
+
+
+def test_component_json_field_stays_untranslated_and_is_listed(pack, db, tmp_path):
+    chapter = pack / "config/ftbquests/quests/chapters/one.snbt"
+    chapter.write_text(
+        f'{{id:"one",title:"Quest one",description:["{_COMPONENT}"]}}',
+        encoding="utf-8",
+    )
+    _translate_all(db, pack)
+    with pytest.raises(PackOutputError, match="ftb_component_json_unsupported"):
+        export_pack_overlay(db, pack, VERSION, tmp_path / "out")
+
+    report = export_pack_overlay(
+        db, pack, VERSION, tmp_path / "out", allow_partial=True
+    )
+    assert report.status == "partial"
+    assert not report.skipped_groups
+    assert len(report.untranslated_fields) == 1
+    # 管線先掃描過來源時，試寫與重掃描的暫存副本不可再記成另一筆
+    scanned = export_pack_overlay(
+        db,
+        pack,
+        VERSION,
+        tmp_path / "out",
+        allow_partial=True,
+        dry_run=True,
+        source_issues=scan_pack_sources(pack, VERSION).issues,
+    )
+    assert scanned.untranslated_fields == report.untranslated_fields
+    assert str(tmp_path) not in scanned.untranslated_fields[0]
+    text = (
+        tmp_path / "out-partial/config/ftbquests/quests/chapters/one.snbt"
+    ).read_text(encoding="utf-8")
+    assert "Click here" in text
+    assert "譯文" in text
+
+
+def test_all_targets_skipped_is_a_failure_with_reasons(pack, db, tmp_path):
+    _translate_all(db, pack)
+    for path in [*pack.rglob("*.js"), *pack.rglob("*.snbt")]:
+        path.unlink()
+    with pytest.raises(PackOutputError, match="沒有可發布的內容") as caught:
+        export_pack_overlay(db, pack, VERSION, tmp_path / "out", allow_partial=True)
+    assert caught.value.report.status == "empty"
+    assert len(caught.value.report.skipped_groups) == 3
+    assert not (tmp_path / "out-partial").exists()
+
+
+def test_group_failing_verification_is_isolated(pack, db, tmp_path, monkeypatch):
+    from translation_tool.translation_db import pack_output
+
+    _translate_all(db, pack)
+    original = pack_output._verify_stage_with_rescan
+
+    def verify(root, stage, version, plans, report, **kwargs):
+        original(root, stage, version, plans, report, **kwargs)
+        if (stage / "kubejs/client_scripts/bad.js").exists():
+            report.unapplied.append("bad.js 重掃描不一致")
+
+    monkeypatch.setattr(pack_output, "_verify_stage_with_rescan", verify)
+    report = export_pack_overlay(
+        db, pack, VERSION, tmp_path / "out", allow_partial=True
+    )
+    group = _only_group(report)
+    assert group["category"] == "verify_failed"
+    assert group["reasons"] == ["bad.js 重掃描不一致"]
+    assert "kubejs/client_scripts/good.js" in _files(tmp_path / "out-partial")
+
+
+def test_cancel_and_publish_failure_leave_no_partial_output(
+    pack, db, tmp_path, monkeypatch
+):
+    from translation_tool.translation_db import pack_output
+
+    _translate_all(db, pack)
+    (pack / "kubejs/client_scripts/bad.js").unlink()
+    with cancel_scope(lambda: True), pytest.raises(TaskCancelled):
+        export_pack_overlay(db, pack, VERSION, tmp_path / "out", allow_partial=True)
+
+    def fail(*_args, **_kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(pack_output, "_publish_stage", fail)
+    with pytest.raises(PackOutputError, match="disk full"):
+        export_pack_overlay(db, pack, VERSION, tmp_path / "out", allow_partial=True)
+    assert {path.name for path in tmp_path.iterdir()} == {"pack"} | {
+        p.name for p in tmp_path.glob("translation.db*")
+    }
+
+
+def test_unowned_partial_directory_is_not_overwritten(pack, db, tmp_path):
+    _translate_all(db, pack)
+    (pack / "kubejs/client_scripts/bad.js").unlink()
+    foreign = tmp_path / "out-partial"
+    foreign.mkdir()
+    (foreign / "mine.txt").write_text("keep", encoding="utf-8")
+    with pytest.raises(PackOutputError):
+        export_pack_overlay(db, pack, VERSION, tmp_path / "out", allow_partial=True)
+    assert _files(foreign) == {"mine.txt"}
+
+
+def _options(tmp_path: Path, **overrides) -> PackPipelineOptions:
+    values = {
+        "version": VERSION,
+        "dry_run": False,
+        "publish": True,
+        "output_root": str(tmp_path / "out"),
+        "run_workspace": str(tmp_path / "runs"),
+        "allow_partial": True,
+        **overrides,
+    }
+    return PackPipelineOptions(**values)
+
+
+def test_pipeline_reports_partial_and_lists_unreadable_source(pack, db, tmp_path):
+    _translate_all(db, pack)
+    broken = pack / "kubejs/assets/demo/lang/en_us.json"
+    broken.parent.mkdir(parents=True)
+    broken.write_text("{ not json", encoding="utf-8")
+
+    report = run_pack_pipeline(db, pack, _options(tmp_path), pack_root=pack)
+
+    assert report.state == "partial"
+    assert report.output_published
+    # 資料庫沒有這個檔案的條目，仍要列成「來源檔讀不到」，而不是一個未翻欄位
+    group = _only_group(report.output)
+    assert group["category"] == "source_unreadable"
+    assert group["target"] == "kubejs/assets/demo/lang/en_us.json"
+    assert "json_parse_failed" in group["reasons"][0]
+    assert report.output.untranslated_fields == []
+    assert (tmp_path / "out-partial").is_dir()
+    assert not (tmp_path / "out").exists()
+    manifest = json.loads(Path(report.manifest_path).read_text(encoding="utf-8"))
+    assert manifest["steps"]["output"]["state"] == "partial"
+
+
+def test_pipeline_records_reasons_when_nothing_can_be_published(pack, db, tmp_path):
+    _translate_all(db, pack)
+    for path in [*pack.rglob("*.js"), *pack.rglob("*.snbt")]:
+        path.unlink()
+    with pytest.raises(PackOutputError):
+        run_pack_pipeline(db, pack, _options(tmp_path), pack_root=pack)
+    issues = next((tmp_path / "runs").rglob("format_issues.json"))
+    output = json.loads(issues.read_text(encoding="utf-8"))["output"]
+    assert {group["category"] for group in output["skipped_groups"]} == {
+        "source_missing"
+    }
+    diff = json.loads((issues.parent / "writeback_diff.json").read_text("utf-8"))
+    assert diff["published"] is False
+
+
+def test_partial_preview_writes_nothing(pack, db, tmp_path):
+    _translate_all(db, pack)
+    (pack / "kubejs/client_scripts/bad.js").unlink()
+    report = run_pack_pipeline(
+        db, pack, _options(tmp_path, dry_run=True, publish=False), pack_root=pack
+    )
+    assert report.output.status == "partial"
+    assert not (tmp_path / "out-partial").exists()
+
+
+def test_summary_text_distinguishes_partial_from_nothing_published():
+    group = {"category": "source_missing", "entries": 5, "superseded": 2}
+    partial = _partial_output_lines({"status": "partial", "skipped_groups": [group]})
+    assert "部分輸出，不是完整翻譯" in partial
+    assert "來源檔不存在 1 檔；3 筆譯文沒有輸出" in partial
+    empty = _partial_output_lines({"status": "empty", "skipped_groups": [group]})
+    assert "未產生輸出" in empty
+    assert _partial_output_lines({"status": "complete"}) == ""
+
+
+def _lang(pack: Path, name: str, text: str) -> Path:
+    path = pack / f"kubejs/assets/demo/lang/{name}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def test_unreadable_english_source_does_not_publish_another_locale(pack, db, tmp_path):
+    """en_us 壞掉時掃描會改用其他語系；拿它當原文輸出不可靠，整個目標都不發布。"""
+    _lang(pack, "en_us", "{ not json")
+    _lang(pack, "es_es", '{"demo.tip": "Un consejo"}')
+    _translate_all(db, pack)
+    report = run_pack_pipeline(db, pack, _options(tmp_path), pack_root=pack)
+    group = _only_group(report.output)
+    assert group["category"] == "source_unreadable"
+    assert group["target"] == "kubejs/assets/demo/lang/zh_tw.json"
+    assert any("json_parse_failed" in reason for reason in group["reasons"])
+
+
+def test_unreadable_other_locale_keeps_the_english_based_target(pack, db, tmp_path):
+    """任務語系會讀取所有語系檔；英文正常時，其他語系的壞檔不影響輸出。"""
+    lang = pack / "config/ftbquests/quests/lang"
+    lang.mkdir(parents=True)
+    (lang / "en_us.snbt").write_text('{quest.A1.title:"Alpha"}', encoding="utf-8")
+    (lang / "de_de.snbt").write_text("{ broken", encoding="utf-8")
+    _translate_all(db, pack)
+    report = run_pack_pipeline(db, pack, _options(tmp_path), pack_root=pack)
+    assert not report.output.skipped_groups
+    assert "config/ftbquests/quests/lang/zh_tw.snbt" in _files(tmp_path / "out-partial")
+
+
+def test_unsafe_source_path_skips_only_its_own_target(pack, db, tmp_path, monkeypatch):
+    """已匯入的來源檔後來變成連結：仍拒絕讀取，但不連累其他目標。"""
+    from translation_tool.translation_db import pack_output
+
+    _translate_all(db, pack)
+    original = pack_output._is_reparse_point
+    monkeypatch.setattr(
+        pack_output,
+        "_is_reparse_point",
+        lambda path: Path(path).name == "bad.js" or original(path),
+    )
+    report = export_pack_overlay(
+        db, pack, VERSION, tmp_path / "out", allow_partial=True
+    )
+    group = _only_group(report)
+    assert group["target"] == "kubejs/client_scripts/bad.js"
+    assert group["category"] == "source_changed"
+    assert "kubejs/client_scripts/good.js" in _files(tmp_path / "out-partial")
+
+
+def test_unowned_complete_directory_does_not_block_a_partial_export(pack, db, tmp_path):
+    _translate_all(db, pack)
+    foreign = tmp_path / "out"
+    foreign.mkdir()
+    (foreign / "mine.txt").write_text("keep", encoding="utf-8")
+    with pytest.raises(PackOutputError, match="未受管內容"):  # 沒有問題時要寫進這裡
+        export_pack_overlay(db, pack, VERSION, foreign, allow_partial=True)
+    (pack / "kubejs/client_scripts/bad.js").unlink()
+    report = export_pack_overlay(db, pack, VERSION, foreign, allow_partial=True)
+    assert report.status == "partial"
+    assert _files(foreign) == {"mine.txt"}
+
+
+def test_source_read_error_skips_only_its_own_target(pack, db, tmp_path, monkeypatch):
+    from translation_tool.translation_db import pack_output
+
+    _translate_all(db, pack)
+    original = pack_output._validate_sources
+
+    def validate(root, plans, report):
+        if any(plan.item.origin.source_path.endswith("bad.js") for plan in plans):
+            raise PermissionError("拒絕存取")
+        original(root, plans, report)
+
+    monkeypatch.setattr(pack_output, "_validate_sources", validate)
+    report = export_pack_overlay(
+        db, pack, VERSION, tmp_path / "out", allow_partial=True
+    )
+    group = _only_group(report)
+    assert group["category"] == "source_unreadable"
+    assert "拒絕存取" in group["reasons"][0]
+    assert "kubejs/client_scripts/good.js" in _files(tmp_path / "out-partial")
+
+
+def test_superseded_count_excludes_replacements_that_fail_verification(
+    pack, db, tmp_path, monkeypatch
+):
+    from translation_tool.translation_db import pack_output
+
+    quests = pack / "config/ftbquests/quests/lang"
+    (quests / "en_us/chapters").mkdir(parents=True)
+    split = quests / "en_us/chapters/a.snbt"
+    split.write_text('{quest.A1.title:"Alpha title"}', encoding="utf-8")
+    db.ingest(VERSION, scan_pack_sources(pack, VERSION).items)
+    split.unlink()
+    (quests / "en_us.snbt").write_text(
+        '{quest.A1.title:"Alpha title"}', encoding="utf-8"
+    )
+    _translate_all(db, pack)
+    original = pack_output._verify_stage_with_rescan
+
+    def verify(root, stage, version, plans, report, **kwargs):
+        original(root, stage, version, plans, report, **kwargs)
+        if any(plan.item.key.endswith("quest.A1.title") for plan in plans):
+            report.unapplied.append("任務語系檔重掃描不一致")
+
+    monkeypatch.setattr(pack_output, "_verify_stage_with_rescan", verify)
+    report = export_pack_overlay(
+        db, pack, VERSION, tmp_path / "out", allow_partial=True
+    )
+    groups = [group.as_dict() for group in report.skipped_groups]
+    assert sorted(group["category"] for group in groups) == [
+        "source_missing",
+        "verify_failed",
+    ]
+    assert [group["superseded"] for group in groups] == [0, 0]
+
+
+def test_recovered_source_warning_is_not_an_untranslated_field(pack, db, tmp_path):
+    chapter = pack / "config/ftbquests/quests/chapters/one.snbt"
+    chapter.write_text('{id:"one",title:"Quest one"}}', encoding="utf-8")
+    _translate_all(db, pack)
+    result = scan_pack_sources(pack, VERSION)
+    assert [issue["reason"] for issue in result.issues] == [
+        "snbt_trailing_braces_ignored"
+    ]
+    report = export_pack_overlay(
+        db,
+        pack,
+        VERSION,
+        tmp_path / "out",
+        allow_partial=True,
+        source_issues=result.issues,
+    )
+    assert report.untranslated_fields == []
+    assert report.output_root == str(tmp_path / "out")
+
+
+def test_partial_mode_skips_lm_translation_when_a_source_is_unreadable(
+    pack, db, tmp_path
+):
+    from dataclasses import replace
+
+    _translate_all(db, pack)
+    chapter = pack / "config/ftbquests/quests/chapters/one.snbt"
+    chapter.write_text("{id:", encoding="utf-8")
+    calls = []
+
+    def runner(*args):
+        calls.append(args)
+        return {"status": "DONE"}
+
+    options = replace(_options(tmp_path), translate_missing=True)
+    report = run_pack_pipeline(
+        db, pack, options, pack_root=pack, translation_runner=runner
+    )
+    assert calls == []
+    assert report.output is not None and report.output.skipped_groups
+
+
+def test_superseded_count_excludes_replacements_dropped_as_mod_provided(
+    pack, db, tmp_path, monkeypatch
+):
+    from translation_tool.translation_db import pack_output
+
+    quests = pack / "config/ftbquests/quests/lang"
+    (quests / "en_us/chapters").mkdir(parents=True)
+    split = quests / "en_us/chapters/a.snbt"
+    split.write_text('{quest.A1.title:"Alpha title"}', encoding="utf-8")
+    db.ingest(VERSION, scan_pack_sources(pack, VERSION).items)
+    split.unlink()
+    (quests / "en_us.snbt").write_text(
+        '{quest.A1.title:"Alpha title"}', encoding="utf-8"
+    )
+    _translate_all(db, pack)
+    monkeypatch.setattr(
+        pack_output,
+        "_drop_mod_provided",
+        lambda _db, _root, _version, plans, _report, _progress, **_kwargs: [
+            plan for plan in plans if not plan.item.key.endswith("quest.A1.title")
+        ],
+    )
+    report = export_pack_overlay(
+        db, pack, VERSION, tmp_path / "out", allow_partial=True
+    )
+    assert _only_group(report)["superseded"] == 0
+
+
+@pytest.mark.parametrize("broken", ["en_us", "pt_br"])
+def test_unreadable_locale_blocks_fallback_locales_in_the_same_namespace(
+    pack, db, tmp_path, broken
+):
+    """來源語系以命名空間為單位選擇：a 的英文檔或可能成為來源的語系檔壞掉時，b 不可輸出。"""
+    lang = pack / "kubejs/assets/demo"
+    for folder, name, text in (
+        ("a", broken, "{ broken"),
+        ("b", "es_es", json.dumps({"demo.b": "Hola amigo"})),
+    ):
+        path = lang / folder / "lang" / f"{name}.json"
+        path.parent.mkdir(parents=True)
+        path.write_text(text, encoding="utf-8")
+    result = scan_pack_sources(pack, VERSION)
+    _translate_all(db, pack)
+    report = export_pack_overlay(
+        db,
+        pack,
+        VERSION,
+        tmp_path / "out",
+        allow_partial=True,
+        source_issues=result.issues,
+    )
+    assert _only_group(report)["target"] == "kubejs/assets/demo/b/lang/zh_tw.json"
+    assert not (tmp_path / "out-partial/kubejs/assets").exists()
+
+
+def _lang_script(pack: Path, name: str, locale: str, text: str) -> Path:
+    path = pack / f"kubejs/client_scripts/{name}.js"
+    path.write_text(
+        f"ClientEvents.lang('{locale}', event => {{\n"
+        f"  event.add('demo', 'demo.key', '{text}');\n"
+        "});\n",
+        encoding="utf-8",
+    )
+    return path
+
+
+def test_unreadable_quest_locale_blocks_the_fallback_locale(pack, db, tmp_path):
+    lang = pack / "config/ftbquests/quests/lang"
+    lang.mkdir(parents=True)
+    (lang / "es_es.snbt").write_text('{quest.A1.title:"Hola"}', encoding="utf-8")
+    (lang / "pt_br.snbt").write_text("{ broken", encoding="utf-8")
+    _translate_all(db, pack)
+    report = run_pack_pipeline(db, pack, _options(tmp_path), pack_root=pack)
+    group = _only_group(report.output)
+    assert group["target"] == "config/ftbquests/quests/lang/zh_tw.snbt"
+
+
+@pytest.mark.parametrize("source", ["lang_en.js", "linked"])
+def test_unreadable_script_blocks_fallback_script_texts(pack, db, tmp_path, source):
+    """讀不到的腳本或資料夾可能有英文那一份：其他腳本的外語文字不可當成原文輸出。"""
+    _lang_script(pack, "lang_cn", "zh_cn", "你好朋友")
+    _translate_all(db, pack)
+    broken = pack / "kubejs/client_scripts" / source
+    if source == "linked":
+        broken.mkdir()
+    issue = {
+        "source_archive": str(broken),
+        "status": "parse_failed",
+        "reason": "read_failed",
+        "detail": "x",
+    }
+    report = export_pack_overlay(
+        db,
+        pack,
+        VERSION,
+        tmp_path / "out",
+        allow_partial=True,
+        source_issues=[issue],
+    )
+    targets = [group.target for group in report.skipped_groups]
+    assert "kubejs/client_scripts/lang_cn.js" in targets
+    assert "kubejs/client_scripts/good.js" not in targets
+
+
+def test_same_key_in_another_namespace_is_not_a_replacement(pack, db, tmp_path):
+    for name in ("one", "two"):
+        path = pack / f"kubejs/assets/{name}/lang/en_us.json"
+        path.parent.mkdir(parents=True)
+        path.write_text('{"same.key": "Same text"}', encoding="utf-8")
+    _translate_all(db, pack)
+    (pack / "kubejs/assets/one/lang/en_us.json").unlink()
+    report = export_pack_overlay(
+        db, pack, VERSION, tmp_path / "out", allow_partial=True
+    )
+    assert _only_group(report)["superseded"] == 0

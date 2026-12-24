@@ -126,6 +126,10 @@ class KubejsFtbWizard:
                 kit.hint_text(
                     "關閉後掃描來源時不讀 zh_cn 語系檔，只用 en_us 與 zh_tw；預設值在設定頁「翻譯與處理設定」。"
                 ),
+                view.allow_partial,
+                kit.hint_text(
+                    "關閉時任何來源有問題就不發布。開啟後略過有問題的檔案，其餘輸出到「輸出目錄-partial」，並列出每個略過檔案的原因。"
+                ),
                 view.lm_db_options.card,
             ],
             spacing=12,
@@ -142,6 +146,7 @@ class KubejsFtbWizard:
             ("來源類型", _source_label(view)),
             ("LM 翻譯待處理", "開啟" if view.translate_missing.value else "未啟用"),
             ("讀取 zh_cn", "開啟" if view.read_zh_cn.value else "關閉"),
+            ("允許部分輸出", "開啟" if view.allow_partial.value else "關閉"),
             ("翻譯資料庫", _db_label(view)),
             ("Overlay 輸出目錄", view.output_field.value or "—"),
         ]

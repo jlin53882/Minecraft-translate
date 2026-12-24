@@ -20,9 +20,11 @@ from typing import Any
 from translation_tool.core.translation_status import translation_stop_reason
 from translation_tool.translation_db.models import IngestStats, ScanItem
 from translation_tool.translation_db.pack_output import (
+    PackOutputError,
     PackOutputReport,
     export_pack_overlay,
     overlay_target_path,
+    source_is_unreadable,
 )
 from translation_tool.translation_db.pack_sources import (
     PackScanResult,
@@ -38,7 +40,11 @@ from translation_tool.translation_db.schema import (
     KIND_KUBEJS_SCRIPT,
 )
 from translation_tool.utils.app_paths import get_data_root
-from translation_tool.utils.cancellation import TaskCancelled, raise_if_cancelled
+from translation_tool.utils.cancellation import (
+    TaskCancelled,
+    cancel_scope,
+    raise_if_cancelled,
+)
 
 PACK_KINDS = frozenset(
     {KIND_KUBEJS_LANG, KIND_KUBEJS_SCRIPT, KIND_FTB_QUEST_LANG, KIND_FTB_QUESTS}
@@ -67,6 +73,8 @@ class PackPipelineOptions:
     run_workspace: str | None = None
     translate_missing: bool = False
     read_zh_cn: bool = True  # False：掃描來源時不讀 zh_cn 語系檔
+    # True：來源有問題的目標檔略過並列出原因，其餘發布到 <output_root>-partial
+    allow_partial: bool = False
 
     def __post_init__(self) -> None:
         if self.scan_mode not in {"full", "incremental"}:
@@ -225,7 +233,12 @@ def run_pack_pipeline(
     )
     _raise_if_cancelled(session)
     _block_publish_with_issues(db, options, report, result, session, started, run_id)
-    _export_requested_output(db, root, options, result.pack_scope, report, session)
+    try:
+        _export_requested_output(db, root, options, report, session)
+    except PackOutputError as exc:
+        if exc.report is not None:
+            _record_failed_output(exc.report, report, options, result, db, session)
+        raise
     return _complete_pipeline(report, options, result, db, session, started, run_id)
 
 
@@ -255,8 +268,16 @@ def _run_translation_phase(
         return
     if db is None:
         raise PackPipelineError("LM 翻譯需要資料庫")
-    if report.issues:
+    if _blocking_issues(options, report):
         _log(session, f"⏭️ [{run_id}] 來源有問題，跳過 LM 翻譯；請先處理掃描問題")
+        return
+    if any(source_is_unreadable(issue) for issue in report.issues):
+        # 部分輸出會略過受影響的目標；翻譯是依模組選取條目，無法排除它們，所以整個不執行
+        _log(
+            session,
+            f"⏭️ [{run_id}] 有來源檔讀不到，跳過 LM 翻譯（避免以其他語系的原文翻譯）；"
+            "仍會輸出可發布的內容",
+        )
         return
     if translation_runner is None:
         raise PackPipelineError("LM 翻譯已啟用，但未提供共用翻譯服務入口")
@@ -300,7 +321,7 @@ def _block_publish_with_issues(
     started: float,
     run_id: str,
 ) -> None:
-    if not options.publish or not report.issues:
+    if not options.publish or not _blocking_issues(options, report):
         return
     report.state = "blocked"
     report.elapsed_sec = time.perf_counter() - started
@@ -319,17 +340,50 @@ def _block_publish_with_issues(
     )
 
 
+def _blocking_issues(
+    options: PackPipelineOptions, report: PackPipelineReport
+) -> list[dict[str, str]]:
+    """會阻止發布的問題；部分輸出時，來源檔層級的問題改由輸出階段逐檔略過。"""
+    if not options.allow_partial:
+        return report.issues
+    return [
+        issue
+        for issue in report.issues
+        if issue.get("status") == "translation_failed"
+        or issue.get("reason") == "source_missing"
+    ]
+
+
+def _record_failed_output(
+    output: PackOutputReport,
+    report: PackPipelineReport,
+    options: PackPipelineOptions,
+    result: PackScanResult,
+    db: TranslationDB | None,
+    session,
+) -> None:
+    """部分輸出沒有任何內容可發布時，仍寫下逐檔原因供 manifest 與畫面摘要使用。"""
+    report.output = output
+    report.state = "failed"
+    report.manifest_path = _write_run_manifest(report, options, result, db=db)
+    _log(
+        session,
+        f"⛔ [{report.run_id}] 沒有可發布的內容；逐檔原因見 {report.manifest_path}",
+    )
+    if session is not None:
+        session.set_summary(report.as_dict())
+
+
 def _export_requested_output(
     db: TranslationDB | None,
     root: Path,
     options: PackPipelineOptions,
-    scope: str,
     report: PackPipelineReport,
     session,
 ) -> None:
     output_started = time.perf_counter()
     if options.output_root and db is not None:
-        report.output = _export_output(db, root, options, scope, session)
+        report.output = _export_output(db, root, options, report, session)
     elif options.publish:
         raise PackPipelineError("發布 overlay 需要輸出路徑與資料庫")
     report.timing_sec["output"] = time.perf_counter() - output_started
@@ -356,7 +410,11 @@ def _complete_pipeline(
     started: float,
     run_id: str,
 ) -> PackPipelineReport:
-    report.state = "done" if not report.issues else "done_with_warnings"
+    partial = report.output is not None and report.output.status == "partial"
+    if partial:
+        report.state = "partial"
+    else:
+        report.state = "done" if not report.issues else "done_with_warnings"
     report.elapsed_sec = time.perf_counter() - started
     report.timing_sec["total"] = report.elapsed_sec
     try:
@@ -536,23 +594,28 @@ def _export_output(
     db: TranslationDB,
     root: Path,
     options: PackPipelineOptions,
-    scope: str,
+    pipeline_report: PackPipelineReport,
     session,
 ) -> PackOutputReport:
     output = Path(options.output_root).expanduser().resolve()
     # 預覽與發布走同一條驗證路徑（規劃、來源驗證、寫入暫存、重掃描）；
     # 發布不需要先另外預覽一次，驗證通過後才會把 stage 換進輸出目錄。
-    report = export_pack_overlay(
-        db,
-        root,
-        options.version,
-        output,
-        pack_scope=scope,
-        dry_run=not options.publish,
-        allowed_kinds=_selected_pack_kinds(options),
-        progress=lambda message: _log(session, message),
-    )
+    with cancel_scope(lambda: bool(getattr(session, "cancel_requested", False))):
+        report = export_pack_overlay(
+            db,
+            root,
+            options.version,
+            output,
+            pack_scope=pipeline_report.pack_scope,
+            dry_run=not options.publish,
+            allowed_kinds=_selected_pack_kinds(options),
+            progress=lambda message: _log(session, message),
+            allow_partial=options.allow_partial,
+            source_issues=pipeline_report.issues,
+        )
     label = "發布完成" if options.publish else "預覽完成"
+    if report.status == "partial":
+        label = f"部分{label}"
     _log(
         session,
         f"📋 overlay {label}：候選 {report.entries_considered:,} 筆，"
@@ -748,6 +811,10 @@ def _format_issue_report(
             "conflicts": list(output.conflicts) if output else [],
             "stale_sources": list(output.stale_sources) if output else [],
             "unapplied": list(output.unapplied) if output else [],
+            "skipped_groups": [group.as_dict() for group in output.skipped_groups]
+            if output
+            else [],
+            "untranslated_fields": list(output.untranslated_fields) if output else [],
         },
     }
 
@@ -761,7 +828,9 @@ def _writeback_diff_report(output: PackOutputReport | None) -> dict[str, Any]:
         "reparsed": output.entries_reparsed if output else 0,
         "rescan_verified": output.entries_rescan_verified if output else 0,
         "files_written": output.files_written if output else 0,
-        "published": bool(output and not output.dry_run and output.ok),
+        "published": bool(
+            output and not output.dry_run and output.ok and output.status != "empty"
+        ),
     }
 
 
@@ -818,7 +887,9 @@ def _output_step_state(output: PackOutputReport | None) -> str:
         return "skipped"
     if output.dry_run:
         return "preview"
-    return "published" if output.ok else "failed"
+    if output.status in {"failed", "empty"}:
+        return "failed"
+    return "partial" if output.status == "partial" else "published"
 
 
 def _retryable_issues(report: PackPipelineReport) -> list[dict[str, str]]:
