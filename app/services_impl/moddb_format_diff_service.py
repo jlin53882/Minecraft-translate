@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from translation_tool.core.format_diagnostics import (
+    ADVISORY_LABELS,
     FormatDiagnostic,
     FormatDiagnosticsResult,
     FormatSpan,
@@ -27,6 +28,11 @@ from translation_tool.core.printf_contract import (
     default_sample_value,
     simulate_printf,
 )
+from translation_tool.translation_db.quality import (
+    SourcePairComparison,
+    compare_source_pair,
+    issues_for_keys,
+)
 
 
 def compare_format_diff(
@@ -44,6 +50,7 @@ def compare_format_diff(
 
 
 __all__ = [
+    "ADVISORY_LABELS",
     "FormatDiagnostic",
     "FormatDiagnosticsResult",
     "FormatDiffIssue",
@@ -52,10 +59,13 @@ __all__ = [
     "FormatTokenOccurrence",
     "PrintfContract",
     "PrintfParse",
+    "SourcePairComparison",
     "analyze_format_diagnostics",
     "compare_format_diff",
+    "compare_source_pair",
     "default_sample_value",
     "diagnostic_action",
     "format_token_label",
+    "issues_for_keys",
     "simulate_printf",
 ]

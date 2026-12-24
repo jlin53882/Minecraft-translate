@@ -20,6 +20,8 @@ from collections.abc import Callable
 
 from PIL import Image, ImageDraw
 
+from translation_tool.utils.texture_image import open_texture
+
 DISPLAY_PX = 128
 """輸出 PNG 的邊長（像素）；UI 以 1:1 顯示，避免任何縮放模糊。"""
 
@@ -118,8 +120,7 @@ def _encode(image: Image.Image) -> bytes:
 
 def render_flat(png: bytes, *, tint: str | None = None) -> bytes:
     """渲染一般物品／方塊貼圖：取首格、補邊、染色、整數倍最近鄰放大。"""
-    with Image.open(io.BytesIO(png)) as source:
-        image = first_frame(source.convert("RGBA"))
+    image = first_frame(open_texture(io.BytesIO(png)))
     return _encode(_to_canvas(apply_tint(image, tint)))
 
 
@@ -169,8 +170,7 @@ def render_isometric(
     """以頂面／左面（東）／右面（北）貼圖合成等角方塊預覽。"""
     faces = []
     for data, tint in zip((top, left, right), tints, strict=True):
-        with Image.open(io.BytesIO(data)) as source:
-            faces.append(apply_tint(first_frame(source.convert("RGBA")), tint))
+        faces.append(apply_tint(first_frame(open_texture(io.BytesIO(data))), tint))
     canvas = Image.new("RGBA", (DISPLAY_PX, DISPLAY_PX), (0, 0, 0, 0))
     # up 面：u 向東、v 向南；NW 角為原點
     placements = (

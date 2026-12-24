@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import sqlite3
 
-from app.services_impl.moddb_format_diff_service import analyze_format_diagnostics
 from app.ui.design import C
 from app.ui.snack import show_snack
 from app.views.moddb import entry_writes
@@ -122,12 +121,7 @@ def _apply_current_panel_result(
     panel, entry, text: str, message: str, shadow, flagged_batch: int
 ) -> bool:
     """回傳是否已交給父層的背景快照重畫（呼叫端不必再更新編輯區）。"""
-    if (
-        not shadow
-        and not analyze_format_diagnostics(
-            entry.en_us, text, kind=entry.kind
-        ).has_issues
-    ):
+    if not shadow and not entry_writes.blocking_format_issues(entry, text):
         # 新譯文沒生效、或仍與原文的特殊字元不一致時，問題還在，不能移出待處理清單
         panel._resolve_flagged(entry.id, flagged_batch)
     same_entry = panel.selected is not None and panel.selected.id == entry.id

@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from app import icon_index
+from translation_tool.utils.safe_json_loader import loads_game_json
 
 
 def test_saved_index_is_invalidated_when_jar_metadata_changes(tmp_path, monkeypatch):
@@ -167,7 +168,7 @@ def test_json_lang_parser_preserves_string_punctuation_with_comments_and_trailin
         "}\n"
     )
 
-    assert icon_index.loads_lang_json(content) == {
+    assert loads_game_json(content) == {
         "item.demo": "Use ,} symbol",
         "item.other": "A,]B",
         "item.escaped": escaped_value,

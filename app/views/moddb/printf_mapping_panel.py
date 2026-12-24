@@ -67,6 +67,7 @@ class PrintfMappingPanel:
     def __init__(self, on_change: Callable[[], None] | None = None) -> None:
         self._on_change = on_change
         self._result: FormatDiagnosticsResult | None = None
+        self._compared_with = ""
         self._values: dict[int, str | int | float | bool] = {}
         self._built_for: FormatDiagnosticsResult | None = None
         # 已展開的區塊（「order:原文」「grades」）；換到另一筆結果時清空
@@ -95,8 +96,15 @@ class PrintfMappingPanel:
     def contract(self) -> PrintfContract | None:
         return None if self._result is None else self._result.printf_contract
 
-    def update(self, result: FormatDiagnosticsResult) -> None:
-        """記下最新的診斷結果；收合時不建立任何內容。"""
+    def update(
+        self, result: FormatDiagnosticsResult, *, compared_with: str = ""
+    ) -> None:
+        """記下最新的診斷結果；收合時不建立任何內容。
+
+        ``compared_with``：條目有兩份原文時，這裡只比對其中一份，填該原文的名稱；差異只列為
+        單一原文的比對結果，不稱為硬錯誤（整體結論由檢視器上方的摘要顯示）。
+        """
+        self._compared_with = compared_with
         self._result = result
         contract = result.printf_contract
         # 只有 ``%n``／``%%`` 的文字也要能看模擬預覽（換行、字面百分號與它們的硬錯誤）
@@ -189,9 +197,8 @@ class PrintfMappingPanel:
         }
         return default_sample_value(conversions, index)
 
-    @staticmethod
     def _status_line(
-        result: FormatDiagnosticsResult, contract: PrintfContract
+        self, result: FormatDiagnosticsResult, contract: PrintfContract
     ) -> ft.Text:
         hard = contract.status == "mismatch" or any(
             item.category == "placeholder" and item.identifier.startswith("%")
@@ -201,14 +208,24 @@ class PrintfMappingPanel:
         if hard and contract.status != "mismatch":
             text = "百分號或參數 token 不一致（硬錯誤）"
         color = C.RED if hard else (C.GOLD if contract.status == "uncertain" else C.EM)
+        if self._compared_with:
+            text = (
+                f"只和「{self._compared_with}」比對：{text.replace('（硬錯誤）', '')}"
+            )
+            color = C.GOLD if hard else color
         return ft.Text(text, size=12.5, weight=ft.FontWeight.W_500, color=color)
 
     def _grade_lines(
         self, result: FormatDiagnosticsResult, *, expanded: bool
     ) -> list[ft.Control]:
         """硬錯誤與參數提示：前 MAX_GRADE_LINES 項逐行上色，其餘可展開成單一文字。"""
+        heading, tone = (
+            (f"與「{self._compared_with}」的差異", C.GOLD)
+            if self._compared_with
+            else ("硬錯誤", C.RED)
+        )
         entries = [
-            (f"硬錯誤：{item.summary}", C.RED)
+            (f"{heading}：{item.summary}", tone)
             for item in result.diagnostics
             if item.category == "placeholder" and item.identifier.startswith("%")
         ]
