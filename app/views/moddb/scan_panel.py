@@ -730,12 +730,12 @@ class ScanPanel(ft.Column):
         if status in ("DONE", "ERROR"):
             summary = snap.get("summary") or {}
             conflict = summary.get("version_conflict")
-            if status == "ERROR":
-                self._set_status("掃描發生錯誤", "red")
-            elif conflict:
+            if conflict:
                 self._mismatch_shown = (self._started_with, conflict["detected"])
                 self._set_status(version_conflict_text(conflict), "gold")
                 summary = {}
+            elif status == "ERROR":
+                self._set_status("掃描發生錯誤", "red")
             elif getattr(session, "cancel_requested", False):
                 self._set_status("已取消", "gold")
             elif summary.get("dry_run"):

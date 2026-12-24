@@ -51,6 +51,7 @@ def _scan(folder, version, **kwargs):
 def test_conflicting_version_is_not_written(db_path, tmp_path, sub):  # noqa: F811
     root = _pack(tmp_path / "pack")
     snap, logs = _scan(root / sub, "26.1")
+    assert snap["status"].upper() == "ERROR"  # 任務紀錄不可顯示為已完成
     assert snap["summary"]["version_conflict"] == {
         "selected": "26.1",
         "detected": "1.21.1",

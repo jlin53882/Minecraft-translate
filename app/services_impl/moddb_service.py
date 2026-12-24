@@ -539,6 +539,7 @@ def _check_pack_version(
             }
         }
     )
+    session.set_error()  # 沒有掃描：任務紀錄不可顯示為已完成
     return False
 
 
