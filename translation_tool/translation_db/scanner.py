@@ -1168,7 +1168,8 @@ def _scan_archive(
 ) -> None:
     """讀取一個 archive（含內嵌 jar）。安全上限（單一成員、archive、整棵樹）超過時設定 ``result.error``。"""
 
-    check_tree = ZipReadBudget(max_bytes=_UNUSED_CHECK_BYTES, label=label)
+    check_tree = ZipReadBudget(label=label)
+    check_tree.max_bytes = _UNUSED_CHECK_BYTES
 
     def visit_archive(
         current: zipfile.ZipFile,
