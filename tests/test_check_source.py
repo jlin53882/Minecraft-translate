@@ -941,3 +941,29 @@ def test_entry_rows_wait_for_a_running_write(db):
         assert not done.wait(0.2)
     assert done.wait(5)
     worker.join()
+
+
+@pytest.mark.parametrize("quality_pass_only", [True, False])
+def test_bulk_review_does_not_sync_versions_whose_format_check_differs(
+    db, quality_pass_only
+):
+    """兩個版本的外語原文與譯文相同，但舊版的推定英文多一個參數：只審核格式一致的條目時不同步。"""
+    other = "1.20.1"
+    for version, english in ((VERSION, "Rejected %d files"), (other, "Rejected %d %s")):
+        items = [
+            _lang("k.sync", english),
+            *_kubejs("k.sync", "Rejeitados %d arquivos", "已拒絕 %d 個檔案"),
+        ]
+        db.ingest(version, items)
+    plan = db.preview_bulk_review(
+        VERSION,
+        None,
+        kind=KIND_KUBEJS_LANG,
+        quality_pass_only=quality_pass_only,
+        propagate=True,
+    )
+    assert len(plan.candidates) == 1
+    result = db.execute_bulk_review(plan, actor="測試")
+    synced = 0 if quality_pass_only else 1
+    assert (result.reviewed, result.synced) == (1, synced)
+    assert sum(info[1] for info in plan.sibling_info) == synced
