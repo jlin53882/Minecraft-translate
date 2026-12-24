@@ -347,24 +347,25 @@ def _rules_are_current(candidate: Mapping[str, Any]) -> bool:
     return candidate["_history_rules"] == smart_review_rules_fingerprint()
 
 
+_HistoryIndex = dict[tuple[Any, ...], list[Mapping[str, Any]]]
+
+
 def _group_historical_candidates(
     historical_candidates: Sequence[Mapping[str, Any]],
     *,
     provider: str | None,
     model: str | None,
     include_context: bool,
-) -> tuple[dict[tuple[Any, ...], list[Mapping[str, Any]]], set[tuple[Any, ...]]]:
-    """建立可重用歷史的 fingerprint 索引，並回傳因規則不同而不可重用的 fingerprint。"""
-    grouped: dict[tuple[Any, ...], list[Mapping[str, Any]]] = {}
-    outdated: set[tuple[Any, ...]] = set()
+) -> tuple[_HistoryIndex, _HistoryIndex]:
+    """建立歷史的 fingerprint 索引：可重用的，以及因校對規則不同而不可重用的。"""
+    grouped: _HistoryIndex = {}
+    outdated: _HistoryIndex = {}
     for candidate in historical_candidates:
         if not _history_matches_request(candidate, provider=provider, model=model):
             continue
         fingerprint = payload_fingerprint(candidate, include_context=include_context)
-        if _rules_are_current(candidate):
-            grouped.setdefault(fingerprint, []).append(candidate)
-        elif _candidate_result(candidate, 0) is not None:
-            outdated.add(fingerprint)
+        index = grouped if _rules_are_current(candidate) else outdated
+        index.setdefault(fingerprint, []).append(candidate)
     return grouped, outdated
 
 
@@ -432,7 +433,15 @@ def plan_new_smart_review(
             invalidated += 1
 
         if result is None:
-            rules_changed += fingerprint in outdated_rules
+            # 只計入規則沒變就會重用的項目；依目前選項本來就要重跑的不算規則造成
+            rules_changed += (
+                _choose_historical_result(
+                    outdated_rules.get(fingerprint, []),
+                    snapshot.ordinal,
+                    skip_valid_history=skip_valid_history,
+                )[0]
+                is not None
+            )
             to_process.append(snapshot)
             continue
 

@@ -64,11 +64,13 @@ def _run(store: SmartReviewHistoryStore, decision: str, status: str = "completed
     return run_id
 
 
-def _plan(candidates, mode=SmartReviewPlanMode.EXACT_EXECUTION):
+def _plan(
+    candidates, mode=SmartReviewPlanMode.EXACT_EXECUTION, skip_valid_history=True
+):
     return plan_new_smart_review(
         [_snapshot()],
         candidates,
-        skip_valid_history=True,
+        skip_valid_history=skip_valid_history,
         history_runs_consulted=1,
         mode=mode,
     )
@@ -157,3 +159,17 @@ def test_fingerprint_follows_the_prompt_text(monkeypatch):
     assert before == compute() and len(before) == 64
     monkeypatch.setattr(smart_review_rules, "SMART_REVIEW_SYSTEM_PROMPT", "改版")
     assert compute() != before
+
+
+def test_results_resent_by_choice_are_not_counted_as_rules_changed(
+    tmp_path, monkeypatch
+):
+    """關閉「略過已校對」時，沒有建議的歷史本來就會重送，不是規則改變造成的。"""
+    store = SmartReviewHistoryStore(tmp_path / "r.db")
+    _set_rules(monkeypatch, "old")
+    _run(store, "no_change")
+    _set_rules(monkeypatch, "new")
+    candidates = store.recent_candidate_payloads()[1]
+    assert _plan(candidates).rules_changed_count == 1
+    plan = _plan(candidates, skip_valid_history=False)
+    assert (plan.actual_ai_count, plan.rules_changed_count) == (1, 0)
