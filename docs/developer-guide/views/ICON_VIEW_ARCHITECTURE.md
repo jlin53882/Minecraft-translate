@@ -174,5 +174,6 @@ app/views/icon_preview_row.py             ← 單列（圖示 + 翻譯欄位）
 - 挑選順序：model（item／block／blockstate）→ 同名貼圖（item／block／mob_effect）。texture 優先序 `layer0, front, all, side, top, end, …`，`particle` 最後。
 - 完整方塊（原版 `cube_all`／`cube_column`／`orientable` 等模板或單一 16×16×16 element）使用頂／東／北三面合成等角預覽；其他模型為平面貼圖。
 - 缺少原版 client JAR 時，非原版命名空間的貼圖只在整包恰有一個同名檔案時採用；原版貼圖不猜測（顯示佔位圖）。
-- 預建索引建置：同一 key 出現在多個 JAR 時取 JAR 名稱排序最前者；冷載入則每個 JAR 的項目各自解析；lang JSON 容許註解、結尾逗號與原始控制字元。
+- 貼圖一律由 `translation_tool/utils/texture_image.py` 的 `open_texture` 開啟：只接受 PNG，解碼前先檢查尺寸，超過 `MAX_TEXTURE_PIXELS`（4096×4096）或不是 PNG 時不解碼，改顯示佔位圖並記錄警告。
+- 預建索引建置：同一 key 出現在多個 JAR 時取 JAR 名稱排序最前者；冷載入則每個 JAR 的項目各自解析；lang JSON 容許註解、結尾逗號與原始控制字元（`safe_json_loader.loads_game_json`，與 Mod DB 掃描、語系合併共用）。
 - 版本：`entries_cache._CACHE_VERSION` 與索引檔 `version` 變更會使舊快取內的 icon 失效。

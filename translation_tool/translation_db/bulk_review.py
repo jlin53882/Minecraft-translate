@@ -10,8 +10,13 @@ import hashlib
 import json
 import sqlite3
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import replace
 
+from translation_tool.translation_db.check_source import (
+    LOCALE_SELECTED_KINDS,
+    check_sources_for_entries,
+)
 from translation_tool.translation_db.content_identity import (
     pack_scope_of,
     same_content_sql,
@@ -22,7 +27,9 @@ from translation_tool.translation_db.models import (
     BulkReviewResult,
     EntryFilter,
     QualityFilter,
+    ReviewPreviewItem,
 )
+from translation_tool.translation_db.quality import compare_source_pair
 from translation_tool.translation_db.sql_helpers import translation_review_sql
 
 _ID_CHUNK = 5000
@@ -232,11 +239,63 @@ class BulkReviewMixin:
             if row[6] and row[6].strip()
         )
 
+    def _format_blocked_siblings(
+        self,
+        conn: sqlite3.Connection,
+        rows: Iterable[tuple[int, str, str, str]],
+    ) -> set[int]:
+        """``(條目, 種類, 原文, 將寫入的譯文)`` 中，以自己版本的推定英文檢查時不算格式一致的條目。
+
+        推定英文因版本而異，所選版本一致不代表其他版本也一致；其他種類的條目原文相同，
+        結果必定與所選版本相同，不必重查。
+        """
+        rows = [row for row in rows if row[1] in LOCALE_SELECTED_KINDS]
+        if not rows or not self.has_source_locale:  # type: ignore[attr-defined]
+            return set()
+        sources = check_sources_for_entries(conn, ((row[0], row[1]) for row in rows))
+        blocked: set[int] = set()
+        for entry_id, kind, stored, text in rows:
+            checked = sources.get(entry_id, (None, ""))[0]
+            if not checked or checked == stored:
+                continue
+            pair = compare_source_pair(stored, checked, text, kind=kind)
+            if pair is None or "consistent" not in pair.statuses():
+                blocked.add(entry_id)
+        return blocked
+
+    def _without_blocked_siblings(
+        self,
+        conn: sqlite3.Connection,
+        candidate: BulkReviewCandidate,
+        preview: Sequence[ReviewPreviewItem],
+    ) -> list[ReviewPreviewItem]:
+        """只審核格式一致的條目時，格式結果不同的其他版本不一起標記為已審核。"""
+        ids = [
+            item.entry_id
+            for item in preview
+            if item.included and item.entry_id != candidate.entry_id
+        ]
+        rows = conn.execute(
+            "SELECT id, kind, en_us FROM entry "
+            "WHERE id IN (SELECT value FROM json_each(?))",
+            (json.dumps(ids),),
+        ).fetchall()
+        blocked = self._format_blocked_siblings(
+            conn, ((int(r[0]), r[1], r[2] or "", candidate.zh_tw) for r in rows)
+        )
+        return [
+            replace(item, included=False, reason="此版本的格式檢查結果不同")
+            if item.entry_id in blocked
+            else item
+            for item in preview
+        ]
+
     def _bulk_review_sibling_info(
         self,
         candidates: Sequence[BulkReviewCandidate],
         version: str,
         *,
+        quality_pass_only: bool = False,
         conn: sqlite3.Connection | None = None,
         progress: Callable[[int, int], None] | None = None,
     ) -> tuple[tuple[int, int, int, str], ...]:
@@ -255,7 +314,7 @@ class BulkReviewMixin:
         sql = (
             "SELECT e.id, e2.id, f.zh_tw, f2.zh_tw, f2.source, m.zh_tw, "
             f"{manual_review}, {revision}, f2.checker, {effective_review}, "
-            f"{effective_revision}, f.source "
+            f"{effective_revision}, f.source, e2.kind, e2.en_us "
             "FROM entry e JOIN effective f ON f.entry_id = e.id "
             f"JOIN entry e2 ON {same_content_sql('e', 'e2')} "
             "AND e2.mc_version <> ? "
@@ -275,10 +334,20 @@ class BulkReviewMixin:
                 if conn is not None
                 else self._q(sql, params)
             )
+            blocked: set[int] = set()
+            if quality_pass_only:
+                with self._lock:  # type: ignore[attr-defined]
+                    blocked = self._format_blocked_siblings(
+                        conn or self._conn,  # type: ignore[attr-defined]
+                        ((int(r[1]), r[12], r[13] or "", r[2] or "") for r in rows),
+                    )
             for row in rows:
                 eid, _sibling, mine, theirs, _source, manual, status = row[:7]
                 entry = stats.setdefault(int(eid), [0, 0, hashlib.sha256()])
-                entry[2].update(repr(tuple(row[1:])).encode("utf-8"))
+                is_blocked = int(_sibling) in blocked
+                entry[2].update(repr((*row[1:], is_blocked)).encode("utf-8"))
+                if is_blocked:
+                    continue  # 以該版本的推定英文檢查時格式不一致：不同步審核
                 if (status or "") == "reviewed" and (manual or "") == mine:
                     continue  # 已審核相同譯文：不會被寫入
                 if (row[9] or "") == "reviewed" and (theirs or "") == (mine or ""):
@@ -330,7 +399,12 @@ class BulkReviewMixin:
             pack_scope=pack_scope,
         )
         sibling_info = (
-            self._bulk_review_sibling_info(candidates, version, progress=progress)
+            self._bulk_review_sibling_info(
+                candidates,
+                version,
+                quality_pass_only=quality_pass_only,
+                progress=progress,
+            )
             if propagate
             else ()
         )
@@ -405,6 +479,10 @@ class BulkReviewMixin:
                         expected_checker=candidate.checker,
                         propagate=plan.propagate,
                     )
+                    if plan.propagate and plan.quality_pass_only:
+                        preview = self._without_blocked_siblings(
+                            conn, candidate, preview
+                        )
                     done = self._apply_review_preview(
                         conn,
                         candidate.entry_id,
@@ -437,7 +515,12 @@ class BulkReviewMixin:
         wanted = {c.entry_id for c in todo}
         current = {
             info[0]: info
-            for info in self._bulk_review_sibling_info(todo, plan.version, conn=conn)
+            for info in self._bulk_review_sibling_info(
+                todo,
+                plan.version,
+                quality_pass_only=plan.quality_pass_only,
+                conn=conn,
+            )
         }
         previewed = {info[0]: info for info in plan.sibling_info if info[0] in wanted}
         return current == previewed

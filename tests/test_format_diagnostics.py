@@ -356,7 +356,7 @@ def test_positional_rewrite_with_same_arguments_is_not_a_format_issue(
     [
         ("%s storage connector", "%1$s%2$s儲存連接器"),  # 多引用一個參數
         ("Crafted %s in %s", "已合成 %1$s"),  # 少引用一個參數
-        ("Rejected %d files", "已拒絕 %1$s 個檔案"),  # 型別不同
+        ("Rejected %,d files", "已拒絕 %1$s 個檔案"),  # 型別不同（純 %d → %s 只是提示）
         ("%1$s died", "%1$s 被 %2$s 殺死了"),
         ("50%% done: %s", "完成 50%：%s"),  # %% 不受放寬影響
     ],

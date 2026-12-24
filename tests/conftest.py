@@ -1,4 +1,5 @@
 import importlib
+import os
 import shutil
 import sys
 import tempfile
@@ -54,11 +55,42 @@ ft.Border.all = staticmethod(_border_all)
 # =============================================================================
 
 
+# SQLite 隔離（見 ``tests/sqlite_guard/mt_sqlite_guard.py``）：conftest 載入時就安裝，涵蓋收集與匯入階段；
+# 資料夾加進 PYTHONPATH，測試啟動的 Python 子程序經 ``sitecustomize`` 自動套用同一份允許清單
+_SQLITE_GUARD_DIR = Path(__file__).resolve().parent / "sqlite_guard"
+sys.path.insert(0, str(_SQLITE_GUARD_DIR))
+os.environ["PYTHONPATH"] = os.pathsep.join(
+    part for part in (str(_SQLITE_GUARD_DIR), os.environ.get("PYTHONPATH")) if part
+)
+import mt_sqlite_guard  # noqa: E402
+
+mt_sqlite_guard.install()
+
+
+@pytest.hookimpl(trylast=True)
 def pytest_configure(config):
-    """Pytest 配置。"""
+    """pytest 暫存根目錄（含 ``--basetemp``、xdist 各 worker 的目錄）是唯一長期允許的位置。"""
     config.addinivalue_line(
         "markers", "slow: marks tests as slow (deselect with '-m \"not slow\"')"
     )
+    mt_sqlite_guard.allow_root(config._tmp_path_factory.getbasetemp())
+
+
+def _isolate_translation_db_path(tmp_path, monkeypatch):
+    """資料庫路徑不在 SQLite 允許範圍時改用 ``tmp_path``：專案 ``config.json`` 可能指向使用者的實際資料庫，
+    頁面建構時開啟它會改寫資料（例如品質旗標重算）。測試自行指定的暫存路徑不受影響。
+    """
+    from translation_tool.translation_db import settings as db_settings
+
+    original = db_settings.DbSettings.resolved_path
+
+    def resolved_path(self):
+        path = original(self)
+        if mt_sqlite_guard.allowed(path):
+            return path
+        return tmp_path / db_settings.DEFAULT_DB_FILE
+
+    monkeypatch.setattr(db_settings.DbSettings, "resolved_path", resolved_path)
 
 
 @pytest.fixture(autouse=True)
@@ -69,6 +101,7 @@ def _isolate_test_runtime_writes(tmp_path, monkeypatch, request):
     import-time 唯讀；本 fixture 只處理測試函式實際執行時的寫入。
     """
     monkeypatch.chdir(tmp_path)
+    _isolate_translation_db_path(tmp_path, monkeypatch)
     if request.node.path.name.startswith("test_icon_preview_"):
         module = importlib.import_module("app.views.icon_preview.icon_cache")
         entries_module = importlib.import_module("app.views.icon_preview.entries_cache")

@@ -3316,7 +3316,13 @@ def test_manual_save_asks_twice_when_the_text_breaks_format_tokens(db_path):
 
     entry_writes.save_entry(panel)
     assert "特殊字元不一致" in panel.saved_text.value
-    assert panel._format_ack == ("save", entry.id, "黃金錠")
+    assert panel._format_ack == (
+        "save",
+        entry.id,
+        "黃金錠",
+        entry.en_us,
+        entry.check_source,
+    )
     assert db.list_entries("1.21.1")[0][0].zh_tw != "黃金錠"  # 還沒寫入
 
     assert entry_writes.needs_format_ack(panel, entry, "黃金錠") is None  # 第二次放行

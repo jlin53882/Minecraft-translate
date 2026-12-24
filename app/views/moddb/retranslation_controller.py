@@ -279,10 +279,8 @@ async def apply_preview_result(
     _display_preview_result(panel, options, db_identity, result)
 
 
-def _display_preview_result(panel, options, db_identity, result):
-    """Render the exact candidate snapshot and initialize grouped preview filters."""
-    panel._repair_preview = result
-    panel._repair_preview_db_identity = db_identity
+def _preview_summary_text(result, options, catalog) -> str:
+    """預覽摘要：符合條件與本次處理的筆數、略過原因、來源、翻譯類型與規劃批次。"""
     selected = result.selected_count
     cap = f"上限 {format_count(options.limit)} 筆" if options.limit else "不限筆數"
     breakdown = (
@@ -292,10 +290,9 @@ def _display_preview_result(panel, options, db_identity, result):
         )
         or "無符合類型"
     )
-    catalog = source_catalog_for(panel._get_db())
     if result.mode == "quality_mismatch":
         sources = "、".join(source_label(source, catalog) for source in result.sources)
-        panel.repair_preview_text.value = (
+        return (
             f"修復候選預覽｜符合條件的來源項目 {format_count(result.total_candidates)} 筆；"
             f"候選中有 {format_count(result.input_newline_mismatch_candidates)} 筆輸入換行數不同"
             f"（其中另有硬格式問題 {format_count(result.input_newline_mismatch_with_other_hard_issues)} 筆）。\n"
@@ -311,18 +308,32 @@ def _display_preview_result(panel, options, db_identity, result):
                 else f"略過已審核：{format_count(result.skipped_reviewed_candidates)} 筆"
                 "（開啟「連已審核的譯文一起修復」才會處理）。\n"
             )
+            + (
+                "略過原文不是英文或語系不明："
+                f"{format_count(result.skipped_untrusted_source_candidates)} 筆"
+                "（以外語原文重翻會讓譯文退化）。\n"
+                if result.skipped_untrusted_source_candidates
+                else ""
+            )
             + f"來源：{sources or '無'}；翻譯類型：{breakdown}；"
             f"規劃批次：{format_count(result.estimated_batches)}（不等於實際 HTTP 請求次數）。"
         )
-    else:
-        panel.repair_preview_text.value = (
-            f"修復候選預覽｜符合條件的來源項目 {format_count(result.total_candidates)} 筆；{cap}，"
-            f"本次處理來源項目 {format_count(selected)} 筆（送 AI 重翻）。\n"
-            f"來源：{source_label(result.source, catalog)}；只處理目前生效來源為 AI 且譯文等於原文的項目；"
-            "人工、模組自帶及其他來源不會被重新翻譯。\n"
-            f"翻譯類型分布：{breakdown}；"
-            f"規劃批次：{format_count(result.estimated_batches)}（不等於實際 HTTP 請求次數）。"
-        )
+    return (
+        f"修復候選預覽｜符合條件的來源項目 {format_count(result.total_candidates)} 筆；{cap}，"
+        f"本次處理來源項目 {format_count(selected)} 筆（送 AI 重翻）。\n"
+        f"來源：{source_label(result.source, catalog)}；只處理目前生效來源為 AI 且譯文等於原文的項目；"
+        "人工、模組自帶及其他來源不會被重新翻譯。\n"
+        f"翻譯類型分布：{breakdown}；"
+        f"規劃批次：{format_count(result.estimated_batches)}（不等於實際 HTTP 請求次數）。"
+    )
+
+
+def _display_preview_result(panel, options, db_identity, result):
+    """Render the exact candidate snapshot and initialize grouped preview filters."""
+    panel._repair_preview = result
+    panel._repair_preview_db_identity = db_identity
+    catalog = source_catalog_for(panel._get_db())
+    panel.repair_preview_text.value = _preview_summary_text(result, options, catalog)
     kit.set_dropdown_options(
         panel.repair_preview_kind_filter,
         [(_PREVIEW_KIND_ALL, "全部內容類型")]

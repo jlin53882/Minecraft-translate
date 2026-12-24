@@ -33,7 +33,10 @@ _PROCESS_B = textwrap.dedent(
         version = real(conn)
         if state["first"] and sys._getframe(1).f_code.co_name == "init_schema":
             state["first"] = False
-            Path(read_flag).write_text(str(version))
+            # 先寫暫存檔再改名：父程序看到旗標檔時內容一定已寫完
+            staging = Path(read_flag + ".tmp")
+            staging.write_text(str(version))
+            staging.replace(read_flag)
             deadline = time.time() + 60
             while not Path(go_flag).exists() and time.time() < deadline:
                 time.sleep(0.02)
@@ -46,7 +49,13 @@ _PROCESS_B = textwrap.dedent(
 
 
 def _spawn_b(path: Path, read_flag: Path, go_flag: Path) -> subprocess.Popen:
-    env = dict(os.environ, PYTHONPATH=str(REPO_ROOT))
+    # 保留繼承的 PYTHONPATH：測試的 SQLite 隔離經它載入子程序（見 ``tests/sqlite_guard``）
+    env = dict(
+        os.environ,
+        PYTHONPATH=os.pathsep.join(
+            part for part in (str(REPO_ROOT), os.environ.get("PYTHONPATH")) if part
+        ),
+    )
     return subprocess.Popen(
         [sys.executable, "-c", _PROCESS_B, str(path), str(read_flag), str(go_flag)],
         cwd=REPO_ROOT,

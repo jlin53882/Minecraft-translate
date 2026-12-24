@@ -290,10 +290,46 @@ def _reference_interpretations(pieces):
     return found
 
 
+def _reference_determined(pieces) -> bool:
+    """編號全部確定：沒有模糊寫法，每個相對參照前面都有參數。"""
+    previous = False
+    for _raw, mode, _explicit, _spec in pieces:
+        if mode == "ambiguous":
+            return False
+        if mode == "relative" and not previous:
+            return False
+        if mode in {"ordinary", "explicit"}:
+            previous = True
+    return True
+
+
+def _reference_converted(source, target, required):
+    """產品政策：兩側編號都確定時，原文只以 %d、譯文只以 %s 引用的參數視為相容（另列提示）。"""
+    if not (_reference_determined(source) and _reference_determined(target)):
+        return required
+    ((target_required, _),) = _reference_interpretations(target)
+
+    def specs(items):
+        found = {}
+        for index, spec in items:
+            found.setdefault(index, set()).add(spec)
+        return found
+
+    source_specs, target_specs = specs(required), specs(target_required)
+    converted = {
+        index
+        for index, items in source_specs.items()
+        if items == {"d"} and target_specs.get(index) == {"s"}
+    }
+    return frozenset(
+        (index, "s" if index in converted else spec) for index, spec in required
+    )
+
+
 def _reference_consistent(source, target) -> bool:
     return any(
-        rs <= rt | ot and rt <= rs | os
-        for rs, os in _reference_interpretations(source)
+        (rs := _reference_converted(source, target, rs0)) <= rt | ot and rt <= rs | os
+        for rs0, os in _reference_interpretations(source)
         for rt, ot in _reference_interpretations(target)
     )
 
@@ -311,6 +347,11 @@ _PIECE_LIST = st.lists(st.sampled_from(_PIECES), min_size=1, max_size=6).filter(
 @example([_PIECES[11], _PIECES[0], _PIECES[7]], [_PIECES[2], _PIECES[3]])
 # 「50% de %<s」：「% d」是文字時 %<s 沒有前一個參數，與原文的 %<s 相同，不能是硬錯誤
 @example([_PIECES[7]], [_PIECES[11], _PIECES[7]])
+# 純 %d 改為純 %s：相容（提示）；反向、同一參數另有 %d、模糊寫法時不放寬
+@example([_PIECES[1]], [_PIECES[0]])
+@example([_PIECES[0]], [_PIECES[1]])
+@example([_PIECES[5], _PIECES[2]], [_PIECES[2]])
+@example([_PIECES[11], _PIECES[1]], [_PIECES[0]])
 def test_whole_contract_matches_exhaustive_reference(source_pieces, target_pieces):
     """參考模型有一致的解讀時不能是硬錯誤；沒有時（在列舉上限內）必須是硬錯誤。"""
     source = " ".join(piece[0] for piece in source_pieces)
