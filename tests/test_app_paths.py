@@ -87,7 +87,12 @@ def _run_in_data_root(code: str, data_root: Path, cwd: Path) -> list[str]:
 
     env = dict(
         os.environ,
-        **{app_paths.DATA_DIR_ENV: str(data_root), "PYTHONPATH": str(REPO_ROOT)},
+        **{
+            app_paths.DATA_DIR_ENV: str(data_root),
+            "PYTHONPATH": os.pathsep.join(
+                part for part in (str(REPO_ROOT), os.environ.get("PYTHONPATH")) if part
+            ),
+        },
     )
     return subprocess.run(
         [sys.executable, "-c", code],

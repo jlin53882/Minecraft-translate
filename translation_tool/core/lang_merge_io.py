@@ -5,7 +5,6 @@
 
 from __future__ import annotations
 
-import json as std_json
 import os
 import zipfile
 from abc import ABC, abstractmethod
@@ -15,6 +14,7 @@ import orjson as json
 
 from ..utils.cancellation import raise_if_cancelled
 from ..utils.log_unit import log_warning
+from ..utils.safe_json_loader import loads_game_json
 from ..utils.zip_safety import (
     MAX_FILE_BYTES,
     UnsafePathError,
@@ -66,9 +66,9 @@ class DirReader(ABC):
         except json.JSONDecodeError:
             pass
         try:
-            # orjson 不接受字串裡未跳脫的 tab／換行，但遊戲照樣讀得到；
-            # 改用標準庫寬鬆模式，與 Mod DB 掃描器一致
-            return std_json.loads(cleaned, strict=False)
+            # orjson 不接受字串裡未跳脫的 tab／換行與註解，但遊戲照樣讀得到；
+            # 改用寬鬆解析，與 Mod DB 掃描器一致
+            return loads_game_json(cleaned)
         except Exception as e:
             raise RuntimeError(f"無法讀取 JSON: {rel_path}") from e
 

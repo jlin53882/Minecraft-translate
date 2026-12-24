@@ -58,7 +58,7 @@ from app.views.moddb.entry_row_tile import EntryTilePool
 from app.views.moddb.entry_save_result import apply_save_result
 from app.views.moddb.format_diff_review import FormatDiffReview
 from app.views.moddb.format_diff_viewer import FormatDiffViewer
-from app.views.moddb.format_issue_rendering import editor_hint_notes
+from app.views.moddb.format_issue_rendering import editor_hint_notes, entry_source_pair
 from app.views.moddb.formatting import (
     format_count,
     whitespace_note,
@@ -681,6 +681,7 @@ class EntriesPanel(ft.Column):
             metadata=[self.source_chip, self.review_chip, self.smart_chip],
             kind=entry.kind,
             source_label=source_text_label(entry.kind, detail.source_locale),
+            entry=entry,
         )
         if impact is not None and impact.entry_id == entry.id:
             self._update_format_hints()
@@ -914,31 +915,29 @@ class EntriesPanel(ft.Column):
         diff_result = None
         if entry is not None and entry.en_us and text.strip():
             diff_result = analyze_format_diagnostics(entry.en_us, text, kind=entry.kind)
-        notes = editor_hint_notes(diff_result)
+        notes = editor_hint_notes(diff_result, entry_source_pair(entry, text))
         space = whitespace_note(text)
         if space:
             notes.append(space)
         self.token_hint.value = "；".join(notes)
         self.token_hint.visible = bool(notes)
+        source = entry.en_us if entry else ""
+        kind = entry.kind if entry else None
         self.mc_preview.render(
             text,
             markdown=entry is not None and is_guide_kind(entry.kind),
-            kind=entry.kind if entry else None,
-            source=entry.en_us if entry else "",
+            kind=kind,
+            source=source,
         )
-        self.chars.render(
-            entry.en_us if entry else "",
-            text,
-            diff_result,
-            kind=entry.kind if entry else None,
-        )
+        self.chars.render(source, text, diff_result, kind=kind)
         self.format_review.render(
-            entry.en_us if entry else "",
+            source,
             text,
             diff_result,
             metadata=[self.source_chip, self.review_chip, self.smart_chip],
-            kind=entry.kind if entry else "lang",
+            kind=kind,
             target_label=editor_drafts.editor_target_label(entry, text, self.drafts),
+            entry=entry,
         )
 
     def _update_format_hints_and_refresh(self) -> None:

@@ -39,6 +39,10 @@ from app.services_impl.pipelines._pipeline_logging import (
 )
 from app.tasks.task_session import add_log_unmirrored
 from translation_tool.core.format_tokens import format_tokens, token_category
+from translation_tool.core.pack_version_detect import (
+    read_pack_identity,
+    same_minecraft_release,
+)
 from translation_tool.translation_db import (
     SOURCE_NAMES,
     BatchReplaceChange,
@@ -505,14 +509,53 @@ def _consume_scan(session, db, folder, options, cancelled, workers: int) -> None
         _reuse_reviewed_after_scan(session, db, options, report)
 
 
+def _check_pack_version(
+    session, folder: str, options: ScanOptions, *, confirmed_pack_version: str
+) -> bool:
+    """把模組包身分寫進日誌；版本與選擇不同系列且未確認時回傳 False，不可寫入。"""
+    if options.translated:
+        return True  # 翻譯 ZIP 沒有模組包描述檔
+    identity = read_pack_identity(folder)
+    if identity is None:
+        _log_both(session, "來源沒有可讀的模組包版本，請自行確認選擇的遊戲版本")
+        return True
+    shown = f"{identity.name or '（未命名）'}，Minecraft {identity.version}" + (
+        f"，{identity.loader}" if identity.loader else ""
+    )
+    _log_both(session, f"來源模組包：{shown}（{identity.descriptor}）")
+    if same_minecraft_release(options.version, identity.version):
+        return True
+    message = f"遊戲版本不符：選擇 {options.version}，模組包是 {identity.version}"
+    if options.dry_run or confirmed_pack_version == identity.version:
+        _log_both(session, message, "warning")
+        return True
+    _log_both(session, f"{message}；未寫入資料庫", "error")
+    session.set_summary(
+        {
+            "version_conflict": {
+                "selected": options.version,
+                "detected": identity.version,
+                "pack": identity.name,
+            }
+        }
+    )
+    session.set_error()  # 沒有掃描：任務紀錄不可顯示為已完成
+    return False
+
+
 def run_moddb_scan_service(
     folder: str,
     options: ScanOptions,
     session,
     *,
     manage_session: bool = True,
+    confirmed_pack_version: str = "",
 ) -> None:
-    """掃描 mods 資料夾並寫入資料庫（背景執行；進度與日誌寫入 ``session``）。"""
+    """掃描 mods 資料夾並寫入資料庫（背景執行；進度與日誌寫入 ``session``）。
+
+    模組包描述檔的遊戲版本與 ``options.version`` 不同系列時不寫入，摘要帶
+    ``version_conflict``；使用者確認後以 ``confirmed_pack_version``（提示過的版本）重跑，版本又變時再擋。
+    """
     ensure_pipeline_logging()
     db: TranslationDB | None = None
 
@@ -523,6 +566,10 @@ def run_moddb_scan_service(
         if manage_session:
             session.start()
         UI_LOG_HANDLER.set_session(session)
+        if not _check_pack_version(
+            session, folder, options, confirmed_pack_version=confirmed_pack_version
+        ):
+            return
         db = open_database(create=not options.dry_run)
         if db is None and not options.dry_run:
             settings = current_settings()

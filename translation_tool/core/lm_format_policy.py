@@ -33,10 +33,13 @@ KEY_CONTEXT_SPACES = " \t\n\r"
 # These are the exact legacy lines emitted by the previous config schema.  The
 # normalizer is intentionally line-scoped so a user's larger custom paragraph
 # is never rewritten just because it contains similar wording.
+# 「不確定就原樣回傳」與術語指令「不要因為不確定就整筆原樣回傳」互相矛盾，會讓模型留下英文，
+# 使用者設定檔中存的舊預設也一併移除。
 _LEGACY_FORMAT_RULES = frozenset(
     {
         "保留每筆 value 原有的實際換行數量；可依譯文語意調整換行位置，但不可新增或刪除實際換行",
         "字面上的反斜線+n（\\n）必須原樣保留，不可轉成實際換行；實際換行也不可改成字面上的反斜線+n。",
+        "如果你不確定如何翻譯，請原樣回傳 value",
     }
 )
 _LEGACY_RULE_PREFIX = re.compile(r"^(?:(?:[-*+]\s+)|(?:\d+[.)]\s+))?(.*)$")
@@ -100,7 +103,7 @@ LANG_SEMANTIC_FORMAT_POLICY_PROMPT = r"""【lang 語意換行契約】
 
 
 def normalize_legacy_prompt(prompt: str) -> str:
-    """從設定提示詞移除精確匹配的舊版換行規則。"""
+    """從設定提示詞移除精確匹配、與程式附加契約衝突的舊版規則。"""
     if not isinstance(prompt, str) or not prompt:
         return prompt
 

@@ -106,6 +106,19 @@ _TERMINOLOGY_INSTRUCTION = (
     "程式碼、產品名或其他明確不可翻譯內容才保留原文。不要因為不確定就把整個 value 原樣回傳。"
 )
 
+_NAMING_INSTRUCTION = (
+    "\n【命名一致與台灣用語】\n"
+    "原版的物品、方塊、生物、顏色與木材名稱一律用 Minecraft 官方繁體中文譯名"
+    "（Light Blue 淺藍色、Lime 淺綠色、Light Gray 淺灰色、Dark Oak 黑橡木、Stairs 階梯、Stripped 剝皮），"
+    "模組的同類名稱也沿用同一套詞。\n"
+    "同一個英文名稱在整批中只能有一種譯名；只差顏色、材質或等級的系列名稱使用相同句型。"
+    "說明文字提到物品時，用該物品名稱的譯名。\n"
+    "不可使用簡體字或中國大陸用語（channel 是頻道，不是通道；disable 是停用，不是禁用）。\n"
+    "每個 id 的譯文只能來自同一個 id 的原文，不可填入相鄰項目的譯文；"
+    "左右、上下、開關、輸入輸出與顏色要逐字核對。\n"
+    "譯文不可夾帶譯註、「(機翻)」或原文沒有的處理標記。"
+)
+
 _SEMANTIC_TRANSLATION_INSTRUCTION = (
     "\n【語意完整性契約（高優先）】\n"
     "翻譯前先辨識每筆原文的主體、動作、對象、條件、否定、數量、單位、時間與因果；"
@@ -914,6 +927,7 @@ def build_translation_prompt(
         [
             format_policy_for_items(items, profile=profile),
             _TERMINOLOGY_INSTRUCTION,
+            _NAMING_INSTRUCTION,
             _SEMANTIC_TRANSLATION_INSTRUCTION,
         ]
     )

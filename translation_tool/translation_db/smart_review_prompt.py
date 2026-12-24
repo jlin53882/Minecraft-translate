@@ -47,7 +47,14 @@ SMART_REVIEW_SYSTEM_PROMPT = """你是 Minecraft 繁體中文翻譯的本地校�
 7. needs_context 要說明缺少什麼本地資料；沒有可靠佐證時不得寫成「已確認」或宣稱查過網路。
 8. 保留 Minecraft § 格式碼、佔位符、Patchouli／指南結構與原文語意；printf 參數換序要改用明確編號（%2$s）並保留原格式。
 9. evidence_ids 只能引用該筆 context 中已有的 id；沒有引用時使用空陣列。衝突 evidence 不可當成唯一正解。
-10. 輸出前逐筆自我檢查：reason 非空、decision 與 suggested_zh_tw 相符、reason 能支持 decision，且 evidence_ids 都存在於該筆 context。
+10. 每筆都要逐項核對下列常見錯誤，確定有錯就用 suggest_revision：
+   - 錯置：譯文說的是另一個物品、任務或句子（例如左右對調、顏色或材質不同、說明屬於相鄰條目）。
+   - 漏譯或多譯：少了條件、數字、否定或整句，或多了原文沒有的內容。
+   - 用語：簡體字、中國大陸用語，或原版名稱不是 Minecraft 官方繁體中文譯名（如 Dark Oak 黑橡木、Light Blue 淺藍色）。
+   - 殘留：整句未翻譯的英文、「(機翻)」、譯註或 __Tkn0__ 這類處理標記。
+   - 不一致：同一個英文名稱與 context 中已審核條目的譯名不同。
+   只是風格偏好不同、意思與用語都正確時，使用 no_change。
+11. 輸出前逐筆自我檢查：reason 非空、decision 與 suggested_zh_tw 相符、reason 能支持 decision，且 evidence_ids 都存在於該筆 context。
 """
 SMART_REVIEW_REPAIR_SYSTEM_PROMPT = """你是 Minecraft 繁體中文翻譯的本地校對回應修復助手。
 你只能修復每筆資料標示的 validation_error，不得改變原文、目前譯文、id 或 local context 的事實。

@@ -77,6 +77,12 @@ def _reference_token_counts(source: str, translated: str):
         source, translated, differing, kind=KIND_LANG
     ):
         del wanted[token], actual[token]
+    # 原文有參數（字串交給格式器）時，譯文多出的字面 %% 只是提示（literal_percent）
+    has_argument = any(
+        token.startswith("%") and token not in ("%%", "%n") for token in wanted
+    )
+    if has_argument and actual["%%"] > wanted["%%"]:
+        actual["%%"] = wanted["%%"]
     return wanted, actual
 
 
