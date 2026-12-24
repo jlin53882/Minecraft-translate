@@ -382,3 +382,58 @@ def test_unowned_complete_directory_does_not_block_a_partial_export(pack, db, tm
     report = export_pack_overlay(db, pack, VERSION, foreign, allow_partial=True)
     assert report.status == "partial"
     assert _files(foreign) == {"mine.txt"}
+
+
+def test_source_read_error_skips_only_its_own_target(pack, db, tmp_path, monkeypatch):
+    from translation_tool.translation_db import pack_output
+
+    _translate_all(db, pack)
+    original = pack_output._validate_sources
+
+    def validate(root, plans, report):
+        if any(plan.item.origin.source_path.endswith("bad.js") for plan in plans):
+            raise PermissionError("拒絕存取")
+        original(root, plans, report)
+
+    monkeypatch.setattr(pack_output, "_validate_sources", validate)
+    report = export_pack_overlay(
+        db, pack, VERSION, tmp_path / "out", allow_partial=True
+    )
+    group = _only_group(report)
+    assert group["category"] == "source_unreadable"
+    assert "拒絕存取" in group["reasons"][0]
+    assert "kubejs/client_scripts/good.js" in _files(tmp_path / "out-partial")
+
+
+def test_superseded_count_excludes_replacements_that_fail_verification(
+    pack, db, tmp_path, monkeypatch
+):
+    from translation_tool.translation_db import pack_output
+
+    quests = pack / "config/ftbquests/quests/lang"
+    (quests / "en_us/chapters").mkdir(parents=True)
+    split = quests / "en_us/chapters/a.snbt"
+    split.write_text('{quest.A1.title:"Alpha title"}', encoding="utf-8")
+    db.ingest(VERSION, scan_pack_sources(pack, VERSION).items)
+    split.unlink()
+    (quests / "en_us.snbt").write_text(
+        '{quest.A1.title:"Alpha title"}', encoding="utf-8"
+    )
+    _translate_all(db, pack)
+    original = pack_output._verify_stage_with_rescan
+
+    def verify(root, stage, version, plans, report, **kwargs):
+        original(root, stage, version, plans, report, **kwargs)
+        if any(plan.item.key.endswith("quest.A1.title") for plan in plans):
+            report.unapplied.append("任務語系檔重掃描不一致")
+
+    monkeypatch.setattr(pack_output, "_verify_stage_with_rescan", verify)
+    report = export_pack_overlay(
+        db, pack, VERSION, tmp_path / "out", allow_partial=True
+    )
+    groups = [group.as_dict() for group in report.skipped_groups]
+    assert sorted(group["category"] for group in groups) == [
+        "source_missing",
+        "verify_failed",
+    ]
+    assert [group["superseded"] for group in groups] == [0, 0]

@@ -18,7 +18,7 @@ import tempfile
 import uuid
 from collections import defaultdict
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -90,6 +90,8 @@ class SkippedOutputGroup:
     entries: int
     # 其中同一段文字已由其他可發布的來源輸出（例如任務檔已合併成單一語系檔）的筆數
     superseded: int = 0
+    # 有譯文的各筆文字識別，供最後決定發布內容後重算 ``superseded``
+    texts: tuple[tuple[str, str, str], ...] = field(default=(), repr=False)
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -366,6 +368,9 @@ def _plan_publishable_groups(
         except PackOutputError as exc:
             # 來源路徑不安全（symlink、junction、越界）：只略過這一組
             probe.stale_sources.append(str(exc))
+        except OSError as exc:
+            # 檔案存在但讀不到（權限、磁碟錯誤）：同樣只略過這一組
+            probe.unreadable_sources.append(f"{target}：{exc}")
         report.source_files_checked += probe.source_files_checked
         if probe.ok and not probe.unreadable_sources:
             kept.extend(plans)
@@ -446,6 +451,7 @@ def _skipped_group(
     translated = [
         item for item in items if item.zh_tw.strip() and item.zh_tw != item.en_us
     ]
+    texts = tuple(_text_identity(item) for item in translated)
     if probe.unreadable_sources:
         category = SKIP_SOURCE_UNREADABLE
     elif probe.unsupported:
@@ -470,7 +476,8 @@ def _skipped_group(
         category=category,
         reasons=tuple(dict.fromkeys(reasons)),
         entries=len(translated),
-        superseded=sum(_text_identity(item) in published for item in translated),
+        superseded=sum(text in published for text in texts),
+        texts=texts,
     )
 
 
@@ -512,6 +519,11 @@ def _isolate_failing_groups(
         else:
             failed.append((group, probe))
     published = {_text_identity(plan.item) for plan in kept}
+    # 先前略過的組可能原本由這次才失敗的組代為輸出，改用最後留下的內容重算
+    report.skipped_groups[:] = [
+        replace(group, superseded=sum(text in published for text in group.texts))
+        for group in report.skipped_groups
+    ]
     for group, probe in failed:
         items = [plan.item for plan in group]
         report.skipped_groups.append(
