@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 import re
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from translation_tool.core.pack_format_lookup import load_table
@@ -174,11 +174,11 @@ def _identity_from_file(path: Path) -> PackIdentity | None:
     version = _parse_descriptor(path.name, text)
     if version is None:
         return None
-    try:
-        data = json.loads(text)
-    except ValueError:
-        data = {}
-    data = data if isinstance(data, dict) else {}
+    if path.name == "instance.cfg":
+        lines = (line.partition("=") for line in text.splitlines())
+        data = {key.strip(): value.strip() for key, _, value in lines}
+    else:
+        data = json.loads(text)  # 能讀出版本，必定是有效的 JSON 物件
     name = data.get("name")
     return PackIdentity(
         name=name.strip() if isinstance(name, str) and name.strip() else "",
@@ -188,8 +188,24 @@ def _identity_from_file(path: Path) -> PackIdentity | None:
     )
 
 
+# Prism／MultiMC 的載入器元件
+_LOADER_COMPONENTS = {
+    "net.neoforged": "neoforge",
+    "net.minecraftforge": "forge",
+    "net.fabricmc.fabric-loader": "fabric-loader",
+    "org.quiltmc.quilt-loader": "quilt-loader",
+}
+
+
 def _loader_text(data: dict[str, object]) -> str:
-    """CurseForge 與 Modrinth 描述檔記載的載入器；其他格式回傳空字串。"""
+    """CurseForge、Modrinth 與 Prism／MultiMC 描述檔記載的載入器；沒有記載時回傳空字串。"""
+    components = data.get("components")
+    if isinstance(components, list):
+        return "、".join(
+            f"{_LOADER_COMPONENTS[item['uid']]} {item.get('version') or ''}".strip()
+            for item in components
+            if isinstance(item, dict) and str(item.get("uid")) in _LOADER_COMPONENTS
+        )
     loaders = _nested_value(data, "minecraft", "modLoaders")
     if isinstance(loaders, list):
         ids = [item.get("id") for item in loaders if isinstance(item, dict)]
@@ -207,13 +223,16 @@ def _loader_text(data: dict[str, object]) -> str:
 def read_pack_identity(source: str | None) -> PackIdentity | None:
     """讀取掃描來源所屬模組包的身分；選的是 ``mods`` 之類的子資料夾時看上一層。
 
-    只看所選資料夾與上一層的描述檔，不往下找，避免把放著多個模組包的資料夾當成其中一個。
+    選的是單一檔案時，從它所在的資料夾看起。只看所選資料夾與上一層的描述檔，不往下找，避免把放著多個模組包的資料夾當成其中一個。
     Prism／MultiMC 把描述檔放在遊戲目錄（``.minecraft``）的外層，所以上一層是遊戲目錄時
-    再看它的上一層。各層描述檔之間版本不一致時視為無法判斷。
+    再看它的上一層。各層描述檔之間版本不一致時視為無法判斷；一致時，名稱與載入器取第一個有
+    記載的描述檔。
     """
     if not source or not source.strip():
         return None
     folder = Path(source.strip())
+    if folder.is_file():
+        folder = folder.parent
     candidates = [folder, folder.parent]
     if folder.parent.name.lower() in _GAME_DIRECTORY_NAMES:
         candidates.append(folder.parent.parent)
@@ -227,7 +246,13 @@ def read_pack_identity(source: str | None) -> PackIdentity | None:
     if not found:
         return None
     same = all(same_minecraft_release(item.version, found[0].version) for item in found)
-    return found[0] if same else None
+    if not same:
+        return None
+    return replace(
+        found[0],
+        name=next((item.name for item in found if item.name), ""),
+        loader=next((item.loader for item in found if item.loader), ""),
+    )
 
 
 def same_minecraft_release(left: str, right: str) -> bool:

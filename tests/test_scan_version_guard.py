@@ -206,3 +206,26 @@ def test_game_and_instance_descriptors_must_agree(tmp_path):
     instance = _pack(tmp_path / "instance", version="1.20.1")
     game = _pack(instance / ".minecraft", version="1.21.1")
     assert read_pack_identity(str(game / "mods")) is None
+
+
+def test_single_jar_source_uses_the_pack_descriptor(db_path, tmp_path):  # noqa: F811
+    root = _pack(tmp_path / "pack")
+    jar = next(root.rglob("*.jar"))
+    snap, _logs = _scan(jar, "26.1")
+    assert snap["summary"]["version_conflict"]["detected"] == "1.21.1"
+    assert not db_path.exists()
+
+
+def test_prism_instance_reports_name_and_loader(tmp_path):
+    mods = tmp_path / "demo" / ".minecraft" / "mods"
+    mods.mkdir(parents=True)
+    (tmp_path / "demo/instance.cfg").write_text(
+        "[General]\nIntendedVersion=1.21.1\nname=Demo Pack\n", encoding="utf-8"
+    )
+    (tmp_path / "demo/mmc-pack.json").write_text(
+        '{"components": [{"uid": "net.minecraft", "version": "1.21.1"},'
+        ' {"uid": "net.neoforged", "version": "21.1.90"}, {"uid": ["x"]}]}',
+        encoding="utf-8",
+    )
+    identity = read_pack_identity(str(mods))
+    assert (identity.name, identity.loader) == ("Demo Pack", "neoforge 21.1.90")
