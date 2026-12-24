@@ -45,6 +45,9 @@ MAX_AMBIGUOUS = 16
 MAX_SEQUENCE = 256
 MAX_INTERPRETATIONS = 64
 MAX_INTERPRETATION_PAIRS = 1024
+# 純整數與純字串格式（``%d`` → ``%s`` 只是格式改變，見 ``PrintfContract.conversions``）
+_INTEGER = frozenset({"d"})
+_STRING = frozenset({"s"})
 
 
 @dataclass(frozen=True)
@@ -412,6 +415,8 @@ class PrintfContract:
                 continue
             if _may_match(item, side, other):
                 continue
+            if item.exact and item.index in self.conversions:
+                continue  # 純 %d 改為純 %s：型別相容，另外提示
             key = (item.index if item.exact else None, item.spec)
             if key[0] is None:
                 key = (None, item.token + f"@{item.start}")
@@ -425,6 +430,62 @@ class PrintfContract:
             for (index, _spec), refs in sorted(
                 groups.items(), key=lambda pair: pair[1][0].start
             )
+        )
+
+    @cached_property
+    def conversions(self) -> frozenset[int]:
+        """原文只以純 ``%d``、譯文只以純 ``%s`` 引用的參數編號（非阻擋的格式改變）。
+
+        ``%s`` 接受任何參數，Java Formatter 與 Minecraft translatable 都不會因此失敗；但數字
+        不再依地區格式化，所以列為提示而不是等價。只在兩側編號都確定時判定，逐一參數比較：
+        同一參數在任一側還有其他格式、或譯文少了別的參數時，那些差異照常回報。
+        反向（``%s`` → ``%d``）、帶旗標寬度精度（``%,d``、``%5d``）與其他 conversion 不放寬。
+        """
+        if not any(item.spec == "d" for item in self.source.references):
+            return frozenset()  # 快速路徑：大多數文字沒有純 %d
+        if not self.comparable:
+            return frozenset()
+        target = self.target.specs
+        return frozenset(
+            index
+            for index, specs in self.source.specs.items()
+            if specs == _INTEGER and target.get(index) == _STRING
+        )
+
+    def _source_descriptor(self, item: PrintfReference) -> Descriptor:
+        """原文引用在比較時的描述：參數格式改為 ``%s`` 的參數視為 ``s``。"""
+        if item.exact and item.index in self.conversions:
+            return item.index, "s"
+        return item.descriptor
+
+    @cached_property
+    def _source_specs(self) -> dict[int, frozenset[str]]:
+        specs = self.source.specs
+        if not self.conversions:
+            return specs
+        return {
+            index: _STRING if index in self.conversions else items
+            for index, items in specs.items()
+        }
+
+    @cached_property
+    def _source_counts(self) -> Counter[Descriptor]:
+        if not self.conversions:
+            return self.source.counts
+        return Counter(
+            self._source_descriptor(item)
+            for item in self.source.references
+            if item.exact
+        )
+
+    @property
+    def conversion_note(self) -> str:
+        if not self.conversions:
+            return ""
+        labels = "、".join(f"參數 {index}" for index in sorted(self.conversions))
+        return (
+            f"{labels} 的格式由 %d 改為 %s：遊戲照常顯示，但數字不再依地區格式化；"
+            "沒有特別理由時請保留原文的 %d"
         )
 
     @cached_property
@@ -454,7 +515,7 @@ class PrintfContract:
         if self.source.determined and self.target.determined:
             if not has_references:
                 return "uncertain" if self._source_problem else "none"
-            if self.source.specs != self.target.specs:
+            if self._source_specs != self.target.specs:
                 return "mismatch"
             return "uncertain" if self._source_problem else "equivalent"
         if self.same_layout and has_references:
@@ -524,7 +585,7 @@ class PrintfContract:
                 or (
                     self.source.determined
                     and self.target.determined
-                    and self.source.specs == self.target.specs
+                    and self._source_specs == self.target.specs
                 )
             )
         )
@@ -539,7 +600,7 @@ class PrintfContract:
         """兩側都有的格式描述、引用次數不同（非阻擋；完全消失的描述是硬錯誤，不在這裡）。"""
         if not self.comparable:
             return ()
-        before, after = self.source.counts, self.target.counts
+        before, after = self._source_counts, self.target.counts
         return tuple(
             CountChange(index, spec, before[(index, spec)], after[(index, spec)])
             for index, spec in sorted(set(before) & set(after))
@@ -556,11 +617,14 @@ class PrintfContract:
         """
         if not self.comparable:
             return False
-        before = [item.descriptor for item in self.source.references]
+        if self.conversions:
+            before = [self._source_descriptor(item) for item in self.source.references]
+        else:
+            before = [item.descriptor for item in self.source.references]
         after = [item.descriptor for item in self.target.references]
-        if self.source.counts == self.target.counts:
+        if self._source_counts == self.target.counts:
             return before != after
-        common = set(self.source.counts) & set(self.target.counts)
+        common = set(self._source_counts) & set(self.target.counts)
         return _first_occurrences(before, common) != _first_occurrences(after, common)
 
     @property

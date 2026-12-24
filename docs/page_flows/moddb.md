@@ -255,9 +255,10 @@ flowchart TD
 
 - 差異預覽的摘要、檢查表與原文／譯文高亮都讀同一份結果（`format_issue_rendering` 的 `diagnostic_label`、`diagnostic_spans`）。可計數的標記（佔位符、色碼、Patchouli 巨集、指南標記）各有一列，顯示原文數量、譯文數量與缺少／多出的處理建議。
 - 缺少的項目在原文面板（金色底）、多出的在譯文面板（紅色底）標示（`highlight_targets`）。`&` 色碼與自訂標記只能確定部分位置時，標示全部候選並註明（`location_note`）。
-- reset 碼數量可隨語序增減；不阻擋但需要看過的疑點（`advisory_items`：樣式重設、參數引用次數變動、參數順序調換、格式無法可靠解析；只有在每一種解讀都出錯時 printf 才算硬錯誤，無法確定的寫法一律歸為「格式無法可靠解析」，AI 重試不因這些提示消耗次數）以「需人工確認：【類別】…」列在問題之外，不觸發儲存／審核的二次確認。規則見 [Minecraft 格式碼文件](../developer-guide/minecraft-format.md)。
+- reset 碼數量可隨語序增減；不阻擋但需要看過的疑點（`advisory_items`：樣式重設、參數引用次數變動、參數順序調換、格式無法可靠解析、參數格式改為 %s、新增字面百分號；只有在每一種解讀都出錯時 printf 才算硬錯誤，無法確定的寫法一律歸為「格式無法可靠解析」，AI 重試不因這些提示消耗次數）以「需人工確認：【類別】…」列在問題之外，不觸發儲存／審核的二次確認。規則見 [Minecraft 格式碼文件](../developer-guide/minecraft-format.md)。
 - 含 printf 參數（或只有 `%n`、`%%`）時，差異預覽下方有「顯示參數對應與模擬預覽」開關（`PrintfMappingPanel`）：展開才建立內容，列出兩側每個參數的編號、格式、引用次數與順序（引用編號不確定的標 `[?]`），並以可編輯的模擬值預覽兩側顯示結果；參數很多時只列出前 `MAX_ARGUMENT_ROWS` 個參數列與輸入框（其餘以預設值模擬），順序標示、判定訊息與預覽也各有上限（`MAX_ORDER_SPANS`、`MAX_GRADE_LINES`、`MAX_PREVIEW_CHARS`），超出的部分以「顯示其餘 N …」按鈕展開成一段可選取的文字；改模擬值或展開只重畫，不改譯文、不寫資料庫、不呼叫 AI；同一條目修改譯文時保留輸入的模擬值，換到原文不同的條目時重設。
-- 進階篩選的「品質狀態」另有「參數順序調換（提示）」「參數引用次數變動（提示）」「格式無法可靠解析（提示）」，由品質旗標位元直接分頁，與「特殊字元不一致」互不包含。
+- 進階篩選的「品質狀態」另有「參數順序調換（提示）」「參數引用次數變動（提示）」「格式無法可靠解析（提示）」「參數格式改為 %s（提示）」「新增字面百分號（提示）」「原文語系不確定（提示）」「外語原文與推定英文結果不同（提示）」，由品質旗標位元直接分頁，與「特殊字元不一致」互不包含。有推定英文原文的外語 KubeJS 條目只在兩份原文都沒有指出問題時才算「特殊字元相符」；只有來源差異的條目歸在「外語原文與推定英文結果不同」，清單列顯示提示圖示（未確認格式完全一致、不阻擋儲存），批次審核的「只收格式一致」也不納入。
+- 外語來源的 KubeJS 條目有同 namespace 模組語言檔的英文對照時（`EntryRow.check_source`），清單狀態、篩選與人工儲存／審核的二次確認只認兩個原文都指出的問題（`entry_writes.blocking_format_issues`）；確認快照包含兩個原文，任一個改變都要重新確認。編輯框下方的提示只把共同問題列為不一致，只有一邊指出的項目逐項標明是哪個原文（`entry_source_pair`）；差異預覽的高亮仍以儲存的原文標示。規則見 [Minecraft 格式碼文件](../developer-guide/minecraft-format.md)。
 - 譯文面板標題依內容顯示「目前譯文」「未儲存草稿」或「機翻 AI 草稿（尚未寫入）」（`editor_target_label`）。背景快照換掉目前條目的原文或譯文時重建編輯區：使用者打的草稿保留並提示資料已更新（`stale_draft_notice`），系統預填的機翻草稿讓位給新譯文。
 - Minecraft 預覽依條目種類與原文決定是否解讀 `&`（`ampersand_formatting`），顯示顏色、粗體、斜體、底線與刪除線。
 - Patchouli `<link;分類;顯示文字[;start]>` 標籤只比對分類與 `start`，第三欄的顯示文字可翻譯。
@@ -305,6 +306,8 @@ flowchart TD
 修復與「1　選擇要機翻的範圍」共用同一組遊戲版本、模組與單次上限（`TranslatePanel.build_options`），AI 修復的快取寫入也遵循「每次寫入新快取分片」；「類型」與「先沿用其他版本的相同譯文」只影響一般機翻（修復在預覽中另有類型篩選）。修復卡片頂端以 `repair_card.SCOPE_HINT` 說明這點。
 
 `quality_mismatch` 預設略過已審核的條目：「已審核」與全庫共用定義一致（`is_effectively_reviewed`，對應 `effective_review_sql` 的 `reviewed`／`legacy_unknown`，所以舊資料的人工譯文也算），任何來源都適用。預覽（`_limited_repair_snapshot`）、執行後的剩餘候選（`_remaining_candidate_count`）用同一條規則，預覽文字與結果摘要列出「略過已審核」筆數（`skipped_reviewed_candidates`）。開啟「連已審核的譯文一起修復」（`TranslateOptions.repair_include_reviewed`）後才把已審核條目送 AI；修復寫入後人工來源改為未審核，非人工來源在退回未審核會讓別的來源取代生效時保留原文。寫入時 `replace_translation_quality_mismatch` 以 `allow_reviewed` 在交易內再確認一次：沒開啟時，預覽後才被審核的條目以 `skipped_changed` 略過，「同步到其他版本」也不改寫其他版本已審核的列。逐筆審查的人工確認（`quality_repair_review`）不受此開關限制。
+
+`quality_mismatch` 一律不處理原文不是可信英文的條目（`check_source.TRUSTED_SOURCE_STATUSES` 以外：外語來源的 KubeJS／FTB 任務語言檔、語系不明或多個來源語系不一致）：以外語原文重翻會讓譯文退化，即使同 namespace 有推定的英文對照也不送 AI。`iter_repairable_translation_entries` 不產生這些列，改呼叫 `on_untrusted_source`；預覽在套用單次上限前計數，預覽文字與結果摘要列出「略過原文不是英文或語系不明」筆數（`skipped_untrusted_source_candidates`）。寫入時 `replace_translation_quality_mismatch` 在交易內以 `trusted_source_sql` 再確認一次，預覽後來源紀錄改變的條目以 `skipped_changed` 略過。
 
 ```mermaid
 flowchart TD

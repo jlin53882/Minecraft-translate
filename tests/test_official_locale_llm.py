@@ -175,6 +175,39 @@ def test_existing_prompt_normalization_is_exact_line_scoped() -> None:
     assert normalize_legacy_prompt(custom_variant) == custom_variant
 
 
+def test_stored_prompt_no_longer_tells_the_model_to_return_english() -> None:
+    """設定檔存的舊預設「不確定就原樣回傳」與術語指令矛盾，送出前必須移除。"""
+    stored = (
+        "3. items 的數量與順序必須與輸入完全一致\n"
+        "4. 如果你不確定如何翻譯，請原樣回傳 value\n"
+        "5. 回傳必須是合法 JSON"
+    )
+    prompt = build_translation_prompt(stored, [], profile="lang")
+    assert "請原樣回傳 value" not in prompt
+    assert "3. items 的數量" in prompt
+    assert "5. 回傳必須是合法 JSON" in prompt
+    assert "不要因為不確定就把整個 value 原樣回傳" in prompt
+
+
+def test_default_prompts_do_not_contradict_the_appended_instructions() -> None:
+    from translation_tool.utils.config_schema import SETTINGS
+
+    defaults = {
+        s.path: s.default for s in SETTINGS if s.path.endswith("_system_prompt")
+    }
+    assert len(defaults) == 2
+    for text in defaults.values():
+        assert "請原樣回傳 value" not in text
+        assert normalize_legacy_prompt(text) == text
+
+
+def test_translation_prompt_includes_naming_rules_for_every_profile() -> None:
+    for profile in ("lang", "patchouli"):
+        prompt = build_translation_prompt("基礎", [], profile=profile)
+        assert "【命名一致與台灣用語】" in prompt
+        assert "不可填入相鄰項目的譯文" in prompt
+
+
 def test_patchouli_structure_policy_is_kind_scoped() -> None:
     prompt = build_translation_prompt(
         "基礎",

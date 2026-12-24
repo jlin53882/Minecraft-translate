@@ -20,6 +20,7 @@ from translation_tool.utils.bounded_executor import bounded_as_completed
 from translation_tool.utils.cancellation import raise_if_cancelled
 from translation_tool.utils.config_manager import load_config
 from translation_tool.utils.log_unit import log_info, log_warning
+from translation_tool.utils.safe_json_loader import loads_game_json
 from translation_tool.utils.ui_mirror import ContextThreadPoolExecutor
 from translation_tool.utils.worker_count import resolve_worker_count
 from translation_tool.utils.zip_safety import (
@@ -123,76 +124,6 @@ def get_index_path(mods_dir: Path) -> Path:
 # ==================================================
 
 
-def _strip_json_extras(text: str) -> str:
-    """移除 JSON 字串以外的 ``//``、``/* */`` 註解與結尾逗號（遊戲的 GSON 讀取器容許這些）。"""
-    out: list[str] = []
-    i, n = 0, len(text)
-    in_string = False
-    while i < n:
-        ch = text[i]
-        if in_string:
-            out.append(ch)
-            if ch == "\\" and i + 1 < n:
-                out.append(text[i + 1])
-                i += 1
-            elif ch == '"':
-                in_string = False
-        elif ch == '"':
-            in_string = True
-            out.append(ch)
-        elif text.startswith("//", i):
-            while i < n and text[i] != "\n":
-                i += 1
-            continue
-        elif text.startswith("/*", i):
-            end = text.find("*/", i + 2)
-            i = n if end < 0 else end + 2
-            continue
-        else:
-            out.append(ch)
-        i += 1
-    return _strip_json_trailing_commas("".join(out))
-
-
-def _strip_json_trailing_commas(text: str) -> str:
-    """移除字串以外、緊接 JSON 容器結尾的逗號。"""
-    result: list[str] = []
-    i, n = 0, len(text)
-    in_string = False
-    while i < n:
-        ch = text[i]
-        if in_string:
-            result.append(ch)
-            if ch == "\\" and i + 1 < n:
-                result.append(text[i + 1])
-                i += 1
-            elif ch == '"':
-                in_string = False
-        elif ch == '"':
-            in_string = True
-            result.append(ch)
-        elif ch == ",":
-            next_index = i + 1
-            while next_index < n and text[next_index].isspace():
-                next_index += 1
-            if next_index < n and text[next_index] in "}]":
-                i += 1
-                continue
-            result.append(ch)
-        else:
-            result.append(ch)
-        i += 1
-    return "".join(result)
-
-
-def loads_lang_json(content: str):
-    """解析 en_us.json：容許原始控制字元、註解與結尾逗號，行為與遊戲讀取器一致。"""
-    try:
-        return json.loads(content, strict=False)
-    except json.JSONDecodeError:
-        return json.loads(_strip_json_extras(content), strict=False)
-
-
 def _iter_entries_from_lang_files(
     zf: zipfile.ZipFile, budget: ZipReadBudget | None = None
 ) -> Iterator[tuple[str, str, str]]:
@@ -233,7 +164,7 @@ def _iter_entries_from_lang_files(
 
             if name.endswith(".json"):
                 try:
-                    entries = loads_lang_json(content)
+                    entries = loads_game_json(content)
                 except json.JSONDecodeError as exc:
                     log_warning(
                         f"[IconIndex] 略過格式錯誤的 JSON lang 檔 {name}: {exc!r}"

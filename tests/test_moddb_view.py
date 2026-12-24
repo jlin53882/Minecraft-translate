@@ -3175,5 +3175,11 @@ def test_review_asks_again_when_the_effective_translation_breaks_format_tokens(
     panel._confirm()
 
     assert shown and "特殊字元" in shown[0]
-    assert panel._format_ack == ("review", entry.id, panel.selected.zh_tw)
+    assert panel._format_ack == (
+        "review",
+        entry.id,
+        panel.selected.zh_tw,
+        panel.selected.en_us,
+        panel.selected.check_source,
+    )
     assert panel._review_controller._previewing is False

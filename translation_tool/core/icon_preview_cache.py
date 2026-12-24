@@ -10,6 +10,8 @@ from pathlib import Path
 
 from PIL import Image, UnidentifiedImageError
 
+from translation_tool.utils.texture_image import open_texture
+
 log = logging.getLogger(__name__)
 
 
@@ -35,8 +37,7 @@ def generate_icon_preview(icon_path: Path, preview_root: Path) -> Path | None:
             return preview_path
 
         # 嘗試開啟圖片
-        img = Image.open(icon_path)
-        img = img.convert("RGBA")
+        img = open_texture(icon_path)
 
         # Minecraft icon 通常 16x16，放大用 NEAREST
         img = img.resize((64, 64), Image.NEAREST)
