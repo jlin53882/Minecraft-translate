@@ -191,3 +191,48 @@ def test_unreadable_loader_class_keeps_other_findings_and_is_reported(
     result = scan_jar(_write(tmp_path / "addon.jar", members), ScanOptions("1.21.1"))
     assert [item.key for item in result.items] == ["item.demo.gem"]
     assert any("Big.class" in issue["source_member"] for issue in result.issues)
+
+
+def test_same_named_archives_need_a_distinguishing_path(tmp_path):
+    members = _addon() | {"META-INF/libs/overlay.jar": _nested("library")}
+    assert _keys(_write(tmp_path / "addon.jar", members)) == ["item.demo.gem"]
+    bare = _addon(mentions="overlay.jar") | {
+        "META-INF/libs/overlay.jar": _nested("library")
+    }
+    assert _keys(_write(tmp_path / "bare.jar", bare)) == []
+
+
+def test_unreadable_service_file_does_not_hide_other_services(tmp_path, monkeypatch):
+    from translation_tool.utils import nested_archive
+
+    monkeypatch.setattr(nested_archive, "_MAX_SERVICE_BYTES", 200)
+    services = "META-INF/services/net.neoforged.neoforgespi.locating."
+    members = _addon() | {services + "IModLocator": b"#" * 500}
+    result = scan_jar(_write(tmp_path / "addon.jar", members), ScanOptions("1.21.1"))
+    assert [item.key for item in result.items] == ["item.demo.gem"]
+    assert any("IModLocator" in item["source_member"] for item in result.issues)
+
+
+def test_class_limit_is_reported_when_an_archive_stays_unresolved(tmp_path):
+    fillers = {f"demo/boot/A{index:03}.class": b"x" for index in range(80)}
+    members = fillers | _addon(mentions="other.jar")
+    result = scan_jar(_write(tmp_path / "addon.jar", members), ScanOptions("1.21.1"))
+    assert any("未檢查" in item["detail"] for item in result.issues)
+
+
+def test_checking_unused_translations_does_not_spend_the_import_budget(
+    tmp_path, monkeypatch
+):
+    from translation_tool.translation_db import scanner
+
+    monkeypatch.setattr(scanner, "_UNUSED_CHECK_BYTES", 10)
+    jar = _outer_jar(
+        tmp_path / "a.jar",
+        direct={
+            "assets/a/lang/zh_tw.json": '{"k": "' + "字" * 100 + '"}',
+            "assets/good/lang/en_us.json": _LANG,
+        },
+    )
+    result = scan_jar(jar, ScanOptions("1.21.1"))
+    assert [item.mod_id for item in result.items] == ["good"]
+    assert result.unparsed_lang == ["assets/a/lang/zh_tw.json"]
