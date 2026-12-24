@@ -93,7 +93,7 @@ Quests」會透過共用的 pack source scanner 讀取 `kubejs` 與
 config 與 KubeJS script pipeline。
 匯入選項「沿用其他版本已審核的相同譯文」（`reuse_row`，預設開啟）決定掃描完成後是否執行跨版本沿用，結果顯示在統計卡下方的摘要列（`reuse_row_summary`）。
 
-語系檔存在但不是有效 JSON 時，同一個 jar 的其他內容照常匯入，該檔列入內容處置紀錄（`invalid_lang_json`）與掃描日誌，失敗統計卡顯示檔數（`unparsed_lang`）。內嵌 jar 只走訪 `META-INF/jarjar/` 與 `META-INF/jars/`；每一層 jar 若宣告 Forge／NeoForge 模組載入服務，且載入類別寫有 `META-INF` 其他位置某個 jar 的檔名，也走訪該 jar（`discover_nested_archives`，提取流程共用），深度、大小與取消限制相同。
+語系檔存在但不是有效 JSON 時，同一個 jar 的其他內容照常匯入，該檔列入內容處置紀錄（`invalid_lang_json`）與掃描日誌，失敗統計卡顯示檔數（`unparsed_lang`）。沒有英文的語系檔只檢查能否解析，用另一份讀取額度；讀不到時記為 `unused_lang_not_checked`，不影響同一個 jar 的其他內容。內嵌 jar 只走訪 `META-INF/jarjar/` 與 `META-INF/jars/`；每一層 jar 若宣告 Forge／NeoForge 模組載入服務，且載入類別寫有 `META-INF` 其他位置某個 jar 的檔名，也走訪該 jar（`discover_nested_archives`，提取流程共用），深度、大小與取消限制相同。
 
 取消掃描時 `cancel_clicked` 只呼叫 `session.request_cancel()`，等待目前處理中的檔案停止。
 

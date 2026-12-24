@@ -19,6 +19,7 @@ import sqlite3
 import tempfile
 import time
 import zipfile
+import zlib
 from collections import Counter
 from collections.abc import Callable, Generator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -297,6 +298,10 @@ def make_converter(rules: list | None = None) -> Callable[[str], str]:
     """簡轉繁（OpenCC s2twp）後套用替換規則；與語系合併的 ``recursive_translate_dict`` 相同。"""
     active = rules.snapshot() if isinstance(rules, ReplaceRules) else list(rules or [])
     return lambda text: recursive_translate_dict(text, active)
+
+
+# 單一成員讀取失敗（CRC 不符、加密、壓縮資料損毀）
+_MEMBER_READ_ERRORS = (zipfile.BadZipFile, OSError, RuntimeError, zlib.error)
 
 
 class ScanCancelled(Exception):
@@ -610,26 +615,34 @@ def _read_member_with_padding(
     return _load_legacy_lang(raw), _load_legacy_lang(raw, keep_value_padding=True)
 
 
-# 沒有英文的語言檔組只檢查能否解析，每組最多讀這麼多
-_UNUSED_CHECK_BYTES = 8 * 1024 * 1024
+# 只做檢查的讀取，整個 jar（含內嵌 jar）合計最多讀這麼多
+_UNUSED_CHECK_BYTES = 32 * 1024 * 1024
+
+
+@dataclass
+class _LangDiagnostics:
+    """一個 archive 的語系檔檢查結果；``budget`` 由整棵內嵌樹共用，和匯入的額度分開。"""
+
+    budget: _DualBudget
+    unparsed: list[str] = field(default_factory=list)  # 讀到了但不是有效 JSON
+    unchecked: list[tuple[str, str]] = field(default_factory=list)  # 沒有讀到：原因
 
 
 def _check_unused_translations(
-    zf: zipfile.ZipFile,
-    members: Mapping[str, str],
-    unparsed: list[str],
+    zf: zipfile.ZipFile, members: Mapping[str, str], found: _LangDiagnostics
 ) -> None:
     """沒有可用英文的語言檔組：譯文不會匯入，只檢查能不能解析，才能把壞檔一起列出。
 
-    使用自己的小額讀取預算：只做檢查的讀取不可用掉匯入要用的額度，過大的檔案列為讀不到。
+    讀不到或超過檢查額度時只記錄，不影響同一個 jar 的其他內容。
     """
-    budget = ZipReadBudget(max_bytes=_UNUSED_CHECK_BYTES)
     for locale in ("zh_tw", "zh_cn"):
         member = members.get(locale)
+        if member is None:
+            continue
         try:
-            _read_member_with_padding(zf, budget, member, unparsed)
-        except ZipSizeError:
-            unparsed.append(member)
+            _read_member_with_padding(zf, found.budget, member, found.unparsed)
+        except (ZipSizeError, *_MEMBER_READ_ERRORS) as exc:
+            found.unchecked.append((member, _reason(exc)))
 
 
 def _with_padded_values(
@@ -989,7 +1002,7 @@ def _items_for_group(
     options: ScanOptions,
     patchouli_contexts: Mapping[str, PatchouliContext] | None = None,
     dir_names: Sequence[str] = (),
-    unparsed_lang: list[str] | None = None,
+    lang_found: _LangDiagnostics | None = None,
 ) -> list[ScanItem]:
     kind, mod_id, file_key = ident_key
     if kind == KIND_GUIDE:
@@ -999,13 +1012,14 @@ def _items_for_group(
     en_member = members.get("en_us")
     # 短字串回補只看 jar 原始語言檔的鍵，不含之後補進的書籍字面文字；舊版 .lang 另外保留
     # 值的前後空白（`` to``、``and ``），與 JSON 語言檔一樣交給補回判斷
-    unparsed = unparsed_lang if kind == "lang" else None
+    found = lang_found if kind == "lang" else None
+    unparsed = found.unparsed if found is not None else None
     en, original_en = _read_member_with_padding(zf, budget, en_member, unparsed)
     if kind == "lang" and en_member and isinstance(en, dict):
         en = _with_book_literals(zf, budget, en_member, en)
     if not options.translated and en is None:
-        if unparsed is not None and options.read_jar_translations:
-            _check_unused_translations(zf, members, unparsed)
+        if found is not None and options.read_jar_translations:
+            _check_unused_translations(zf, members, found)
         return []  # 掃描 jar 以原文為準；沒有 en_us 就沒有可匯入的條目
 
     patchouli_context = _patchouli_context_for_member(
@@ -1121,6 +1135,27 @@ def _record_unparsed_lang(
         )
 
 
+def _record_unchecked_lang(
+    result: JarResult,
+    label: str,
+    current_label: str,
+    unchecked: Sequence[tuple[str, str]],
+) -> None:
+    """沒有英文、只做檢查的語系檔讀不到：內容是否有效未知，與「無法解析」分開記錄。"""
+    for member, reason in unchecked:
+        shown = member if current_label == label else f"{current_label}!{member}"
+        result.issues.append(
+            {
+                "source_archive": label,
+                "source_member": shown,
+                "kind": "lang",
+                "status": "excluded",
+                "reason": "unused_lang_not_checked",
+                "detail": f"沒有對應的英文，譯文不會匯入；未能檢查內容：{reason}",
+            }
+        )
+
+
 def _scan_archive(
     zf: zipfile.ZipFile,
     label: str,
@@ -1132,6 +1167,8 @@ def _scan_archive(
     should_cancel: Callable[[], bool] | None,
 ) -> None:
     """讀取一個 archive（含內嵌 jar）。安全上限（單一成員、archive、整棵樹）超過時設定 ``result.error``。"""
+
+    check_tree = ZipReadBudget(max_bytes=_UNUSED_CHECK_BYTES, label=label)
 
     def visit_archive(
         current: zipfile.ZipFile,
@@ -1199,7 +1236,9 @@ def _scan_archive(
                 if any(kind == "patchouli" for kind, _mod, _file in groups)
                 else {}
             )
-        unparsed_lang: list[str] = []
+        lang_found = _LangDiagnostics(
+            _DualBudget(ZipReadBudget(label=current_label), check_tree, should_cancel)
+        )
         for ident_key, members in groups.items():
             try:
                 result.items.extend(
@@ -1211,13 +1250,14 @@ def _scan_archive(
                         options,
                         patchouli_contexts,
                         dir_names,
-                        unparsed_lang,
+                        lang_found,
                     )
                 )
             except ZipSizeError as exc:
                 result.error = str(exc)
                 return False
-        _record_unparsed_lang(result, label, current_label, unparsed_lang)
+        _record_unparsed_lang(result, label, current_label, lang_found.unparsed)
+        _record_unchecked_lang(result, label, current_label, lang_found.unchecked)
         return not result.error
 
     def make_child_budget(child_label: str) -> _DualBudget:

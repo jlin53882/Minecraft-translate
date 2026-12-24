@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import zipfile
 
 import pytest
 
@@ -168,7 +169,10 @@ def test_oversized_unused_translation_does_not_drop_other_content(
     )
     result = scan_jar(jar, ScanOptions("1.21.1"))
     assert [item.mod_id for item in result.items] == ["good"]
-    assert len(result.unparsed_lang) == 2
+    assert result.unparsed_lang == ["assets/bad/lang/en_us.json"]
+    assert [i["source_member"] for i in _unchecked(result)] == [
+        "assets/bad/lang/zh_tw.json"
+    ]
 
 
 def test_declared_provider_is_read_before_the_class_limit(tmp_path):
@@ -220,19 +224,38 @@ def test_class_limit_is_reported_when_an_archive_stays_unresolved(tmp_path):
     assert any("未檢查" in item["detail"] for item in result.issues)
 
 
-def test_checking_unused_translations_does_not_spend_the_import_budget(
-    tmp_path, monkeypatch
-):
+def _unused_jar(path, count=1):
+    direct = {
+        f"assets/a{index}/lang/zh_tw.json": '{"k": "' + "字" * 100 + '"}'
+        for index in range(count)
+    }
+    return _outer_jar(path, direct=direct | {"assets/good/lang/en_us.json": _LANG})
+
+
+def _unchecked(result):
+    return [i for i in result.issues if i["reason"] == "unused_lang_not_checked"]
+
+
+def test_unused_translation_checks_share_one_separate_budget(tmp_path, monkeypatch):
+    """檢查額度由整個 jar 共用；用完時只記錄「未檢查」，不算 JSON 錯誤，也不影響匯入。"""
     from translation_tool.translation_db import scanner
 
-    monkeypatch.setattr(scanner, "_UNUSED_CHECK_BYTES", 10)
-    jar = _outer_jar(
-        tmp_path / "a.jar",
-        direct={
-            "assets/a/lang/zh_tw.json": '{"k": "' + "字" * 100 + '"}',
-            "assets/good/lang/en_us.json": _LANG,
-        },
-    )
-    result = scan_jar(jar, ScanOptions("1.21.1"))
+    monkeypatch.setattr(scanner, "_UNUSED_CHECK_BYTES", 700)
+    result = scan_jar(_unused_jar(tmp_path / "a.jar", 5), ScanOptions("1.21.1"))
     assert [item.mod_id for item in result.items] == ["good"]
-    assert result.unparsed_lang == ["assets/a/lang/zh_tw.json"]
+    assert len(_unchecked(result)) == 3
+    assert result.unparsed_lang == []
+
+
+def test_damaged_unused_translation_does_not_fail_the_jar(tmp_path):
+    jar = _unused_jar(tmp_path / "a.jar")
+    with zipfile.ZipFile(jar) as archive:
+        info = archive.getinfo("assets/a0/lang/zh_tw.json")
+        offset = info.header_offset + 30 + len(info.filename)
+    data = bytearray(jar.read_bytes())
+    data[offset + info.compress_size // 2] ^= 0xFF
+    jar.write_bytes(data)
+    result = scan_jar(jar, ScanOptions("1.21.1"))
+    assert not result.error
+    assert [item.mod_id for item in result.items] == ["good"]
+    assert len(_unchecked(result)) == 1
