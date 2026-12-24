@@ -30,6 +30,7 @@ _DESCRIPTOR_NAMES = frozenset(
         "instance.cfg",
     }
 )
+_GAME_DIRECTORY_NAMES = frozenset({".minecraft", "minecraft"})
 _MAX_DEPTH = 2
 _MAX_ENTRIES = 5000
 _MAX_DESCRIPTOR_BYTES = 5 * 1024 * 1024
@@ -207,12 +208,17 @@ def read_pack_identity(source: str | None) -> PackIdentity | None:
     """讀取掃描來源所屬模組包的身分；選的是 ``mods`` 之類的子資料夾時看上一層。
 
     只看所選資料夾與上一層的描述檔，不往下找，避免把放著多個模組包的資料夾當成其中一個。
+    Prism／MultiMC 把描述檔放在遊戲目錄（``.minecraft``）的外層，所以上一層是遊戲目錄時
+    再看它的上一層。
     描述檔之間版本不一致時視為無法判斷。
     """
     if not source or not source.strip():
         return None
     folder = Path(source.strip())
-    for candidate in (folder, folder.parent):
+    candidates = [folder, folder.parent]
+    if folder.parent.name.lower() in _GAME_DIRECTORY_NAMES:
+        candidates.append(folder.parent.parent)
+    for candidate in candidates:
         found = [
             identity
             for name in sorted(_DESCRIPTOR_NAMES)

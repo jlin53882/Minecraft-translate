@@ -638,7 +638,9 @@ class ScanPanel(ft.Column):
             self._set_status(MODE_PATH_TEXT[self.mode][2], "red")
             self._safe_update()
             return
-        self._started_with = (folder, self.version())
+        # 選項在啟動前固定：確認過的版本與背景工作實際寫入的版本是同一個值
+        options = self.build_options(dry_run=dry_run)
+        self._started_with = (folder, options.version)
         confirmed = not dry_run and self._mismatch_shown == self._started_with
         self._mismatch_shown = None
         self.session = tag_session(
@@ -655,7 +657,7 @@ class ScanPanel(ft.Column):
             self._page,
             lambda: run_moddb_scan_service(
                 folder,
-                self.build_options(dry_run=dry_run),
+                options,
                 self.session,
                 allow_version_mismatch=confirmed,
             ),

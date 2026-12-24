@@ -149,3 +149,46 @@ def test_second_click_confirms_only_the_same_source_and_version(
     assert calls == [False, False, False] and not db_path.exists()
     click("26.1")
     assert calls[-1] is True and finished == [True]
+
+
+def test_scan_uses_the_version_shown_when_it_was_started(
+    db_path,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+):
+    """背景工作開始前改了版本欄位，不可寫進沒確認過的版本。"""
+    seen = []
+    monkeypatch.setattr(
+        scan_panel,
+        "run_moddb_scan_service",
+        lambda _folder, options, _session, **_kwargs: seen.append(options.version),
+    )
+    pending = []
+    monkeypatch.setattr(
+        scan_panel,
+        "launch_page_operation",
+        lambda _page, target, **_kwargs: pending.append(target) or True,
+    )
+    panel = scan_panel.ScanPanel(
+        mock_page(), mock_filepicker(), lambda: None, on_finished=lambda: None
+    )
+    monkeypatch.setattr(panel._poller, "start", lambda *_args: None)
+    panel.path_field.value = str(_pack(tmp_path / "pack"))
+    panel.version_field.value = "1.21.1"
+    panel.start_clicked()
+    panel.version_field.value = "26.1"
+    pending[0]()
+    assert seen == ["1.21.1"]
+
+
+@pytest.mark.parametrize("game", [".minecraft", "minecraft"])
+def test_descriptor_outside_the_game_directory_is_found(tmp_path, game):
+    """Prism／MultiMC 的描述檔在遊戲目錄外層；選 mods 或遊戲目錄都要找得到。"""
+    instance = _pack(tmp_path / "instance")
+    mods = instance / game / "mods"
+    mods.mkdir(parents=True)
+    assert read_pack_identity(str(mods)).version == "1.21.1"
+    assert read_pack_identity(str(instance / game)).version == "1.21.1"
+    other = instance / "other" / "mods"
+    other.mkdir(parents=True)
+    assert read_pack_identity(str(other)) is None
