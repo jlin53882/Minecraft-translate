@@ -260,3 +260,47 @@ def scope_batches_text(
     if preview_batches is not None:
         return f"預覽規劃 {preview_batches:,} 批"
     return f"預估約 {rough_batches:,} 批，粗估；按「先預覽」取得精確批數"
+
+
+def scan_added_text(summary: dict) -> str:
+    """掃描「補入譯文」統計卡的補充說明：是否為預覽，以及補上原文的筆數。"""
+    adopted = summary.get("adopted") or 0
+    texts = (
+        "預覽（未寫入）" if summary.get("dry_run") else "",
+        f"另補上原文 {adopted:,} 筆" if adopted else "",
+    )
+    return "・".join(text for text in texts if text)
+
+
+def version_conflict_text(conflict: dict) -> str:
+    """掃描因模組包遊戲版本不符而沒有寫入時的狀態文字。"""
+    return (
+        f"未寫入：選擇 {conflict['selected']}，模組包是 {conflict['detected']}。"
+        "請改選版本，或再按一次「開始掃描」照樣寫入"
+    )
+
+
+def scan_reuse_text(summary: dict) -> str:
+    """匯入後沿用其他版本已審核譯文的結果；所有數量都是 0 時回傳空字串。"""
+
+    def count(key: str) -> int:
+        return summary.get(key) or 0
+
+    applied, conflicts = count("reuse_applied"), count("reuse_conflicts")
+    kept, changed = count("reuse_skipped_reviewed"), count("reuse_source_changed")
+    blocked, mismatch = count("reuse_quality_blocked"), count("format_mismatch")
+    if not any((applied, conflicts, kept, changed, blocked, mismatch)):
+        return ""
+    by_jar = count("reuse_jar_english")
+    return (
+        f"沿用其他版本已審核譯文 {applied:,} 筆"
+        + (f"（其中原文不同但 jar 英文相同 {by_jar:,} 筆）" if by_jar else "")
+        + f"・衝突未處理 {conflicts:,} 筆"
+        f"・目標已審核而保留 {kept:,} 筆・原文不同待判斷 {changed:,} 筆"
+        f"・特殊字元與原文不一致未沿用 {blocked:,} 筆"
+        + (
+            f"\n本次匯入的譯文中特殊字元與原文不一致 {mismatch:,} 筆（仍已匯入）"
+            if mismatch
+            else ""
+        )
+    )
