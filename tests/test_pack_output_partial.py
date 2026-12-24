@@ -290,7 +290,12 @@ def test_pipeline_reports_partial_and_lists_unreadable_source(pack, db, tmp_path
 
     assert report.state == "partial"
     assert report.output_published
-    assert any("json_parse_failed" in t for t in report.output.untranslated_fields)
+    # 資料庫沒有這個檔案的條目，仍要列成「來源檔讀不到」，而不是一個未翻欄位
+    group = _only_group(report.output)
+    assert group["category"] == "source_unreadable"
+    assert group["target"] == "kubejs/assets/demo/lang/en_us.json"
+    assert "json_parse_failed" in group["reasons"][0]
+    assert report.output.untranslated_fields == []
     assert (tmp_path / "out-partial").is_dir()
     assert not (tmp_path / "out").exists()
     manifest = json.loads(Path(report.manifest_path).read_text(encoding="utf-8"))
@@ -519,3 +524,29 @@ def test_superseded_count_excludes_replacements_dropped_as_mod_provided(
         db, pack, VERSION, tmp_path / "out", allow_partial=True
     )
     assert _only_group(report)["superseded"] == 0
+
+
+def test_unreadable_english_blocks_fallback_locales_in_the_same_namespace(
+    pack, db, tmp_path
+):
+    """來源語系以命名空間為單位選擇：a 的英文檔壞掉時，b 的西班牙文不可當成原文輸出。"""
+    lang = pack / "kubejs/assets/demo"
+    for folder, name, text in (
+        ("a", "en_us", "{ broken"),
+        ("b", "es_es", json.dumps({"demo.b": "Hola amigo"})),
+    ):
+        path = lang / folder / "lang" / f"{name}.json"
+        path.parent.mkdir(parents=True)
+        path.write_text(text, encoding="utf-8")
+    result = scan_pack_sources(pack, VERSION)
+    _translate_all(db, pack)
+    report = export_pack_overlay(
+        db,
+        pack,
+        VERSION,
+        tmp_path / "out",
+        allow_partial=True,
+        source_issues=result.issues,
+    )
+    assert _only_group(report)["target"] == "kubejs/assets/demo/b/lang/zh_tw.json"
+    assert not (tmp_path / "out-partial/kubejs/assets").exists()

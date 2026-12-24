@@ -345,12 +345,17 @@ def _plan_publishable_groups(
 ) -> list[_PlannedTranslation]:
     """逐組規劃並驗證來源；不合格的整組記入 ``skipped_groups``，回傳其餘計畫。"""
     unreadable: dict[str, tuple[str | None, str]] = {}
+    unreadable_files: dict[str, tuple[str, str]] = {}
     for issue in source_issues:
         if issue.get("reason") in _RECOVERED_ISSUES:
             continue
         text = _untranslated_text(issue, pack_root)
-        _record_untranslated(report, text)
+        if not source_is_unreadable(issue):
+            _record_untranslated(report, text)
+            continue
         found = _unreadable_target(pack_root, issue)
+        source = _issue_source(issue, pack_root)
+        unreadable_files[text] = (source, found[0] if found else source)
         if found is not None:
             target, locale = found
             # 同一目標有多個壞檔時，保留英文來源的那一筆：它一定影響整組
@@ -389,7 +394,31 @@ def _plan_publishable_groups(
         report.skipped_groups.append(
             _skipped_group(pack_root, target, group_items, probe, published)
         )
+    targets = {_output_group(plan.item).casefold() for plan in kept}
+    _report_unreadable_files(report, unreadable_files, targets)
     return kept
+
+
+def _report_unreadable_files(
+    report: PackOutputReport,
+    files: dict[str, tuple[str, str]],
+    published_targets: set[str],
+) -> None:
+    """列出整個讀不到、又沒有出現在任何略過組的來源檔（例如資料庫還沒有它的條目）。
+
+    目標仍由其他來源正常輸出時（英文正常、只有某個外語檔壞掉），沒有整檔內容被略過，
+    只列為維持原文。
+    """
+    listed = {reason for group in report.skipped_groups for reason in group.reasons}
+    for text, (source, target) in files.items():
+        if target in published_targets:
+            _record_untranslated(report, text)
+        elif text not in listed:
+            report.skipped_groups.append(
+                SkippedOutputGroup(
+                    source, (source,), SKIP_SOURCE_UNREADABLE, (text,), 0
+                )
+            )
 
 
 def source_is_unreadable(issue: dict[str, str]) -> bool:
@@ -434,15 +463,35 @@ def _unreadable_reasons(
     壞掉時不影響這一組。連結資料夾沒有被掃描，底下的目標都算受影響。
     """
     name = target.casefold()
+    scope = _locale_scope(name)
     foreign = any(
         item.origin.source_locale not in {None, "", "en_us"} for item in items
     )
     return [
         text
         for path, (locale, text) in unreadable.items()
-        if (name == path or name.startswith(f"{path}/"))
-        and (foreign or locale in {None, "en_us"})
+        if (
+            (name == path or name.startswith(f"{path}/"))
+            and (foreign or locale in {None, "en_us"})
+        )
+        # 來源語系以整個命名空間（或整個任務語系資料夾）為單位選擇：其中一個英文檔讀不到，
+        # 同範圍內改用其他語系的目標都拿錯原文
+        or (
+            foreign
+            and scope is not None
+            and scope == _locale_scope(path)
+            and locale in {None, "en_us"}
+        )
     ]
+
+
+def _locale_scope(target: str) -> str | None:
+    """選擇來源語系的範圍；不是語系檔的目標回傳 ``None``。"""
+    parts = target.split("/")
+    if parts[:2] == ["kubejs", "assets"] and len(parts) > 3:
+        return "/".join(parts[:3])
+    quests = "config/ftbquests/quests/lang/"
+    return quests if target.startswith(quests) else None
 
 
 def _text_identity(item: EffectivePackTranslation) -> tuple[str, str, str]:
@@ -583,13 +632,17 @@ def _record_untranslated(report: PackOutputReport, text: str) -> None:
         report.untranslated_fields.append(text)
 
 
-def _untranslated_text(issue: dict[str, str], root: Path) -> str:
-    """問題的顯示文字；路徑相對於掃描的資料夾，試寫與重掃描的暫存副本才會得到同一筆。"""
+def _issue_source(issue: dict[str, str], root: Path) -> str:
     source = issue.get("source_path") or issue.get("source_archive") or "來源"
     try:
-        source = Path(source).relative_to(root).as_posix()
+        return Path(source).relative_to(root).as_posix()
     except ValueError:
-        pass
+        return source
+
+
+def _untranslated_text(issue: dict[str, str], root: Path) -> str:
+    """問題的顯示文字；路徑相對於掃描的資料夾，試寫與重掃描的暫存副本才會得到同一筆。"""
+    source = _issue_source(issue, root)
     return f"{source} {issue.get('detail', '')} ({issue.get('reason', '')})"
 
 
