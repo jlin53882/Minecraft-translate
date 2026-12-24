@@ -1,6 +1,7 @@
 """語言檔依遊戲的寬鬆程度解析：帶註解與結尾逗號的 JSON 在掃描與合併都要讀得到。"""
 
 import json
+import time
 import zipfile
 
 import pytest
@@ -71,3 +72,20 @@ def test_scanner_and_merge_read_the_same_commented_lang_file(tmp_path):
     assert items["a.name"] == "Return Weapon"
     with zipfile.ZipFile(jar) as zf:
         assert ZipReader(zf).read_json(member)["a.name"] == "Return Weapon"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"x":1,' + "/*a" * 200_000,
+        '{"x":1,}' + '"' + '\\"' * 200_000,
+        '{"x":1} /*/',
+    ],
+    ids=["comment", "string", "slash-star-slash"],
+)
+def test_unterminated_comment_or_string_is_rejected_in_one_pass(text):
+    """損壞的檔案要立刻判定，不可隨起點數量重複掃描剩餘內容。"""
+    started = time.perf_counter()
+    with pytest.raises(json.JSONDecodeError):
+        loads_game_json(text)
+    assert time.perf_counter() - started < 5

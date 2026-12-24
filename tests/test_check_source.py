@@ -838,3 +838,52 @@ def test_source_pair_treats_upper_and_lower_case_color_codes_as_one_structure():
     # 譯文保留其中一種寫法：不算缺漏
     pair = compare_source_pair("§AGrün", "§aGreen", "§a綠", kind=KIND_KUBEJS_LANG)
     assert "mismatch" not in pair.statuses()
+
+
+def _shown_texts(control) -> list[str]:
+    """面板目前畫出的文字（含標示用的 spans）。"""
+    found: list[str] = []
+    stack = [control]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, (list, tuple)):
+            stack.extend(item)
+            continue
+        value = getattr(item, "value", None)
+        if isinstance(value, str):
+            found.append(value)
+        spans = getattr(item, "spans", None)
+        if spans:
+            found.append("".join(span.text or "" for span in spans))
+        stack.extend(
+            child
+            for name in ("content", "controls")
+            if (child := getattr(item, name, None)) is not None
+        )
+    return found
+
+
+def test_format_review_panel_uses_both_sources():
+    """外語原文多一個格式碼、推定英文沒有：面板不可再說譯文少了它，並列出推定英文。"""
+    from types import SimpleNamespace
+
+    from app.views.moddb.format_diff_review import FormatDiffReview
+
+    entry = SimpleNamespace(
+        en_us="§lEnergia %s", check_source="Energy %s", kind=KIND_KUBEJS_LANG
+    )
+    review = FormatDiffReview(context_label="測試")
+    review.render(entry.en_us, "能量 %s", kind=entry.kind, entry=entry)
+    texts = _shown_texts(review.control)
+    assert "Energy %s" in texts
+    assert "兩份原文的比對結果不同" in texts
+    assert not any("請補回" in text for text in texts)
+
+    review.render(entry.en_us, "能量", kind=entry.kind, entry=entry)
+    assert "與兩份原文都不一致" in _shown_texts(review.control)
+
+    entry.check_source = None  # 沒有推定英文：維持單一原文的比對表
+    review.render(entry.en_us, "能量 %s", kind=entry.kind, entry=entry)
+    texts = _shown_texts(review.control)
+    assert "Energy %s" not in texts
+    assert any("請補回" in text for text in texts)

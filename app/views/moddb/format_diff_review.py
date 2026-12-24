@@ -15,15 +15,19 @@ from app.services_impl.moddb_format_diff_service import (
     FormatDiagnostic,
     FormatDiagnosticsResult,
     FormatSpan,
+    SourcePairComparison,
     analyze_format_diagnostics,
     diagnostic_action,
 )
 from app.ui import design, kit
 from app.ui.design import C
 from app.views.moddb.format_issue_rendering import (
+    CHECK_SOURCE_LABEL,
     diagnostic_label,
     diagnostic_spans,
     diagnostic_tone,
+    editor_hint_notes,
+    entry_source_pair,
     highlight_targets,
 )
 from app.views.moddb.printf_mapping_panel import PrintfMappingPanel
@@ -135,6 +139,9 @@ class FormatDiffReview:
         self._meta_controls: list[ft.Control] = []
         self._source_text = ""
         self._target_text = ""
+        # 外語來源條目：與推定英文原文的雙原文比對；其他條目為 None
+        self._pair: SourcePairComparison | None = None
+        self._check_source = ""
         self._edit_notice: ft.Control | None = edit_notice
         self._tabs = kit.Segmented(
             [("diff", "差異預覽"), ("edit", "編輯譯文")],
@@ -178,7 +185,9 @@ class FormatDiffReview:
         kind: str | None = None,
         source_label: str | None = None,
         target_label: str | None = None,
+        entry=None,
     ) -> FormatDiagnosticsResult:
+        """重畫比對結果；``entry`` 有推定英文原文時改以兩份原文共同指出的問題為準。"""
         if source_label is not None:
             self.source_label = source_label
         if target_label is not None:
@@ -198,6 +207,8 @@ class FormatDiffReview:
         self._kind = kind
         self._source_text = source_text
         self._target_text = target_text
+        self._pair = entry_source_pair(entry, target_text)
+        self._check_source = entry.check_source if self._pair is not None else ""
         self._meta_controls = list(metadata)
         self._refresh()
         return result
@@ -323,7 +334,68 @@ class FormatDiffReview:
         self._edit_column.controls = controls
         return [self._edit_column]
 
+    def _pair_content(
+        self, result: FormatDiagnosticsResult, pair: SourcePairComparison
+    ) -> list[ft.Control]:
+        """雙原文比對：只標示兩份原文都指出的問題，並列出推定英文原文供對照。"""
+        shared = [
+            issue
+            for issue in result.issues
+            if (issue.category, issue.direction, issue.identifier) in pair.shared
+        ]
+        if pair.shared:
+            summary = kit.chip("與兩份原文都不一致", "red", icon=ft.Icons.WARNING_AMBER)
+        elif pair.diverges:
+            summary = kit.chip(
+                "兩份原文的比對結果不同", "gold", icon=ft.Icons.INFO_OUTLINE
+            )
+        else:
+            summary = kit.chip("格式檢查通過", "em", icon=ft.Icons.CHECK_CIRCLE_OUTLINE)
+        source_spans, source_tokens = highlight_targets(shared, "missing")
+        target_spans, target_tokens = highlight_targets(shared, "extra")
+        panels = [
+            self._text_panel(
+                self.target_label,
+                result.target_text,
+                target_spans,
+                target_tokens,
+                "em",
+            )
+        ]
+        if self.show_source:
+            panels = [
+                self._text_panel(
+                    self.source_label,
+                    result.source_text,
+                    source_spans,
+                    source_tokens,
+                    "dia",
+                    issue_color=C.GOLD,
+                ),
+                self._text_panel(
+                    CHECK_SOURCE_LABEL, self._check_source, (), set(), "dia"
+                ),
+                *panels,
+            ]
+        self.printf.update(result)
+        return [
+            ft.Row([summary], wrap=True),
+            *(
+                ft.Text(note, size=12, color=C.TEXT, no_wrap=False)
+                for note in editor_hint_notes(result, pair)
+            ),
+            self.printf.control,
+            ft.Row(
+                panels,
+                spacing=10,
+                wrap=True,
+                vertical_alignment=ft.CrossAxisAlignment.START,
+            ),
+        ]
+
     def _diff_content(self, result: FormatDiagnosticsResult) -> list[ft.Control]:
+        if self._pair is not None:
+            return self._pair_content(result, self._pair)
         issue_controls = [
             kit.chip(
                 diagnostic_label(issue),

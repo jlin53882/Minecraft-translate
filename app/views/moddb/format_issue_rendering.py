@@ -29,6 +29,9 @@ def diagnostic_label(issue: FormatDiagnostic) -> str:
     return f"{action} {issue.display_token} × {abs(issue.delta)}"
 
 
+CHECK_SOURCE_LABEL = "推定英文原文（同 namespace 模組語言檔）"
+
+
 def editor_hint_notes(
     result: FormatDiagnosticsResult | None, pair: SourcePairComparison | None = None
 ) -> list[str]:
@@ -87,7 +90,7 @@ def _pair_notes(
     )
     for side, issues, advisories in (
         (
-            "推定英文原文（同 namespace 模組語言檔）",
+            CHECK_SOURCE_LABEL,
             pair.checked_only,
             pair.checked_only_advisories,
         ),
@@ -174,6 +177,7 @@ def quality_issue_summary(
 
 
 __all__ = [
+    "CHECK_SOURCE_LABEL",
     "diagnostic_label",
     "diagnostic_spans",
     "diagnostic_tone",

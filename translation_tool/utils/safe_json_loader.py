@@ -17,14 +17,17 @@ _CANDIDATE_ENCODINGS = [
 ]
 
 # 字串與要移除的內容一起比對：字串先被字串分支吃掉，裡面的 ``//``（網址）與逗號不會被動到
-_JSON_STRING = r'"(?:[^"\\]|\\.)*"'
-_STRING_OR_COMMENT = re.compile(_JSON_STRING + r"|//[^\n]*|/\*.*?\*/", re.DOTALL)
+# 字串與區塊註解沒有結尾時一次比對到檔尾，不會從後面每個起點重新掃描整份內容
+_JSON_STRING = r'"(?:[^"\\]|\\.)*(?:"|\Z|\\\Z)'
+_STRING_OR_COMMENT = re.compile(_JSON_STRING + r"|//[^\n]*|/\*(?:.*?\*/|.*)", re.DOTALL)
 _STRING_OR_TRAILING_COMMA = re.compile(_JSON_STRING + r"|,(?=\s*[}\]])", re.DOTALL)
 
 
 def _comments_to_space(match: re.Match[str]) -> str:
     # 註解是分隔符號：換成空白，前後的內容才不會黏成另一個值（``1/*x*/2`` 不是 12）
     text = match.group()
+    if text.startswith("/*") and (len(text) < 4 or not text.endswith("*/")):
+        raise json.JSONDecodeError("區塊註解沒有結尾", match.string, match.start())
     return text if text.startswith('"') else " "
 
 

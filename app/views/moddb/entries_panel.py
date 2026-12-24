@@ -681,6 +681,7 @@ class EntriesPanel(ft.Column):
             metadata=[self.source_chip, self.review_chip, self.smart_chip],
             kind=entry.kind,
             source_label=source_text_label(entry.kind, detail.source_locale),
+            entry=entry,
         )
         if impact is not None and impact.entry_id == entry.id:
             self._update_format_hints()
@@ -920,25 +921,23 @@ class EntriesPanel(ft.Column):
             notes.append(space)
         self.token_hint.value = "；".join(notes)
         self.token_hint.visible = bool(notes)
+        source = entry.en_us if entry else ""
+        kind = entry.kind if entry else None
         self.mc_preview.render(
             text,
             markdown=entry is not None and is_guide_kind(entry.kind),
-            kind=entry.kind if entry else None,
-            source=entry.en_us if entry else "",
+            kind=kind,
+            source=source,
         )
-        self.chars.render(
-            entry.en_us if entry else "",
-            text,
-            diff_result,
-            kind=entry.kind if entry else None,
-        )
+        self.chars.render(source, text, diff_result, kind=kind)
         self.format_review.render(
-            entry.en_us if entry else "",
+            source,
             text,
             diff_result,
             metadata=[self.source_chip, self.review_chip, self.smart_chip],
-            kind=entry.kind if entry else "lang",
+            kind=kind,
             target_label=editor_drafts.editor_target_label(entry, text, self.drafts),
+            entry=entry,
         )
 
     def _update_format_hints_and_refresh(self) -> None:
