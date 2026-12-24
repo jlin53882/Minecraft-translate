@@ -39,7 +39,7 @@ _MAX_SERVICE_BYTES = 64 * 1024
 _MAX_CLASS_BYTES = 1024 * 1024
 _MAX_LOADER_CLASSES = 64
 _MAX_JAR_PATH = 512
-_JAR_SUFFIX = re.compile(rb"\.jar(?![\w.-])")
+_JAR_SUFFIX = re.compile(rb"\.jar(?![\w.-])", re.IGNORECASE)
 
 ArchiveBudget = ZipReadBudget
 ArchiveVisit = Callable[
@@ -115,35 +115,43 @@ def _mentioned_jars(body: bytes) -> set[str]:
     字串在類別檔裡是 ``0x01``、兩位元組長度、內容。含 ``/`` 的路徑可能是較長字串的一部分；
     沒有 ``/`` 時整個字串必須就是檔名，避免把其他文字的結尾當成檔名。
     """
+
+    def length_at(begin: int) -> int:
+        """``begin`` 若是字串開頭，回傳字串長度；否則回傳 0。"""
+        prefix = body[max(0, begin - 3) : begin]
+        return int.from_bytes(prefix[1:], "big") if prefix[:1] == b"\x01" else 0
+
     found: set[str] = set()
     for match in _JAR_SUFFIX.finditer(body):
         end = match.end()
         head = body[max(0, end - _MAX_JAR_PATH) : end]
         start = end - len(re.split(rb"[\x00-\x1f]", head)[-1])
         # 長度的低位元組可能是可見字元，會被當成字串的第一個字
-        for begin in (start, start + 1):
-            if body[max(0, begin - 3) : begin] == b"\x01" + (end - begin).to_bytes(
-                2, "big"
-            ):
-                found.add(body[begin:end].decode("utf-8", errors="replace"))
-                break
-        else:
-            path = body[start:end].decode("utf-8", errors="replace")
-            if "/" in path:
-                found.add(path.partition("/")[2])
+        whole = [b for b in (start, start + 1) if length_at(b) == end - b]
+        if whole:
+            found.add(body[whole[0] : end].decode("utf-8", errors="replace"))
+            continue
+        begin = start + 1 if length_at(start + 1) > end - start - 1 else start
+        path = body[begin:end].decode("utf-8", errors="replace")
+        if "/" in path:
+            found.add(path)
     return found
 
 
+def _refers_to(text: str, path: str) -> bool:
+    """類別檔裡的文字是否指向 ``path``：只有檔名時比對檔名，含資料夾時每一層都要相符。"""
+    text = text.lstrip("/")
+    return text == path or text.endswith(f"/{path}") or path.endswith(f"/{text}")
+
+
 def _named_archives(body: bytes, by_name: Mapping[str, Sequence[str]]) -> set[str]:
-    """類別檔提到的內嵌 JAR；同名的 JAR 有好幾個時，必須寫出足以分辨的路徑才算。"""
+    """類別檔提到的內嵌 JAR；符合的 JAR 有好幾個時無法分辨，都不算。"""
     found: set[str] = set()
     for text in _mentioned_jars(body):
         paths = by_name.get(text.rsplit("/", 1)[-1], ())
-        found.update(
-            path
-            for path in paths
-            if len(paths) == 1 or text == path or text.endswith(f"/{path}")
-        )
+        matches = [path for path in paths if _refers_to(text, path)]
+        if len(matches) == 1:
+            found.add(matches[0])
     return found
 
 
@@ -156,7 +164,7 @@ def _self_loaded_archives(
 
     ``META-INF`` 其他位置也會放一般函式庫，只憑「有載入服務」無法分辨，所以要求載入類別
     （服務實作及同一資料夾的類別，實作本身優先）直接提到檔名。還有 JAR 沒找到依據、又有
-    類別讀不到或超過檢查上限時，以 ``on_error`` 回報判斷不完整。
+    類別讀不到、不在 archive 內或超過檢查上限時，以 ``on_error`` 回報判斷不完整。
     """
     candidates = [
         name
@@ -182,7 +190,10 @@ def _self_loaded_archives(
     for path in candidates:
         by_name[path.rsplit("/", 1)[-1]].append(path)
     found: set[str] = set()
-    unread: list[tuple[str, BaseException]] = []
+    unread: list[tuple[str, BaseException]] = [
+        (name, FileNotFoundError("宣告的載入類別不在這個 jar 內"))
+        for name in sorted(declared.difference(classes))
+    ]
     limit = len(declared) + _MAX_LOADER_CLASSES
     if len(classes) > limit:
         skipped = ZipSizeError(f"另有 {len(classes) - limit} 個載入類別未檢查")

@@ -163,6 +163,9 @@ class JarResult:
     # 判斷內嵌 jar 時讀不到的服務檔或載入類別：可能有內嵌模組沒被找到
     loader_unchecked: list[str] = field(default_factory=list)
     unparsed_lang: list[str] = field(default_factory=list)  # 存在但無法解析的語系檔
+    unchecked_lang: list[str] = field(
+        default_factory=list
+    )  # 沒有英文且未能檢查的語系檔
     # 非 entry 的來源處置；保留結構化資料，避免只能從人類日誌反推遺漏。
     issues: list[dict[str, str]] = field(default_factory=list)
     logs: list[tuple[int, str]] = field(
@@ -1146,6 +1149,7 @@ def _record_unchecked_lang(
     """沒有英文、只做檢查的語系檔讀不到：內容是否有效未知，與「無法解析」分開記錄。"""
     for member, reason in unchecked:
         shown = member if current_label == label else f"{current_label}!{member}"
+        result.unchecked_lang.append(shown)
         result.issues.append(
             {
                 "source_archive": label,
@@ -1434,6 +1438,10 @@ def _progress(
             )
         if result.unparsed_lang:
             details.append(f"{len(result.unparsed_lang)} 個語系檔無法解析")
+        if result.unchecked_lang:
+            details.append(
+                f"{len(result.unchecked_lang)} 個沒有對應英文的語系檔未能檢查內容"
+            )
         log += "（" + "；".join(details) + "）"
         level = "warning"
         log += "".join(f"\n　⚠️ {note}" for note in result.notes)
@@ -1447,6 +1455,7 @@ def _is_partial_result(result: JarResult) -> bool:
         or result.truncated_nested
         or result.sniff_incomplete
         or result.unparsed_lang
+        or result.unchecked_lang
         or result.loader_unchecked
     )
 

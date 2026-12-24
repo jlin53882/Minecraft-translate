@@ -107,13 +107,51 @@ def test_jar_loaded_by_a_declared_loader_service_is_scanned(tmp_path):
         _addon(mentions="another.jar"),
         _addon(mentions="my-overlay.jar"),
         _addon(mentions="/overlay.jar.sha256"),
+        _addon(mentions="META-INF/other/overlay.jar"),
+        _addon(mentions="jar:META-INF/overlay.jar!/assets"),
         _addon(service="META-INF/services/java.sql.Driver"),
         {**_addon(), "META-INF/addon/overlay.jar": b"not a zip"},
     ],
-    ids=["not-mentioned", "suffix", "prefix", "other-service", "damaged"],
+    ids=[
+        "not-mentioned",
+        "suffix",
+        "prefix",
+        "other-directory",
+        "other-directory-in-url",
+        "other-service",
+        "damaged",
+    ],
 )
 def test_other_bundled_jars_are_not_scanned(tmp_path, members):
     assert not _keys(_write(tmp_path / "addon.jar", members))
+
+
+@pytest.mark.parametrize(
+    "mentions",
+    [
+        "overlay.jar",
+        "/overlay.jar",
+        "addon/overlay.jar",
+        "META-INF/addon/overlay.jar!/" + "x" * 40,
+        "\x01/overlay.jar",
+    ],
+)
+def test_ways_a_loader_may_name_its_jar(tmp_path, mentions):
+    jar = _write(tmp_path / "addon.jar", _addon(mentions=mentions))
+    assert _keys(jar) == ["item.demo.gem"]
+
+
+def test_uppercase_extension_is_recognised(tmp_path):
+    members = _addon(mentions="META-INF/addon/overlay.JAR")
+    members["META-INF/addon/overlay.JAR"] = members.pop("META-INF/addon/overlay.jar")
+    assert _keys(_write(tmp_path / "addon.jar", members)) == ["item.demo.gem"]
+
+
+def test_declared_loader_class_missing_from_the_jar_is_reported(tmp_path):
+    members = _addon()
+    del members["demo/boot/OverlayReader.class"]
+    result = scan_jar(_write(tmp_path / "addon.jar", members), ScanOptions("1.21.1"))
+    assert result.loader_unchecked == ["addon.jar!demo/boot/OverlayReader.class"]
 
 
 def test_library_next_to_a_self_loaded_jar_is_not_scanned(tmp_path):
@@ -245,8 +283,22 @@ def test_unused_translation_checks_share_one_separate_budget(tmp_path, monkeypat
     monkeypatch.setattr(scanner, "_UNUSED_CHECK_BYTES", 700)
     result = scan_jar(_unused_jar(tmp_path / "a.jar", 5), ScanOptions("1.21.1"))
     assert [item.mod_id for item in result.items] == ["good"]
-    assert len(_unchecked(result)) == 3
+    assert len(_unchecked(result)) == len(result.unchecked_lang) == 3
     assert result.unparsed_lang == []
+
+
+def test_unchecked_translations_make_the_jar_partial(tmp_path, monkeypatch):
+    from translation_tool.translation_db import scanner
+
+    monkeypatch.setattr(scanner, "_UNUSED_CHECK_BYTES", 700)
+    _unused_jar(tmp_path / "a.jar", 5)
+    updates = list(
+        scan_folder_generator(None, tmp_path, ScanOptions("1.21.1", dry_run=True))
+    )
+    reports = [update["report"] for update in updates if update.get("report")]
+    assert reports[-1].partial_jars == 1 and not reports[-1].jars_failed
+    logs = "".join(update.get("log") or "" for update in updates)
+    assert "3 個沒有對應英文的語系檔未能檢查內容" in logs
 
 
 def test_damaged_unused_translation_does_not_fail_the_jar(tmp_path):
