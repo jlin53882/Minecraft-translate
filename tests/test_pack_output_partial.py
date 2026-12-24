@@ -296,6 +296,8 @@ def test_pipeline_records_reasons_when_nothing_can_be_published(pack, db, tmp_pa
     assert {group["category"] for group in output["skipped_groups"]} == {
         "source_missing"
     }
+    diff = json.loads((issues.parent / "writeback_diff.json").read_text("utf-8"))
+    assert diff["published"] is False
 
 
 def test_partial_preview_writes_nothing(pack, db, tmp_path):
@@ -316,3 +318,67 @@ def test_summary_text_distinguishes_partial_from_nothing_published():
     empty = _partial_output_lines({"status": "empty", "skipped_groups": [group]})
     assert "未產生輸出" in empty
     assert _partial_output_lines({"status": "complete"}) == ""
+
+
+def _lang(pack: Path, name: str, text: str) -> Path:
+    path = pack / f"kubejs/assets/demo/lang/{name}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def test_unreadable_english_source_does_not_publish_another_locale(pack, db, tmp_path):
+    """en_us 壞掉時掃描會改用其他語系；拿它當原文輸出不可靠，整個目標都不發布。"""
+    _lang(pack, "en_us", "{ not json")
+    _lang(pack, "es_es", '{"demo.tip": "Un consejo"}')
+    _translate_all(db, pack)
+    report = run_pack_pipeline(db, pack, _options(tmp_path), pack_root=pack)
+    group = _only_group(report.output)
+    assert group["category"] == "source_unreadable"
+    assert group["target"] == "kubejs/assets/demo/lang/zh_tw.json"
+    assert any("json_parse_failed" in reason for reason in group["reasons"])
+
+
+def test_unreadable_other_locale_keeps_the_english_based_target(pack, db, tmp_path):
+    """任務語系會讀取所有語系檔；英文正常時，其他語系的壞檔不影響輸出。"""
+    lang = pack / "config/ftbquests/quests/lang"
+    lang.mkdir(parents=True)
+    (lang / "en_us.snbt").write_text('{quest.A1.title:"Alpha"}', encoding="utf-8")
+    (lang / "de_de.snbt").write_text("{ broken", encoding="utf-8")
+    _translate_all(db, pack)
+    report = run_pack_pipeline(db, pack, _options(tmp_path), pack_root=pack)
+    assert not report.output.skipped_groups
+    assert "config/ftbquests/quests/lang/zh_tw.snbt" in _files(tmp_path / "out-partial")
+
+
+def test_unsafe_source_path_skips_only_its_own_target(pack, db, tmp_path, monkeypatch):
+    """已匯入的來源檔後來變成連結：仍拒絕讀取，但不連累其他目標。"""
+    from translation_tool.translation_db import pack_output
+
+    _translate_all(db, pack)
+    original = pack_output._is_reparse_point
+    monkeypatch.setattr(
+        pack_output,
+        "_is_reparse_point",
+        lambda path: Path(path).name == "bad.js" or original(path),
+    )
+    report = export_pack_overlay(
+        db, pack, VERSION, tmp_path / "out", allow_partial=True
+    )
+    group = _only_group(report)
+    assert group["target"] == "kubejs/client_scripts/bad.js"
+    assert group["category"] == "source_changed"
+    assert "kubejs/client_scripts/good.js" in _files(tmp_path / "out-partial")
+
+
+def test_unowned_complete_directory_does_not_block_a_partial_export(pack, db, tmp_path):
+    _translate_all(db, pack)
+    foreign = tmp_path / "out"
+    foreign.mkdir()
+    (foreign / "mine.txt").write_text("keep", encoding="utf-8")
+    with pytest.raises(PackOutputError, match="未受管內容"):  # 沒有問題時要寫進這裡
+        export_pack_overlay(db, pack, VERSION, foreign, allow_partial=True)
+    (pack / "kubejs/client_scripts/bad.js").unlink()
+    report = export_pack_overlay(db, pack, VERSION, foreign, allow_partial=True)
+    assert report.status == "partial"
+    assert _files(foreign) == {"mine.txt"}

@@ -47,6 +47,7 @@ _MODES = ("both", "ftb", "kubejs")
 _SKIP_LABELS = {
     "source_missing": "來源檔不存在",
     "source_changed": "來源已變更",
+    "source_unreadable": "來源檔讀不到",
     "conflict": "內容衝突",
     "unsupported": "格式不支援",
     "verify_failed": "驗證未通過",

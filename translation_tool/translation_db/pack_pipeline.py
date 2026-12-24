@@ -819,7 +819,9 @@ def _writeback_diff_report(output: PackOutputReport | None) -> dict[str, Any]:
         "reparsed": output.entries_reparsed if output else 0,
         "rescan_verified": output.entries_rescan_verified if output else 0,
         "files_written": output.files_written if output else 0,
-        "published": bool(output and not output.dry_run and output.ok),
+        "published": bool(
+            output and not output.dry_run and output.ok and output.status != "empty"
+        ),
     }
 
 
