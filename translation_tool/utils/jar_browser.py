@@ -172,23 +172,41 @@ class _ScanAccumulator:
     skipped_nested: int = 0
     truncated_nested: int = 0
     loader_unchecked: int = 0  # 判斷內嵌 jar 時讀不到的服務檔或載入類別
-    _before: dict[str, tuple[dict, list, dict, list]] = field(default_factory=dict)
+    # 合併前的內容，以及各內嵌 jar 開始讀取時（條目、衝突紀錄、合併）的數量；供失敗時還原
+    _merges: list[tuple[int, str | None, ScannedEntry]] = field(default_factory=list)
+    _starts: dict[str, tuple[int, int, int]] = field(default_factory=dict)
+
+    def replace_entry(
+        self, index: int, merged: str | None, entry: ScannedEntry
+    ) -> None:
+        """以合併後的內容取代既有條目，並保留還原所需的原內容。"""
+        old = self.entries[index]
+        self._merges.append((index, self.result[old.logical_path], old))
+        self.result[old.logical_path] = merged
+        self.entries[index] = entry
 
     def remember(self, label: str) -> None:
-        """記住開始讀取內嵌 jar ``label`` 之前的內容。"""
-        self._before[label] = (
-            dict(self.result),
-            list(self.entries),
-            dict(self.entry_indexes),
-            list(self.collisions),
+        """記住開始讀取內嵌 jar ``label`` 時的位置。"""
+        self._starts[label] = (
+            len(self.entries),
+            len(self.collisions),
+            len(self._merges),
         )
 
     def discard(self, label: str) -> None:
         """內嵌 jar 讀到一半才失敗：回到讀取之前，不留下標示為略過的內容。"""
-        if label in self._before:
-            self.result, self.entries, self.entry_indexes, self.collisions = (
-                self._before.pop(label)
-            )
+        if label not in self._starts:
+            return
+        entries, collisions, merges = self._starts.pop(label)
+        while len(self._merges) > merges:
+            index, text, entry = self._merges.pop()
+            self.entries[index] = entry
+            self.result[entry.logical_path] = text
+        for entry in self.entries[entries:]:
+            del self.result[entry.logical_path]
+            del self.entry_indexes[entry.logical_path]
+        del self.entries[entries:]
+        del self.collisions[collisions:]
 
 
 def _read_matching_member(
@@ -242,12 +260,15 @@ def _record_scan_member(
         accumulator.collisions.append(note)
         log_warning("[jar_browser] %s", note)
         if merged_ok:
-            accumulator.result[name] = merged
-            accumulator.entries[first_index] = ScannedEntry(
-                logical_path=first_entry.logical_path,
-                member_chain=first_entry.member_chain,
-                content=merged,
-                size=first_entry.size + info.file_size,
+            accumulator.replace_entry(
+                first_index,
+                merged,
+                ScannedEntry(
+                    logical_path=first_entry.logical_path,
+                    member_chain=first_entry.member_chain,
+                    content=merged,
+                    size=first_entry.size + info.file_size,
+                ),
             )
         return
 

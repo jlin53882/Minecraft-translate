@@ -284,6 +284,16 @@ def test_same_named_archives_need_a_distinguishing_path(tmp_path):
     assert "2 個同名" in result.issues[0]["detail"]
 
 
+def test_ambiguous_name_is_reported_even_if_one_archive_is_resolved(tmp_path):
+    members = _addon(uses=("demo/boot/Helper",)) | {
+        "demo/boot/Helper.class": _class("overlay.jar"),
+        "META-INF/libs/overlay.jar": _nested("library"),
+    }
+    result = scan_jar(_write(tmp_path / "addon.jar", members), ScanOptions("1.21.1"))
+    assert [item.mod_id for item in result.items] == ["demo"]
+    assert result.loader_unchecked == ["addon.jar!demo/boot/Helper.class"]
+
+
 def test_unreadable_service_file_does_not_hide_other_services(tmp_path, monkeypatch):
     from translation_tool.utils import nested_archive
 
@@ -431,11 +441,15 @@ def test_extraction_browser_discards_a_nested_jar_that_fails_midway(
     members = {
         "assets/good/lang/en_us.json": _LANG,
         "META-INF/jarjar/inner.jar": _zip_bytes(nested),
+        "META-INF/jarjar/later.jar": _nested("later"),
     }
     jar = _write(tmp_path / "a.jar", members)
     scanned = jar_browser.scan_jars(tmp_path, [re.compile("en_us")])
-    assert scanned[jar] == {"assets/good/lang/en_us.json": _LANG}
-    assert [entry.content for entry in scanned.entries[jar]] == [_LANG]
+    names = ["assets/good/lang/en_us.json", "assets/later/lang/en_us.json"]
+    assert scanned[jar] == dict.fromkeys(names, _LANG)
+    assert [e.logical_path for e in scanned.entries[jar]] == names
+    assert [e.content for e in scanned.entries[jar]] == [_LANG, _LANG]
+    assert not scanned.collision_notes.get(jar)
     assert scanned.skipped_nested[jar] == 1
 
 

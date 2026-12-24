@@ -192,11 +192,11 @@ class _LoaderReferences:
                 self._ambiguous.append((class_name, text, matches))
 
     def problems(self) -> list[tuple[str, BaseException]]:
-        """讀不到的檔案，以及其他線索也沒能分辨的同名 JAR。"""
+        """讀不到的檔案，以及提到了卻無法分辨、仍有未走訪對象的同名 JAR。"""
         return self.unread + [
             (name, ValueError(f"{text} 對應到 {len(matches)} 個同名的內嵌 jar"))
             for name, text, matches in self._ambiguous
-            if self.found.isdisjoint(matches)
+            if not self.found.issuperset(matches)
         ]
 
 
