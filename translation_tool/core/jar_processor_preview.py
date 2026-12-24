@@ -150,7 +150,12 @@ def _build_preview_result(
     skipped_nested = details.skipped_nested
     truncated_nested = details.truncated_nested
     sniff_incomplete = bool(sniff_status and sniff_status.incomplete)
-    partial = bool(skipped_nested or truncated_nested or sniff_incomplete)
+    partial = bool(
+        skipped_nested
+        or truncated_nested
+        or sniff_incomplete
+        or details.loader_unchecked
+    )
     status = {
         "error": None,
         "partial": partial,

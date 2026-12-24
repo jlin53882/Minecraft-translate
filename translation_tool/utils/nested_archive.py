@@ -213,6 +213,7 @@ def walk_nested_archives(
     max_depth: int = MAX_NESTED_ARCHIVE_DEPTH,
     on_nested_error: NestedErrorHandler | None = None,
     on_nested_truncated: NestedTruncationHandler | None = None,
+    on_loader_error: NestedErrorHandler | None = None,
     archive_max_bytes: int | None = None,
     nested_name_predicate: NestedNamePredicate | None = None,
     scan_nested: bool = True,
@@ -226,6 +227,9 @@ def walk_nested_archives(
     budget，讓預掃描與抽取共用累計上限。
 
     ``nested_name_predicate`` 未指定時，每一層依 ``discover_nested_archives`` 決定要走訪的內嵌 JAR。
+
+    判斷內嵌 JAR 時讀不到的服務檔或載入類別交給 ``on_loader_error``：沒有略過任何 JAR，
+    只是可能有內嵌模組沒被找到。
 
     損毀或過大的單一內嵌 JAR 會交給 ``on_nested_error`` 後略過；整棵 tree
     的 ``ArchiveBudgetError`` 會往外拋出，讓呼叫端把該 outer JAR 標記為失敗。
@@ -254,8 +258,8 @@ def walk_nested_archives(
             current,
             current_budget,
             lambda name, exc: (
-                on_nested_error is not None
-                and on_nested_error(f"{current_label}!{name}", name, exc)
+                on_loader_error is not None
+                and on_loader_error(f"{current_label}!{name}", name, exc)
             ),
         )
         if depth >= max_depth:
@@ -307,7 +311,7 @@ def walk_nested_archives(
                     )
             except ArchiveBudgetError:
                 raise
-            except (zipfile.BadZipFile, ZipSizeError, OSError) as exc:
+            except (zipfile.BadZipFile, ZipSizeError, OSError, zlib.error) as exc:
                 if on_nested_error is not None:
                     on_nested_error(nested_label, name, exc)
 

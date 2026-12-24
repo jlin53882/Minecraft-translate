@@ -146,6 +146,9 @@ def _walk_sniffed_members(
         status.add_reason(f"略過內嵌 jar {label}：{exc}")
         log_warning("[Sniff] 略過內嵌 jar %s：%s", label, exc)
 
+    def on_loader_error(label: str, name: str, exc: BaseException) -> None:
+        status.add_reason(f"無法檢查內嵌模組的載入宣告 {label}：{exc}")
+
     try:
         with zipfile.ZipFile(jar_path) as zf:
             walk_nested_archives(
@@ -155,6 +158,7 @@ def _walk_sniffed_members(
                 visit_archive,
                 budget_factory=lambda _label: budget,
                 on_nested_error=on_nested_error,
+                on_loader_error=on_loader_error,
             )
     except ArchiveBudgetError as exc:
         status.add_reason(str(exc))

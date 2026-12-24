@@ -160,6 +160,8 @@ class JarResult:
     cancelled: bool = False
     notes: list[str] = field(default_factory=list)  # 略過內嵌 jar 的原因（供日誌顯示）
     invalid_books: list[str] = field(default_factory=list)
+    # 判斷內嵌 jar 時讀不到的服務檔或載入類別：可能有內嵌模組沒被找到
+    loader_unchecked: list[str] = field(default_factory=list)
     unparsed_lang: list[str] = field(default_factory=list)  # 存在但無法解析的語系檔
     # 非 entry 的來源處置；保留結構化資料，避免只能從人類日誌反推遺漏。
     issues: list[dict[str, str]] = field(default_factory=list)
@@ -1278,6 +1280,22 @@ def _scan_archive(
             }
         )
 
+    def on_loader_error(member_label: str, name: str, exc: BaseException) -> None:
+        result.loader_unchecked.append(member_label)
+        result.notes.append(
+            f"無法檢查內嵌模組的載入宣告 {member_label}：{_reason(exc)}"
+        )
+        result.issues.append(
+            {
+                "source_archive": label,
+                "source_member": member_label,
+                "kind": "nested_archive",
+                "status": "pending",
+                "reason": "nested_loader_unreadable",
+                "detail": f"可能有內嵌模組沒被找到：{_reason(exc)}",
+            }
+        )
+
     def on_nested_truncated(child_label: str, depth: int) -> None:
         result.truncated_nested += 1
         result.notes.append(f"內嵌 jar 深度超過上限（depth={depth}）：{child_label}")
@@ -1304,6 +1322,7 @@ def _scan_archive(
             max_depth=MAX_NESTED_DEPTH,
             on_nested_error=on_nested_error,
             on_nested_truncated=on_nested_truncated,
+            on_loader_error=on_loader_error,
             archive_max_bytes=MAX_FILE_BYTES,
             scan_nested=options.scan_nested,
             nested_name_predicate=(
@@ -1345,7 +1364,7 @@ def scan_jar(
     except ScanCancelled:
         result.cancelled, result.items = True, []
         return result
-    except (zipfile.BadZipFile, OSError) as exc:
+    except (zipfile.BadZipFile, OSError, zlib.error) as exc:
         result.error = f"無法讀取：{exc}"
         result.items = []
         return result
@@ -1404,6 +1423,10 @@ def _progress(
             details.append(f"截斷 {result.truncated_nested} 個超過深度上限的內嵌 jar")
         if result.sniff_incomplete:
             details.append("Book sniff 讀取預算耗盡，僅保留已確認的項目")
+        if result.loader_unchecked:
+            details.append(
+                f"{len(result.loader_unchecked)} 個載入宣告讀不到，可能有內嵌模組沒被找到"
+            )
         if result.unparsed_lang:
             details.append(f"{len(result.unparsed_lang)} 個語系檔無法解析")
         log += "（" + "；".join(details) + "）"
@@ -1419,6 +1442,7 @@ def _is_partial_result(result: JarResult) -> bool:
         or result.truncated_nested
         or result.sniff_incomplete
         or result.unparsed_lang
+        or result.loader_unchecked
     )
 
 

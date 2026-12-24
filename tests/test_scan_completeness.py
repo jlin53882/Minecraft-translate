@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import re
 import zipfile
+import zlib
 
 import pytest
 
@@ -259,3 +261,39 @@ def test_damaged_unused_translation_does_not_fail_the_jar(tmp_path):
     assert not result.error
     assert [item.mod_id for item in result.items] == ["good"]
     assert len(_unchecked(result)) == 1
+
+
+def test_unreadable_loader_is_not_counted_as_a_skipped_jar(tmp_path, monkeypatch):
+    from translation_tool.utils import nested_archive
+    from translation_tool.utils.jar_browser import scan_jars
+
+    monkeypatch.setattr(nested_archive, "_MAX_SERVICE_BYTES", 200)
+    services = "META-INF/services/net.neoforged.neoforgespi.locating."
+    members = _addon() | {services + "IModLocator": b"#" * 500}
+    jar = _write(tmp_path / "addon.jar", members)
+    result = scan_jar(jar, ScanOptions("1.21.1"))
+    assert (result.skipped_nested, len(result.loader_unchecked)) == (0, 1)
+    assert [i["reason"] for i in result.issues] == ["nested_loader_unreadable"]
+    scanned = scan_jars(tmp_path, [re.compile("en_us")])
+    assert scanned.skipped_nested[jar] == 0
+    assert scanned.loader_unchecked[jar] == 1
+    assert jar in scanned.partial_jars
+
+
+def test_corrupt_compressed_data_only_skips_the_nested_jar(tmp_path, monkeypatch):
+    from translation_tool.translation_db import scanner
+
+    original = scanner._read_json_member
+
+    def read(zf, budget, member):
+        if member and "demo" in member:
+            raise zlib.error("invalid block type")
+        return original(zf, budget, member)
+
+    monkeypatch.setattr(scanner, "_read_json_member", read)
+    members = _addon() | {"assets/good/lang/en_us.json": _LANG}
+    jar = _write(tmp_path / "addon.jar", members)
+    result = scan_jar(jar, ScanOptions("1.21.1"))
+    assert not result.error
+    assert [item.mod_id for item in result.items] == ["good"]
+    assert result.skipped_nested == 1
