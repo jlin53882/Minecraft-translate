@@ -4,13 +4,17 @@ from __future__ import annotations
 
 import json
 import shutil
+import zipfile
 from pathlib import Path
 
 import pytest
 
 from tools import deploy_overlay
-from translation_tool.translation_db import overlay_deploy
-from translation_tool.translation_db.managed_kubejs import MANAGED_DIR
+from translation_tool.translation_db import overlay_deploy, pack_output
+from translation_tool.translation_db.managed_kubejs import (
+    MANAGED_DIR,
+    load_managed_files,
+)
 from translation_tool.translation_db.models import ScanItem
 from translation_tool.translation_db.overlay_deploy import (
     OverlayDeployError,
@@ -140,8 +144,10 @@ def test_keys_now_provided_by_the_mod_are_removed(pack: _Pack):
     assert json.loads(target.read_text(encoding="utf-8")) == {"jm.west": "的"}
 
     pack.db.ingest(_VERSION, [ScanItem(KIND_LANG, "jm", "jm.west", "W", zh_tw="西")])
-    pack.write("zh/assets/jm/lang/zh_tw.json", {"jm.west": "西"})
-    pack.deploy(resource_pack=pack.root / "zh")
+    (pack.root / "mods").mkdir()
+    with zipfile.ZipFile(pack.root / "mods" / "jm.jar", "w") as jar:
+        jar.writestr("assets/jm/lang/zh_tw.json", json.dumps({"jm.west": "西"}))
+    pack.deploy()
 
     assert json.loads(target.read_text(encoding="utf-8")) == {}
 
@@ -428,3 +434,86 @@ def test_command_line_previews_applies_and_rolls_back(pack: _Pack, capsys):
     assert deploy_overlay.main(["rollback", backup, root]) == 0
     assert pack.snapshot() == before
     assert deploy_overlay.main(["preview", str(pack.tmp / "none"), root]) == 2
+
+
+def test_last_managed_entry_leaves_an_empty_record(tmp_path: Path):
+    """最後一個受管鍵撤回後，舊紀錄不可留在模組包繼續判斷之後的手動修改。"""
+    value = _Pack(tmp_path)
+    value.write("kubejs/assets/demo/lang/en_us.json", {"demo.a": "Alpha"})
+    value.scan()
+    value.translate({"Alpha": "甲"})
+    value.deploy()
+    value.translate({"Alpha": "Alpha"})
+    value.deploy()
+    assert load_managed_files(value.root / "kubejs") == {}
+
+    value.write(_LANG, {"demo.a": "甲"})
+    assert not scan_pack_sources(value.root, _VERSION).restored_sources
+    value.db.close()
+
+
+def test_record_without_manifest_is_rejected(pack: _Pack):
+    pack.deploy()
+    (pack.root / "kubejs" / MANAGED_DIR / "manifest.json").unlink()
+
+    issues = scan_pack_sources(pack.root, _VERSION).issues
+    assert "managed_record_invalid" in {issue["reason"] for issue in issues}
+    with pytest.raises(PackOutputError, match="部署紀錄無法使用"):
+        pack.export()
+
+
+def test_edit_during_export_is_a_conflict(pack: _Pack, monkeypatch: pytest.MonkeyPatch):
+    """讀完來源之後才發生的修改沒有寫進 overlay，部署時不可當成已處理。"""
+    original = pack_output._write_output_ownership_marker
+
+    def edit_first(*args: object) -> None:
+        pack.write(_LANG, {"demo.author": "輸出途中的手改"})
+        original(*args)
+
+    monkeypatch.setattr(pack_output, "_write_output_ownership_marker", edit_first)
+    plan = plan_overlay_deployment(pack.export(), pack.root)
+
+    assert plan.conflicts == (_LANG,)
+
+
+def test_edit_during_deployment_is_kept_and_the_rest_restored(pack: _Pack):
+    plan = plan_overlay_deployment(pack.export(), pack.root)
+    before = pack.snapshot()
+    last = plan.pending[-1].target
+
+    def edit(target: str) -> None:
+        if target == last:
+            (pack.root / last).write_text("// 部署途中的手改\n", encoding="utf-8")
+
+    with pytest.raises(OverlayDeployError, match="保留現狀"):
+        apply_overlay_deployment(plan, pack.tmp / "backups", on_file=edit)
+
+    after = pack.snapshot()
+    assert after.pop(last) != before.pop(last)
+    assert after == before
+
+
+def test_overlay_requires_the_resource_pack_it_relied_on(pack: _Pack):
+    pack.write("kubejs/assets/jm/lang/pt_br.json", {"jm.west": "O"})
+    pack.scan()
+    item = ScanItem(KIND_LANG, "jm", "jm.west", "W", zh_tw="西")
+    pack.db.ingest(_VERSION, [item])
+    pack.translate({"O": "的"})
+    archive = pack.tmp / "pack.zip"
+    with zipfile.ZipFile(archive, "w") as target:
+        target.writestr("assets/jm/lang/zh_tw.json", json.dumps({"jm.west": "西"}))
+    overlay = pack.export(resource_pack=archive)
+    other = pack.tmp / "other.zip"
+    with zipfile.ZipFile(other, "w") as target:
+        target.writestr("pack.mcmeta", "{}")
+
+    with pytest.raises(OverlayDeployError, match="必須一起部署"):
+        plan_overlay_deployment(overlay, pack.root)
+    with pytest.raises(OverlayDeployError, match="不是同一份"):
+        plan_overlay_deployment(overlay, pack.root, resource_pack=other)
+    plan = plan_overlay_deployment(overlay, pack.root, resource_pack=archive)
+    assert plan.inactive_resource_pack == "pack.zip"
+    apply_overlay_deployment(plan, pack.tmp / "backups")
+
+    pack.write("options.txt", 'resourcePacks:["vanilla","file/pack.zip"]\n')
+    assert not plan_overlay_deployment(overlay, pack.root).inactive_resource_pack

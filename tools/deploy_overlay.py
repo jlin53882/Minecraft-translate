@@ -60,7 +60,19 @@ def main(argv: list[str] | None = None) -> int:
             _print(plan.as_dict())
             return 1 if plan.conflicts else 0
         backup = apply_overlay_deployment(plan, args.backup)
-        _print({"deployed": len(plan.pending), "backup": str(backup)})
+        _print(
+            {
+                "deployed": len(plan.pending),
+                "backup": str(backup),
+                "inactive_resource_pack": plan.inactive_resource_pack,
+            }
+        )
+        if plan.inactive_resource_pack:
+            print(
+                f"⚠️ 請在遊戲的資源包畫面啟用：{plan.inactive_resource_pack}；"
+                "啟用前，由它提供的譯文不會顯示",
+                file=sys.stderr,
+            )
         return 0
     except OverlayDeployError as exc:
         print(f"❌ {exc}", file=sys.stderr)

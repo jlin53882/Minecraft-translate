@@ -35,6 +35,7 @@ from translation_tool.plugins.ftbquests.ftbquests_snbt_inject import (
 from translation_tool.plugins.kubejs.kubejs_tooltip_inject import inject
 from translation_tool.translation_db.content_identity import content_mod_value
 from translation_tool.translation_db.managed_kubejs import (
+    MANAGED_DIR,
     ManagedFile,
     ManagedKubejsError,
     RestoredFile,
@@ -70,6 +71,7 @@ OUTPUT_OWNERSHIP_MARKER = ".minecraft-translate-overlay.json"
 _OUTPUT_OWNERSHIP_SCHEMA = "minecraft_translate.pack_overlay.v1"
 # 標記檔中「輸出當時模組包沒有這個檔案」的基準值
 BASE_MISSING = ""
+_OVERLAY_SUFFIXES = frozenset({".json", ".js", ".snbt"})
 _QUEST_FIELD = re.compile(r"(?:^|\.)(title|subtitle|description(?:\[\d+\])?)$")
 _QUEST_ID = re.compile(r"\|id:(.+)$")
 _KUBEJS_LANG_SELECTOR = re.compile(
@@ -233,10 +235,13 @@ class _PackView:
     restored_root: Path
     managed: dict[str, ManagedFile]
     restored: dict[str, RestoredFile]
+    baseline: dict[str, str]
 
     @classmethod
     def open(cls, root: Path, restored_root: Path) -> _PackView:
         kubejs = root / "kubejs"
+        # 先記下雜湊再讀內容：之後才發生的修改會和基準不同，部署時列為衝突
+        baseline = _baseline_hashes(root)
         try:
             managed = load_managed_files(kubejs)
             restored = restore_managed_files(kubejs, managed)
@@ -247,7 +252,11 @@ class _PackView:
                 path = restored_root / "kubejs" / relative
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(source.content)
-        return cls(root, restored_root, managed, restored)
+        return cls(root, restored_root, managed, restored, baseline)
+
+    def base_hash(self, relative: str) -> str:
+        """輸出開始時模組包裡該檔案的雜湊；當時不存在就是 ``BASE_MISSING``。"""
+        return self.baseline.get(os.path.normcase(relative), BASE_MISSING)
 
     def kubejs_file(self, relative: str) -> Path:
         """來源檔位置；由本工具新建的檔案在來源中不存在，回傳的路徑也不存在。"""
@@ -268,6 +277,17 @@ class _PackView:
         )
 
 
+def _baseline_hashes(root: Path) -> dict[str, str]:
+    """overlay 可能取代的檔案（語系、腳本、任務與部署紀錄）目前的雜湊。"""
+    return {
+        os.path.normcase(path.relative_to(root).as_posix()): _sha256(path)
+        for folder in (root / "kubejs", root / "config" / "ftbquests")
+        for path in folder.rglob("*")
+        if path.is_file()
+        and (path.suffix.lower() in _OVERLAY_SUFFIXES or MANAGED_DIR in path.parts)
+    }
+
+
 def export_pack_overlay(
     db: TranslationDB,
     pack_root: str | Path,
@@ -284,7 +304,7 @@ def export_pack_overlay(
 ) -> PackOutputReport:
     """輸出生效譯文 overlay，不修改來源模組包或資料庫。
 
-    ``resource_pack`` 是要與 overlay 一起部署的資源包，用來確認模組譯文確實由它提供；
+    ``resource_pack`` 是要與 overlay 一起部署的資源包 ZIP，用來確認模組譯文確實由它提供；
     未指定時改看模組包目前啟用的資源包（見 ``mod_provided``）。
 
     ``dry_run`` 會完整執行規劃、來源驗證、寫入與重掃描驗證，但只寫進系統暫存目錄、
@@ -310,6 +330,8 @@ def export_pack_overlay(
     output = Path(output_root).expanduser().resolve()
     if not root.is_dir():
         raise PackOutputError(f"模組包根目錄不存在：{root}")
+    if resource_pack and not Path(resource_pack).is_file():
+        raise PackOutputError(f"找不到要一起部署的資源包 ZIP：{resource_pack}")
     with tempfile.TemporaryDirectory(prefix="pack-output-source-") as temp:
         return _export_from_view(
             db,
@@ -409,17 +431,18 @@ def _export_from_view(
             progress,
             f"✅ 重掃描驗證通過：{report.entries_rescan_verified:,} 筆",
         )
-        managed = _restage_managed_files(pack, stage, items, plans, report, progress)
-        report.files_written = sum(1 for path in stage.rglob("*") if path.is_file())
-        if managed:
-            write_managed_files(stage / "kubejs", managed)
+        _restage_managed_files(pack, stage, items, plans, report, progress)
+        report.files_written = sum(
+            path.is_file() and MANAGED_DIR not in path.parts
+            for path in stage.rglob("*")
+        )
         if report.status == "empty":
             raise PackOutputError(_format_all_skipped(report), report)
         if dry_run:
             report.entries_applied = len(plans)
             return report
         raise_if_cancelled()
-        _write_output_ownership_marker(stage, pack, scope, report)
+        _write_output_ownership_marker(stage, pack, scope, report, resource_pack)
         _note(progress, f"📤 發布到輸出目錄：{output}")
         _publish_stage(stage, output, root, scope)
         return report
@@ -1030,6 +1053,21 @@ def _drop_invalid_lang_keys(
     return kept
 
 
+def _planned_kubejs_values(
+    plans: list[_PlannedTranslation],
+) -> dict[str, dict[str, str] | None]:
+    """本次寫入的 KubeJS 檔案：語系檔是各鍵值的雜湊，腳本是 ``None``。"""
+    written: dict[str, dict[str, str] | None] = {}
+    for plan in plans:
+        origin = plan.item.origin
+        if _is_kubejs_json_origin(origin):
+            keys = written.setdefault(plan.target, {})
+            keys[_lang_key(plan.item.key)] = value_hash(plan.value)
+        elif origin.source_kind == KIND_KUBEJS_SCRIPT or _is_kubejs_js_origin(origin):
+            written[_safe_relative(origin.source_path)] = None
+    return written
+
+
 def _restage_managed_files(
     pack: _PackView,
     stage: Path,
@@ -1037,8 +1075,8 @@ def _restage_managed_files(
     plans: list[_PlannedTranslation],
     report: PackOutputReport,
     progress: Callable[[str], None] | None,
-) -> dict[str, ManagedFile]:
-    """補上「先前部署過、本次不再有譯文」的還原檔，並回傳新的部署紀錄。
+) -> None:
+    """補上「先前部署過、本次不再有譯文」的還原檔，並寫出新的部署紀錄。
 
     只處理本次確實考慮過、且沒有被略過的目標；其他檔案不寫進輸出，模組包維持現狀，
     紀錄原樣保留，才不會因為這次少讀到資料就把既有中文清掉。
@@ -1049,14 +1087,7 @@ def _restage_managed_files(
         for group in {_output_group(item) for item in items}
         if group.startswith("kubejs/") and group.casefold() not in skipped
     }
-    written: dict[str, dict[str, str] | None] = {}
-    for plan in plans:
-        origin = plan.item.origin
-        if _is_kubejs_json_origin(origin):
-            keys = written.setdefault(plan.target, {})
-            keys[_lang_key(plan.item.key)] = value_hash(plan.value)
-        elif origin.source_kind == KIND_KUBEJS_SCRIPT or _is_kubejs_js_origin(origin):
-            written[_safe_relative(origin.source_path)] = None
+    written = _planned_kubejs_values(plans)
     managed: dict[str, ManagedFile] = {}
     for relative, entry in pack.managed.items():
         restored = pack.restored.get(relative)
@@ -1090,7 +1121,9 @@ def _restage_managed_files(
             f"ℹ️ {len(report.managed_untouched):,} 個先前部署的檔案本次沒有可輸出的內容，"
             "維持模組包現狀：" + ", ".join(report.managed_untouched[:5]),
         )
-    return managed
+    if managed or pack.managed:
+        # 沒有剩餘項目時也要寫出空的紀錄，取代模組包裡的舊紀錄
+        write_managed_files(stage / "kubejs", managed)
 
 
 def _count_removed_keys(
@@ -1924,12 +1957,17 @@ def read_overlay_marker(output: Path) -> dict[str, Any]:
 
 
 def _write_output_ownership_marker(
-    stage: Path, pack: _PackView, scope: str, report: PackOutputReport
+    stage: Path,
+    pack: _PackView,
+    scope: str,
+    report: PackOutputReport,
+    resource_pack: Path | None,
 ) -> None:
     """在成功發布的快照中記錄輸出目錄的管理身分，以及是否為部分輸出與略過原因。
 
     ``files`` 逐檔記錄輸出內容與輸出當時模組包現有內容的雜湊，部署前用來確認
-    輸出完整、而且模組包在這之後沒有被改過。
+    輸出完整、而且模組包在這之後沒有被改過。``resource_pack`` 記錄略過的鍵所依賴的
+    資源包，部署時必須是同一份。
     """
     marker = stage / OUTPUT_OWNERSHIP_MARKER
     marker.write_text(
@@ -1940,6 +1978,11 @@ def _write_output_ownership_marker(
                 "pack_scope": scope,
                 "status": report.status,
                 "files": _output_file_hashes(stage, pack),
+                "resource_pack": (
+                    {"name": resource_pack.name, "sha256": _sha256(resource_pack)}
+                    if resource_pack is not None and report.mod_provided_skipped
+                    else None
+                ),
                 "manual_kept": report.manual_kept,
                 "skipped_groups": [group.as_dict() for group in report.skipped_groups],
                 "untranslated_fields": report.untranslated_fields,
@@ -1958,13 +2001,10 @@ def _output_file_hashes(stage: Path, pack: _PackView) -> dict[str, dict[str, str
         if not path.is_file():
             continue
         relative = path.relative_to(stage).as_posix()
-        restored = pack.restored.get(relative.removeprefix("kubejs/"))
-        current = pack.root / relative
-        if restored is not None and relative.startswith("kubejs/"):
-            base = restored.current_sha256
-        else:
-            base = _sha256(current) if current.is_file() else BASE_MISSING
-        files[relative] = {"sha256": _sha256(path), "base_sha256": base}
+        files[relative] = {
+            "sha256": _sha256(path),
+            "base_sha256": pack.base_hash(relative),
+        }
     return files
 
 

@@ -93,12 +93,12 @@ def provided_lang_values(
     if resource_pack is not None:
         out.update(_lang_values(resource_pack, wanted))
         return out
-    for enabled in _enabled_resource_packs(pack_root):
+    for enabled in enabled_resource_packs(pack_root):
         out.update(_optional_lang_values(enabled, wanted))
     return out
 
 
-def _enabled_resource_packs(pack_root: Path) -> Iterator[Path]:
+def enabled_resource_packs(pack_root: Path) -> Iterator[Path]:
     """``options.txt`` 啟用的檔案型資源包，依優先序由低到高。"""
     try:
         text = (pack_root / "options.txt").read_text(encoding="utf-8")

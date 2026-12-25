@@ -18,6 +18,7 @@ from typing import Any
 
 from translation_tool.core.kubejs_translator_state import atomic_write_bytes
 from translation_tool.translation_db.managed_kubejs import content_hash
+from translation_tool.translation_db.mod_provided import enabled_resource_packs
 from translation_tool.translation_db.pack_output import (
     BASE_MISSING,
     OUTPUT_OWNERSHIP_MARKER,
@@ -62,6 +63,7 @@ class DeploymentPlan:
     changes: tuple[FileChange, ...]
     conflicts: tuple[str, ...] = ()
     manual_kept: tuple[str, ...] = ()
+    inactive_resource_pack: str = ""
 
     @property
     def pending(self) -> tuple[FileChange, ...]:
@@ -84,6 +86,7 @@ class DeploymentPlan:
             },
             "manual_kept": list(self.manual_kept),
             "conflicts": list(self.conflicts),
+            "inactive_resource_pack": self.inactive_resource_pack,
         }
 
 
@@ -107,7 +110,8 @@ def plan_overlay_deployment(
 
     輸出之後模組包又被改過的檔案列為衝突：那些修改沒有被輸出階段考慮到，覆蓋會遺失。
     ``resource_pack`` 是要一起放進 ``resourcepacks/`` 的資源包，指定了卻不存在就拒絕，
-    不會改用其他版本。
+    不會改用其他版本。overlay 依賴某個資源包時，必須一起部署同一份，或模組包裡已經有同一份；
+    它還沒在 ``options.txt`` 啟用時記在 ``inactive_resource_pack``，由使用者在遊戲內啟用。
     """
     overlay_root = Path(overlay).expanduser().resolve()
     root = Path(pack_root).expanduser().resolve()
@@ -123,11 +127,43 @@ def plan_overlay_deployment(
         changes.append(change)
         if change.before not in {hashes["base_sha256"], change.after}:
             conflicts.append(target)
+    pack_change = None
     if resource_pack is not None:
-        changes.append(_resource_pack_change(root, Path(resource_pack)))
+        pack_change = _resource_pack_change(root, Path(resource_pack))
+        changes.append(pack_change)
     return DeploymentPlan(
-        root, tuple(changes), tuple(conflicts), tuple(marker.get("manual_kept", ()))
+        root,
+        tuple(changes),
+        tuple(conflicts),
+        tuple(marker.get("manual_kept", ())),
+        _inactive_resource_pack(root, marker.get("resource_pack"), pack_change),
     )
+
+
+def _inactive_resource_pack(
+    root: Path, required: dict[str, str] | None, change: FileChange | None
+) -> str:
+    """確認 overlay 依賴的資源包會在模組包裡，回傳尚未啟用的檔名（已啟用或不需要時為空）。"""
+    if required is None:
+        return ""
+    if change is not None:
+        if change.after != required["sha256"]:
+            raise OverlayDeployError(
+                f"資源包和輸出 overlay 時使用的不是同一份，請重新輸出：{change.source}"
+            )
+        present = [root / change.target]
+    else:
+        present = [
+            path
+            for path in sorted((root / "resourcepacks").glob("*.zip"))
+            if content_hash(path.read_bytes()) == required["sha256"]
+        ]
+    if not present:
+        raise OverlayDeployError(
+            f"overlay 略過了由資源包提供的譯文，必須一起部署該資源包：{required['name']}"
+        )
+    enabled = {path.name for path in enabled_resource_packs(root)}
+    return "" if any(p.name in enabled for p in present) else present[0].name
 
 
 def _checked_marker(overlay: Path) -> dict[str, Any]:
@@ -231,6 +267,8 @@ def apply_overlay_deployment(
             content = change.source.read_bytes()
             if content_hash(content) != change.after:
                 raise OSError(f"要部署的檔案在寫入途中被改過：{change.source}")
+            if _current_hash(plan.pack_root, change.target) != change.before:
+                raise OSError(f"模組包檔案在寫入途中被改過：{change.target}")
             atomic_write_bytes(_target_path(plan.pack_root, change.target), content)
     except BaseException as exc:
         state = _recover_failed_deployment(backup, plan.pack_root)
@@ -243,12 +281,12 @@ def apply_overlay_deployment(
 def _recover_failed_deployment(backup: Path, root: Path) -> str:
     """回復寫到一半的部署，並說明模組包目前的狀態。"""
     try:
-        report = rollback_overlay_deployment(backup, root)
+        report = rollback_overlay_deployment(backup, root, skip_conflicts=True)
     except (OSError, OverlayDeployError) as exc:
         return f"自動回復也失敗（{exc}），請排除原因後以此備份回復：{backup}"
     if report.conflicts:
         return (
-            "寫入期間有檔案被其他程式修改，沒有自動回復："
+            "已回復其他檔案；寫入期間被其他程式修改的檔案保留現狀："
             f"{'、'.join(report.conflicts[:5])}；備份：{backup}"
         )
     return "模組包已回復到部署前"

@@ -65,10 +65,10 @@ def dump_lang(values: Mapping[str, Any]) -> bytes:
 
 
 def load_managed_files(kubejs_root: Path) -> dict[str, ManagedFile]:
-    """讀取部署紀錄；沒有紀錄時回傳空字典，紀錄損壞時拒絕。"""
+    """讀取部署紀錄；沒有紀錄時回傳空字典，紀錄損壞或缺少清單時拒絕。"""
     folder = kubejs_root / MANAGED_DIR
     manifest = folder / _MANIFEST
-    if not manifest.is_file():
+    if not any(path.is_file() for path in folder.rglob("*")):
         return {}
     try:
         data = json.loads(manifest.read_text(encoding="utf-8"))
