@@ -79,6 +79,10 @@ _LOG = logging.getLogger(__name__)
 _SLOW_SOURCE_FILE_SECONDS = 1.0
 
 
+# 任務檔是工具不支援的格式：其他來源照常處理，但要讓使用者知道任務沒有翻譯
+FTB_JSON5_UNSUPPORTED = "ftb_json5_unsupported"
+
+
 def _log_slow_source_operation(kind: str, path: Path, elapsed: float) -> None:
     if elapsed < _SLOW_SOURCE_FILE_SECONDS:
         return
@@ -1347,7 +1351,11 @@ def _append_ftb_lang_items(
 def _scan_ftb_quest_data_files(
     root: Path, lang_root: Path, version: str, scope: str, result: PackScanResult
 ) -> None:
-    for path in _iter_files(root, (".snbt",), result):
+    json5_files = 0
+    for path in _iter_files(root, (".snbt", ".json5"), result):
+        if path.suffix.lower() == ".json5":
+            json5_files += 1
+            continue
         if lang_root in path.parents:
             continue
         result.mark_file("ftb_quests")
@@ -1377,6 +1385,14 @@ def _scan_ftb_quest_data_files(
         rel = path.relative_to(root).as_posix()
         _scan_quest_value(data, rel, version, scope, digest, result, "root")
         result.mark_source("ftb_quests", rel)
+    if json5_files:
+        result.issues.append(
+            _issue(
+                root,
+                FTB_JSON5_UNSUPPORTED,
+                f"有 {json5_files:,} 個 JSON5 任務檔不支援，其中的任務文字不會翻譯",
+            )
+        )
 
 
 def _scan_ftb_quests(

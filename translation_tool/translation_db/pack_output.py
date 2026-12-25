@@ -184,6 +184,8 @@ class PackOutputReport:
     skipped_groups: list[SkippedOutputGroup] = field(default_factory=list)
     untranslated_fields: list[str] = field(default_factory=list)
     unreadable_sources: list[str] = field(default_factory=list)  # 單一組的判定用
+    # 模組包已有部署紀錄：沒有候選譯文時仍要輸出，才能更新紀錄
+    has_deployment_records: bool = False
 
     @property
     def status(self) -> str:
@@ -192,7 +194,9 @@ class PackOutputReport:
             return "failed"
         if self.skipped_groups or self.untranslated_fields:
             return "partial" if self.entries_verified else "empty"
-        return "complete"
+        if self.entries_considered or self.has_deployment_records:
+            return "complete"
+        return "empty"
 
     @property
     def ok(self) -> bool:
@@ -400,6 +404,7 @@ def _export_from_view(
             if item.kind in selected_kinds or item.origin.source_kind in selected_kinds
         ]
     report.entries_considered = len(items)
+    report.has_deployment_records = bool(pack.managed)
     _note(progress, f"📋 overlay 規劃：候選 {len(items):,} 筆")
     if allow_partial:
         plans = _plan_publishable_groups(pack, items, report, source_issues)
@@ -855,6 +860,11 @@ def _partial_summary(report: PackOutputReport) -> str:
 
 
 def _format_all_skipped(report: PackOutputReport) -> str:
+    if not report.entries_considered:
+        return (
+            "沒有可發布的內容，未產生 overlay；資料庫沒有這個模組包與版本的譯文，"
+            "請確認模組包、版本與來源類型"
+        )
     details = "；".join(
         f"{group.target}（{group.category}）" for group in report.skipped_groups[:5]
     )

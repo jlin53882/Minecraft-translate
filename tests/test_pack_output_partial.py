@@ -708,3 +708,32 @@ def test_ambiguous_or_foreign_backups_are_not_guessed(pack, db, tmp_path):
     marker.write_text(json.dumps(data), encoding="utf-8")
     export_pack_overlay(db, pack, VERSION, out)
     assert out.is_dir() and other.is_dir() and not backup.exists()
+
+
+@pytest.mark.parametrize(
+    ("allow_partial", "state"), [(True, "partial"), (False, "done_with_warnings")]
+)
+def test_unsupported_json5_quests_are_reported_and_do_not_block(
+    pack, db, tmp_path, allow_partial, state
+):
+    _translate_all(db, pack)
+    quests = pack / "config/ftbquests/quests"
+    (quests / "lang/en_us").mkdir(parents=True)
+    for name in ("data.json5", "lang/en_us/chapter.json5"):
+        (quests / name).write_text('{title: "Quest"}', encoding="utf-8")
+
+    options = _options(tmp_path, allow_partial=allow_partial)
+    report = run_pack_pipeline(db, pack, options, pack_root=pack)
+
+    assert report.output_published
+    assert report.state == state
+    (issue,) = report.issues
+    assert issue["reason"] == "ftb_json5_unsupported"
+    assert "2 個 JSON5 任務檔不支援" in issue["detail"]
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_output_without_any_translation_is_not_a_success(pack, db, tmp_path, dry_run):
+    with pytest.raises(PackOutputError, match="沒有可發布的內容.*沒有這個模組包"):
+        export_pack_overlay(db, pack, VERSION, tmp_path / "out", dry_run=dry_run)
+    assert not (tmp_path / "out").exists()

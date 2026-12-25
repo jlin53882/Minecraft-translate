@@ -138,6 +138,9 @@ python tools/deploy_overlay.py reapply <模組包> --script client_scripts/x.js 
 沒有紀錄的模組包不清理任何內容：既有 `zh_tw.json` 裡仍帶著模組已提供的鍵時，數量記在 `mod_provided_retained`，
 讀不到的檔案記在 `mod_provided_unchecked`，畫面日誌會提示。FTB Quests 檔案不在紀錄範圍，仍以既有 `zh_tw` 為基底。
 
+FTB Quests 只支援 `.snbt`。任務檔是 `.json5` 時（例如 26.1 的模組包），日誌與執行紀錄會列出不支援的檔案數，其他來源照常處理與發布，
+執行狀態是「完成但有警告」；允許部分輸出時是「部分輸出」。模組包沒有部署紀錄、也沒有任何候選譯文時不發布 overlay，並提示確認模組包、版本與來源類型。
+
 ## 部署與回復
 
 `tools/deploy_overlay.py`（`translation_tool/translation_db/overlay_deploy.py`）提供預覽、部署與回復；部署前先關閉遊戲。
