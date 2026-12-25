@@ -300,6 +300,28 @@ def test_half_written_record_of_an_unfinished_rollback_is_rebuilt(
     case.finish()
 
 
+def test_record_changed_by_another_program_is_set_aside(tmp_path: Path):
+    """部署途中紀錄被其他程式改壞：回復到部署前，改壞的內容存進備份並告知位置。"""
+    pack = make_pack(tmp_path)
+    before = pack.snapshot()
+    altered, hits = b"external edit: incomplete JSON", []
+
+    def change(target: str) -> None:
+        if target != _MANIFEST and (pack.root / _MANIFEST).is_file() and not hits:
+            (pack.root / _MANIFEST).write_bytes(altered)
+            hits.append(target)
+
+    plan = plan_overlay_deployment(pack.export(), pack.root)
+    with pytest.raises(OverlayDeployError, match="改過的內容存放在") as error:
+        apply_overlay_deployment(plan, pack.tmp / "backups", on_file=change)
+    assert hits
+    assert pack.snapshot() == before
+    (saved,) = (pack.tmp / "backups").glob("deploy-*/manifest-*.json")
+    assert saved.read_bytes() == altered
+    assert str(saved) in str(error.value)
+    pack.db.close()
+
+
 def test_damaged_record_without_a_marker_is_not_skipped(case: _Case):
     """沒有未完成的部署時，壞掉的紀錄原因不明：不猜測，也不動任何檔案。"""
     root = case.pack.root

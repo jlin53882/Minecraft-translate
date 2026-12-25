@@ -193,6 +193,7 @@ class RollbackReport:
     removed: list[str] = field(default_factory=list)
     unchanged: list[str] = field(default_factory=list)
     conflicts: list[str] = field(default_factory=list)
+    set_aside: list[str] = field(default_factory=list)  # 被重建的紀錄原內容存放處
 
 
 def plan_overlay_deployment(
@@ -548,12 +549,18 @@ def _recover_failed_deployment(backup: Path, root: Path, written: set[str]) -> s
         report = _roll_back(backup, root, skip_conflicts=True, written=written)
     except (OSError, OverlayDeployError) as exc:
         return f"自動回復也失敗（{exc}），請排除原因後以此備份回復：{backup}"
+    note = ""
+    if report.set_aside:
+        note = (
+            "；寫入期間部署紀錄被其他程式改過，"
+            f"改過的內容存放在：{'、'.join(report.set_aside)}"
+        )
     if report.conflicts:
         return (
             "已回復其他檔案；寫入期間被其他程式修改的檔案保留現狀："
-            f"{'、'.join(report.conflicts[:5])}；備份：{backup}"
+            f"{'、'.join(report.conflicts[:5])}；備份：{backup}{note}"
         )
-    return "模組包已回復到部署前"
+    return f"模組包已回復到部署前{note}"
 
 
 def _write_backup(root: Path, backup: Path, changes: tuple[FileChange, ...]) -> str:
@@ -654,6 +661,7 @@ def _roll_back(
         _check_records(root)
     else:
         _keep_deployed_records(folder, root, journal["files"])
+        _set_aside_manifest(folder, root, records, state, report)
         if not unfinished:
             kept = _still_recorded(root, folder, records, kept)
         merged = kept if state["records_deployed"] else []
@@ -818,6 +826,26 @@ def _is_own_manifest(
     except ManagedKubejsError:
         return True
     return False
+
+
+def _set_aside_manifest(
+    folder: Path,
+    root: Path,
+    records: Mapping[str, dict[str, str]],
+    state: Mapping[str, Any],
+    report: RollbackReport,
+) -> None:
+    """重建紀錄前，把不是本工具寫入的內容另存到備份：它可能是其他程式的修改。"""
+    entry = records.get(_MANIFEST_TARGET)
+    path = _target_path(root, _MANIFEST_TARGET)
+    if entry is None or not path.is_file():
+        return
+    content = path.read_bytes()
+    digest = content_hash(content)
+    if digest not in {entry["before"], entry["after"], *state["manifests"]}:
+        saved = folder / f"manifest-{digest[:12]}.json"
+        atomic_write_bytes(saved, content)
+        report.set_aside.append(str(saved))
 
 
 def _records_to_restore(
