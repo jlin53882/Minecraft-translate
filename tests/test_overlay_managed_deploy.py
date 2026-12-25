@@ -26,8 +26,13 @@ from translation_tool.translation_db.pack_output import (
     PackOutputError,
     export_pack_overlay,
 )
+from translation_tool.translation_db.pack_pipeline import (
+    PackPipelineOptions,
+    _sync_database,
+)
 from translation_tool.translation_db.pack_sources import scan_pack_sources
 from translation_tool.translation_db.repository import TranslationDB
+from translation_tool.translation_db.scanner import _ingest_pack_result
 from translation_tool.translation_db.schema import KIND_LANG
 
 _VERSION = "1.21.1"
@@ -609,3 +614,50 @@ def test_pack_enabled_above_after_export_is_rejected(pack: _Pack):
     pack.write("options.txt", 'resourcePacks:["file/used.zip","file/top.zip"]\n')
     with pytest.raises(OverlayDeployError, match="和輸出時不同"):
         plan_overlay_deployment(overlay, pack.root)
+
+
+def test_source_changed_after_export_is_a_conflict(pack: _Pack):
+    source = "kubejs/assets/demo/lang/en_us.json"
+    overlay = pack.export()
+    plan = plan_overlay_deployment(overlay, pack.root)
+    values = json.loads((pack.root / source).read_text(encoding="utf-8"))
+    pack.write(source, {**values, "demo.a": "Completely new text"})
+
+    with pytest.raises(OverlayDeployError, match="來源檔又被改過"):
+        apply_overlay_deployment(plan, pack.tmp / "backups")
+    assert plan_overlay_deployment(overlay, pack.root).conflicts == (source,)
+
+
+def test_missing_record_of_new_files_is_not_treated_as_a_clean_pack(pack: _Pack):
+    """全部檔案都由工具新建時沒有原始檔；清單遺失後只剩空資料夾，仍不可當成沒有部署過。"""
+    pack.deploy()
+    folder = pack.root / "kubejs" / MANAGED_DIR
+    shutil.rmtree(folder)
+    folder.mkdir()
+
+    assert scan_pack_sources(pack.root, _VERSION).items == []
+    with pytest.raises(PackOutputError, match="部署紀錄無法使用"):
+        pack.export()
+
+
+@pytest.mark.parametrize("entrance", ["scanner", "pipeline"])
+def test_damaged_record_keeps_the_stored_references(pack: _Pack, entrance: str):
+    pack.deploy()
+    pack.db._conn.execute(
+        "INSERT INTO source_reference (mc_version, pack_scope, source_kind,"
+        " source_path, selector, target_kind, target_key, status)"
+        " VALUES (?, ?, 'kubejs_script', 'a.js', 's', 'lang', 'demo.a', 'missing')",
+        (_VERSION, scan_pack_sources(pack.root, _VERSION).pack_scope),
+    )
+    pack.db._conn.commit()
+    (pack.root / "kubejs" / MANAGED_DIR / "manifest.json").write_text("{", "utf-8")
+    result = scan_pack_sources(pack.root, _VERSION)
+    if entrance == "scanner":
+        _ingest_pack_result(pack.db, None, result, _VERSION, None)
+    else:
+        _sync_database(
+            pack.db, result, [], PackPipelineOptions(version=_VERSION), "run", None
+        )
+
+    count = "SELECT COUNT(*) FROM source_reference WHERE source_path = 'a.js'"
+    assert pack.db._conn.execute(count).fetchone()[0] == 1

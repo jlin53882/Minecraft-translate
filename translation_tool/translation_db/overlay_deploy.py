@@ -70,6 +70,7 @@ class DeploymentPlan:
     inactive_resource_pack: str = ""
     resource_pack: Path | None = None
     provided: Mapping[str, Any] = field(default_factory=dict)
+    sources: Mapping[str, str] = field(default_factory=dict)
 
     @property
     def pending(self) -> tuple[FileChange, ...]:
@@ -114,7 +115,7 @@ def plan_overlay_deployment(
 ) -> DeploymentPlan:
     """檢查 overlay 完整性並比對模組包現況；不寫入任何檔案。
 
-    輸出之後模組包又被改過的檔案列為衝突：那些修改沒有被輸出階段考慮到，覆蓋會遺失。
+    輸出之後模組包又被改過的檔案（含譯文依據的來源檔）列為衝突：那些修改沒有被輸出階段考慮到，覆蓋會遺失。
     ``resource_pack`` 是要一起放進 ``resourcepacks/`` 的資源包，指定了卻不存在就拒絕，
     不會改用其他版本；它還沒在 ``options.txt`` 啟用時記在 ``inactive_resource_pack``，由使用者
     在遊戲內啟用。overlay 略過的鍵必須仍由相同的模組與資源包內容提供，否則拒絕。
@@ -140,6 +141,13 @@ def plan_overlay_deployment(
         enabled = {path.name for path in enabled_resource_packs(root)}
         inactive = "" if pack.name in enabled else pack.name
     _check_provided(root, marker["provided"], pack)
+    # 同時是輸出目標的來源（例如腳本）已在上面逐檔比對
+    sources = {
+        target: digest
+        for target, digest in marker["sources"].items()
+        if target not in marker["files"]
+    }
+    conflicts.extend(_changed_sources(root, sources))
     return DeploymentPlan(
         root,
         tuple(changes),
@@ -148,7 +156,17 @@ def plan_overlay_deployment(
         inactive,
         pack,
         marker["provided"],
+        sources,
     )
+
+
+def _changed_sources(root: Path, sources: Mapping[str, str]) -> list[str]:
+    """翻譯依據的來源檔中，內容已和輸出時不同（或已不存在）的檔案。"""
+    return [
+        target
+        for target, digest in sources.items()
+        if _current_hash(root, target) != digest
+    ]
 
 
 def _check_provided(
@@ -252,6 +270,11 @@ def apply_overlay_deployment(
             "模組包在輸出之後被改過，請重新輸出再部署：" + "、".join(plan.conflicts[:5])
         )
     _check_provided(plan.pack_root, plan.provided, plan.resource_pack)
+    changed = _changed_sources(plan.pack_root, plan.sources)
+    if changed:
+        raise OverlayDeployError(
+            "預覽之後翻譯來源檔又被改過，沒有寫入：" + "、".join(changed[:5])
+        )
     for change in plan.changes:
         if _current_hash(plan.pack_root, change.target) != change.before:
             raise OverlayDeployError(f"預覽之後檔案又被改過，沒有寫入：{change.target}")

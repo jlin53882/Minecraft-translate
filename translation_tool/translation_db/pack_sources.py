@@ -191,6 +191,8 @@ class PackScanResult:
     skip_zh_cn: bool = False
     # 本工具先前部署的檔案還原後的來源內容；讀取時取代模組包現有的檔案
     restored_sources: dict[Path, bytes] = field(default_factory=dict, repr=False)
+    # 部署紀錄損壞而沒有掃描 KubeJS：結果不是完整快照，不可取代資料庫既有的來源引用
+    kubejs_unscanned: bool = False
     items: list[ScanItem] = field(default_factory=list)
     # 目前掃描確認為空白的 KubeJS lang 事件；若舊版掃描曾建立 origin，
     # 匯入時只移除該精確來源，不刪除條目或其他來源。
@@ -613,6 +615,7 @@ def _restore_deployed_kubejs(root: Path, result: PackScanResult) -> bool:
 
 def _scan_kubejs(root: Path, version: str, scope: str, result: PackScanResult) -> None:
     if not _restore_deployed_kubejs(root, result):
+        result.kubejs_unscanned = True
         return
     for path in _iter_files(root, (".js",), result):
         started = time.perf_counter()

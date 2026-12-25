@@ -164,6 +164,8 @@ class PackOutputReport:
     # 略過的鍵所屬命名空間，以及遊戲會載入的繁中內容雜湊；部署時必須相同
     provided_namespaces: list[str] = field(default_factory=list)
     provided_sha256: str = ""
+    # 已輸出譯文的來源檔（相對模組包根目錄）→ 輸出開始時的雜湊；部署時必須相同
+    source_sha256: dict[str, str] = field(default_factory=dict, repr=False)
     mod_provided_retained: int = 0  # 其中仍在來源模組包既有 zh_tw 裡的鍵
     # 讀不到、無法確認是否仍有這些鍵的既有 zh_tw（只列不寫入的目標檔）
     mod_provided_unchecked: list[str] = field(default_factory=list)
@@ -440,6 +442,7 @@ def _export_from_view(
             f"✅ 重掃描驗證通過：{report.entries_rescan_verified:,} 筆",
         )
         _restage_managed_files(pack, stage, items, plans, report, progress)
+        report.source_sha256 = _planned_source_hashes(pack, plans)
         report.files_written = sum(
             path.is_file() and MANAGED_DIR not in path.parts
             for path in stage.rglob("*")
@@ -2006,7 +2009,7 @@ def _write_output_ownership_marker(
 
     ``files`` 逐檔記錄輸出內容與輸出當時模組包現有內容的雜湊，部署前用來確認
     輸出完整、而且模組包在這之後沒有被改過。``provided`` 記錄略過的鍵所依賴的
-    繁中內容，部署時必須相同。
+    繁中內容，``sources`` 記錄譯文依據的來源檔，部署時都必須相同。
     """
     marker = stage / OUTPUT_OWNERSHIP_MARKER
     marker.write_text(
@@ -2017,6 +2020,7 @@ def _write_output_ownership_marker(
                 "pack_scope": scope,
                 "status": report.status,
                 "files": _output_file_hashes(stage, pack),
+                "sources": report.source_sha256,
                 "provided": {
                     "namespaces": report.provided_namespaces,
                     "sha256": report.provided_sha256,
@@ -2031,6 +2035,17 @@ def _write_output_ownership_marker(
         + "\n",
         encoding="utf-8",
     )
+
+
+def _planned_source_hashes(
+    pack: _PackView, plans: list[_PlannedTranslation]
+) -> dict[str, str]:
+    """本次譯文依據的來源檔，在模組包現有內容的雜湊。"""
+    relatives = {
+        pack.shown(source).relative_to(pack.root).as_posix()
+        for source in _plan_sources(pack, plans)
+    }
+    return {relative: pack.base_hash(relative) for relative in sorted(relatives)}
 
 
 def _output_file_hashes(stage: Path, pack: _PackView) -> dict[str, dict[str, str]]:
