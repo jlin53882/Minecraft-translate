@@ -184,6 +184,8 @@ class PackOutputReport:
     skipped_groups: list[SkippedOutputGroup] = field(default_factory=list)
     untranslated_fields: list[str] = field(default_factory=list)
     unreadable_sources: list[str] = field(default_factory=list)  # 單一組的判定用
+    # 模組包已有部署紀錄：沒有候選譯文時仍要輸出，才能更新紀錄
+    has_deployment_records: bool = False
 
     @property
     def status(self) -> str:
@@ -192,7 +194,9 @@ class PackOutputReport:
             return "failed"
         if self.skipped_groups or self.untranslated_fields:
             return "partial" if self.entries_verified else "empty"
-        return "complete"
+        if self.entries_considered or self.has_deployment_records:
+            return "complete"
+        return "empty"
 
     @property
     def ok(self) -> bool:
@@ -345,6 +349,13 @@ def export_pack_overlay(
         raise PackOutputError(f"模組包根目錄不存在：{root}")
     if resource_pack and not Path(resource_pack).is_file():
         raise PackOutputError(f"找不到要一起部署的資源包 ZIP：{resource_pack}")
+    if not dry_run:
+        scope = str(pack_scope or pack_scope_for_root(root))
+        targets = [output]
+        if allow_partial:
+            targets.append(output.with_name(f"{output.name}-partial"))
+        for target in targets:
+            _recover_interrupted_publish(target, root, scope, progress)
     with tempfile.TemporaryDirectory(prefix="pack-output-source-") as temp:
         return _export_from_view(
             db,
@@ -393,6 +404,7 @@ def _export_from_view(
             if item.kind in selected_kinds or item.origin.source_kind in selected_kinds
         ]
     report.entries_considered = len(items)
+    report.has_deployment_records = bool(pack.managed)
     _note(progress, f"📋 overlay 規劃：候選 {len(items):,} 筆")
     if allow_partial:
         plans = _plan_publishable_groups(pack, items, report, source_issues)
@@ -848,6 +860,11 @@ def _partial_summary(report: PackOutputReport) -> str:
 
 
 def _format_all_skipped(report: PackOutputReport) -> str:
+    if not report.entries_considered:
+        return (
+            "沒有可發布的內容，未產生 overlay；資料庫沒有這個模組包與版本的譯文，"
+            "請確認模組包、版本與來源類型"
+        )
     details = "；".join(
         f"{group.target}（{group.category}）" for group in report.skipped_groups[:5]
     )
@@ -2102,6 +2119,44 @@ def _output_file_hashes(stage: Path, pack: _PackView) -> dict[str, dict[str, str
             "base_sha256": pack.base_hash(relative),
         }
     return files
+
+
+def _recover_interrupted_publish(
+    output: Path,
+    source_root: Path,
+    pack_scope: str,
+    progress: Callable[[str], None] | None,
+) -> None:
+    """上次發布在兩次改名之間被中止時，把留在旁邊的舊輸出接回原位。
+
+    只在輸出目錄不存在、而且剛好有一份屬於這個模組包的備份時處理；有多份時無法判斷
+    哪一份才對，停下來讓使用者選。這樣即使這次輸出失敗，上一份完整輸出也還在。
+    """
+    if output.exists() or not output.parent.is_dir():
+        return
+    pattern = re.compile(re.escape(f".{output.name}.backup-") + r"[0-9a-f]{32}")
+    owned = []
+    for path in output.parent.iterdir():
+        if not pattern.fullmatch(path.name) or not path.is_dir() or path.is_symlink():
+            continue
+        try:
+            metadata = read_overlay_marker(path)
+        except PackOutputError:
+            continue
+        if (
+            metadata.get("source_root") == str(source_root)
+            and metadata.get("pack_scope") == pack_scope
+        ):
+            owned.append(path)
+    if len(owned) > 1:
+        names = "、".join(sorted(path.name for path in owned))
+        raise PackOutputError(
+            f"上次發布被中止，留下多份舊輸出，無法判斷要接回哪一份：{output.parent}"
+            f"（{names}）。請把要保留的一份改名為 {output.name}，其餘移走後再執行"
+        )
+    if owned:
+        owned[0].replace(output)
+        _note(progress, f"♻️ 上次發布被中止，已接回上一份輸出：{output}")
 
 
 def _publish_stage(

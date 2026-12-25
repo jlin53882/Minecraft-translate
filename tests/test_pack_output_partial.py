@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 from app.views.kubejs_ftb_pipeline_view import _partial_output_lines
 from translation_tool.translation_db.pack_output import (
+    OUTPUT_OWNERSHIP_MARKER,
     PackOutputError,
     export_pack_overlay,
 )
@@ -613,3 +617,123 @@ def test_same_key_in_another_namespace_is_not_a_replacement(pack, db, tmp_path):
         db, pack, VERSION, tmp_path / "out", allow_partial=True
     )
     assert _only_group(report)["superseded"] == 0
+
+
+_KILLED_WHILE_PUBLISHING = """
+import os, sys
+from pathlib import Path
+from translation_tool.translation_db.pack_output import export_pack_overlay
+from translation_tool.translation_db.repository import TranslationDB
+
+original = Path.replace
+def replace(self, target):
+    if ".stage-" in self.name:
+        os._exit(9)  # 舊輸出已改名、新輸出還沒就位
+    return original(self, target)
+
+Path.replace = replace
+database, pack, version, output = sys.argv[1:]
+export_pack_overlay(TranslationDB(database), Path(pack), version, Path(output))
+"""
+
+
+def _kill_while_publishing(db, pack, output: Path) -> Path:
+    """真的在另一個程序裡發布到一半就結束，回傳留下的舊輸出。"""
+    done = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            _KILLED_WHILE_PUBLISHING,
+            str(db.path),
+            str(pack),
+            VERSION,
+            str(output),
+        ],
+        cwd=Path(__file__).resolve().parents[1],
+        capture_output=True,
+        timeout=120,
+        check=False,
+    )
+    assert done.returncode == 9, done.stderr.decode("utf-8", "replace")
+    assert not output.exists()
+    (backup,) = output.parent.glob(f".{output.name}.backup-*")
+    return backup
+
+
+def test_output_killed_while_publishing_is_recovered(pack, db, tmp_path, monkeypatch):
+    from translation_tool.translation_db import pack_output
+
+    _translate_all(db, pack)
+    out = tmp_path / "out"
+    export_pack_overlay(db, pack, VERSION, out)
+    before = _files(out)
+    _kill_while_publishing(db, pack, out)
+
+    # 預覽不動檔案
+    export_pack_overlay(db, pack, VERSION, out, dry_run=True)
+    assert not out.exists()
+
+    # 下一次輸出就算失敗，上一份完整輸出也已經接回
+    def fail(*_args, **_kwargs):
+        raise OSError("disk full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(pack_output, "_write_plan", fail)
+        with pytest.raises(PackOutputError, match="disk full"):
+            export_pack_overlay(db, pack, VERSION, out)
+    assert _files(out) == before
+    assert not list(tmp_path.glob(".out.backup-*"))
+
+    _kill_while_publishing(db, pack, out)
+    export_pack_overlay(db, pack, VERSION, out)
+    assert _files(out) == before
+    assert not list(tmp_path.glob(".out.backup-*"))
+
+
+def test_ambiguous_or_foreign_backups_are_not_guessed(pack, db, tmp_path):
+    _translate_all(db, pack)
+    out = tmp_path / "out"
+    export_pack_overlay(db, pack, VERSION, out)
+    backup = _kill_while_publishing(db, pack, out)
+    other = backup.with_name(".out.backup-" + "0" * 32)
+    shutil.copytree(backup, other)
+    with pytest.raises(PackOutputError, match="多份舊輸出"):
+        export_pack_overlay(db, pack, VERSION, out)
+    assert backup.is_dir() and other.is_dir() and not out.exists()
+
+    # 其他模組包留下的備份不接回，也不刪除
+    marker = other / OUTPUT_OWNERSHIP_MARKER
+    data = json.loads(marker.read_text(encoding="utf-8"))
+    data["pack_scope"] = "someone-else"
+    marker.write_text(json.dumps(data), encoding="utf-8")
+    export_pack_overlay(db, pack, VERSION, out)
+    assert out.is_dir() and other.is_dir() and not backup.exists()
+
+
+@pytest.mark.parametrize(
+    ("allow_partial", "state"), [(True, "partial"), (False, "done_with_warnings")]
+)
+def test_unsupported_json5_quests_are_reported_and_do_not_block(
+    pack, db, tmp_path, allow_partial, state
+):
+    _translate_all(db, pack)
+    quests = pack / "config/ftbquests/quests"
+    (quests / "lang/en_us").mkdir(parents=True)
+    for name in ("data.json5", "lang/en_us/chapter.json5"):
+        (quests / name).write_text('{title: "Quest"}', encoding="utf-8")
+
+    options = _options(tmp_path, allow_partial=allow_partial)
+    report = run_pack_pipeline(db, pack, options, pack_root=pack)
+
+    assert report.output_published
+    assert report.state == state
+    (issue,) = report.issues
+    assert issue["reason"] == "ftb_json5_unsupported"
+    assert "2 個 JSON5 任務檔不支援" in issue["detail"]
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_output_without_any_translation_is_not_a_success(pack, db, tmp_path, dry_run):
+    with pytest.raises(PackOutputError, match="沒有可發布的內容.*沒有這個模組包"):
+        export_pack_overlay(db, pack, VERSION, tmp_path / "out", dry_run=dry_run)
+    assert not (tmp_path / "out").exists()

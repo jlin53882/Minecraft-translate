@@ -27,6 +27,7 @@ from translation_tool.translation_db.pack_output import (
     source_is_unreadable,
 )
 from translation_tool.translation_db.pack_sources import (
+    FTB_JSON5_UNSUPPORTED,
     PackScanResult,
     discover_pack_roots,
     scan_pack_sources,
@@ -232,6 +233,9 @@ def run_pack_pipeline(
         translation_runner,
     )
     _raise_if_cancelled(session)
+    for issue in report.issues:
+        if issue.get("reason") == FTB_JSON5_UNSUPPORTED:
+            _log(session, f"⚠️ [{run_id}] {issue['detail']}")
     _block_publish_with_issues(db, options, report, result, session, started, run_id)
     try:
         _export_requested_output(db, root, options, report, session)
@@ -345,7 +349,7 @@ def _blocking_issues(
 ) -> list[dict[str, str]]:
     """會阻止發布的問題；部分輸出時，來源檔層級的問題改由輸出階段逐檔略過。"""
     if not options.allow_partial:
-        return report.issues
+        return [i for i in report.issues if i.get("reason") != FTB_JSON5_UNSUPPORTED]
     return [
         issue
         for issue in report.issues

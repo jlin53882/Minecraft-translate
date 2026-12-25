@@ -86,6 +86,7 @@ selector、檔案格式與重掃驗證後才發布。
   以及其中有幾筆已由其他檔案輸出（例如任務語系檔合併成單一檔案）。
 - 來源檔裡的 Component JSON 任務欄位、語系 JSON 裡格式不符的鍵維持原文並逐筆列出，同檔的其他文字照常翻譯。
 - 資料庫不能用（設定的檔案不見、被占用超過 30 秒、損壞、版本太新）時，預覽與正式執行都停止並說明原因；設定指定的檔案不見時不會另外建立一個空資料庫。
+- 發布時先把舊輸出改名為 `.<輸出目錄>.backup-<識別碼>` 再換上新輸出。程式在這之間被中止時，下一次正式輸出會先接回舊輸出（`_recover_interrupted_publish`）；有多份無法判斷時停止並列出名稱。
 - 沒有任何內容可發布時視為失敗，不建立輸出目錄；逐檔原因仍寫進 `reports/format_issues.json`。
 - 狀態為 `partial` 時，畫面狀態顯示「部分輸出」，摘要、manifest 與輸出目錄內的標記檔都會寫明不是完整翻譯。
 - LM 翻譯失敗或整個來源目錄不存在時，仍然停止發布。
@@ -137,6 +138,9 @@ python tools/deploy_overlay.py reapply <模組包> --script client_scripts/x.js 
 沒有紀錄的模組包不清理任何內容：既有 `zh_tw.json` 裡仍帶著模組已提供的鍵時，數量記在 `mod_provided_retained`，
 讀不到的檔案記在 `mod_provided_unchecked`，畫面日誌會提示。FTB Quests 檔案不在紀錄範圍，仍以既有 `zh_tw` 為基底。
 
+FTB Quests 只支援 `.snbt`。任務檔是 `.json5` 時（例如 26.1 的模組包），日誌與執行紀錄會列出不支援的檔案數，其他來源照常處理與發布，
+執行狀態是「完成但有警告」；允許部分輸出時是「部分輸出」。模組包沒有部署紀錄、也沒有任何候選譯文時不發布 overlay，並提示確認模組包、版本與來源類型。
+
 ## 部署與回復
 
 `tools/deploy_overlay.py`（`translation_tool/translation_db/overlay_deploy.py`）提供預覽、部署與回復；部署前先關閉遊戲。
@@ -187,3 +191,15 @@ python tools/deploy_overlay.py rollback <備份資料夾/deploy-…> <模組包>
 
 合法跳過、unsupported、parse failure 與 selector conflict 都留在 manifest／DB
 問題紀錄，不計入已完成回寫，也不以成功檔案數冒充逐條驗證成功。
+
+## 比對新舊成品
+
+`tools/compare_pack_output.py` 比對兩份成品（資料夾或 ZIP，只讀），在換用新成品之前找出會失去中文的內容：
+
+```text
+python tools/compare_pack_output.py <舊成品> <新成品> [--csv 明細.csv] [--json 摘要.json]
+```
+
+- 語系檔（`zh_tw.json`）逐鍵分成新增、改變、移除、失去中文與格式標記改變；腳本與任務檔逐段比對字串，指南等文字檔逐行比對。引號外的內容不同（例如檔案截斷）或段數不同時列為「無法逐段比對」。同一段文字只有部分變回英文時列為「改變」，要看明細。部署紀錄不列入比對。
+- 結束碼：`0` 沒有失去中文、格式標記改變或無法逐段比對；`1` 有，需要逐項確認；`2` 無法比對（檔案損壞、讀不到，或任一份沒有任何中文譯文）。
+- 只比較兩份檔案的內容，不代表遊戲實際載入的結果；模組或其他資源包提供的文字不在比對範圍。
