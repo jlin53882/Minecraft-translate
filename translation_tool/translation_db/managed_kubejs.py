@@ -40,9 +40,6 @@ class ManagedFile:
     sha256: str
     original: bytes | None  # 寫入前的來源內容；檔案由本工具新建時為 None
     keys: Mapping[str, str] | None = None  # 鍵 → 寫入值的雜湊
-    # 腳本：本工具寫入的行，以及被它們取代的原文行（去除頭尾空白）的雜湊
-    injected: tuple[str, ...] = ()
-    replaced: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -52,7 +49,7 @@ class RestoredFile:
     content: bytes | None
     current_sha256: str
     manual_keys: frozenset[str] = field(default_factory=frozenset)
-    # 部署後的腳本被手動修改，不能確定不含譯文；``content`` 是寫入前的原始內容
+    # 部署後的腳本被修改過；``content`` 是寫入前的原始內容
     manual_script: bool = False
 
 
@@ -62,21 +59,6 @@ def content_hash(content: bytes) -> str:
 
 def value_hash(value: Any) -> str:
     return content_hash(json.dumps(value, ensure_ascii=False).encode("utf-8"))
-
-
-def managed_script(deployed: bytes, original: bytes) -> ManagedFile:
-    """記錄一個已寫入譯文的腳本。"""
-    after, before = _line_hashes(deployed), _line_hashes(original)
-    return ManagedFile(
-        content_hash(deployed),
-        original,
-        injected=tuple(sorted(after - before)),
-        replaced=tuple(sorted(before - after)),
-    )
-
-
-def _line_hashes(content: bytes) -> set[str]:
-    return {content_hash(line.strip()) for line in content.splitlines() if line.strip()}
 
 
 def dump_lang(values: Mapping[str, Any]) -> bytes:
@@ -98,8 +80,6 @@ def load_managed_files(kubejs_root: Path) -> dict[str, ManagedFile]:
                 entry["sha256"],
                 _read_original(folder, entry["original_sha256"]),
                 entry.get("keys"),
-                tuple(entry.get("injected", ())),
-                tuple(entry.get("replaced", ())),
             )
             for relative, entry in data["files"].items()
         }
@@ -147,9 +127,6 @@ def write_managed_files(kubejs_root: Path, files: Mapping[str, ManagedFile]) -> 
         entries[relative] = {"sha256": managed.sha256, "original_sha256": digest}
         if managed.keys is not None:
             entries[relative]["keys"] = dict(managed.keys)
-        else:
-            entries[relative]["injected"] = list(managed.injected)
-            entries[relative]["replaced"] = list(managed.replaced)
     (folder / _MANIFEST).write_text(
         json.dumps({"schema": _SCHEMA, "files": entries}, ensure_ascii=False, indent=1)
         + "\n",
@@ -173,17 +150,14 @@ def restore_managed_files(
 
 
 def _restore_script(current: bytes, entry: ManagedFile) -> RestoredFile:
-    """還原成原始檔；只有確定內容不含譯文（譯文行都不在、原文行都在）時才以現有內容為來源。
+    """來源一律是寫入前的原始檔，不猜測現有內容是否含譯文。
 
-    譯文行本身被手改時雜湊也會不同，所以還要確認被取代的原文行都回來了。
+    改寫過的譯文無法可靠辨認，猜錯會把譯文當成原文並覆蓋手動修改，所以只要內容不是本工具
+    寫入的、也不是原始檔，就視為手動修改。
     """
     digest = content_hash(current)
-    if digest == entry.sha256:
-        return RestoredFile(entry.original, digest)
-    lines = _line_hashes(current)
-    if lines.isdisjoint(entry.injected) and lines.issuperset(entry.replaced):
-        return RestoredFile(current, digest)
-    return RestoredFile(entry.original, digest, manual_script=True)
+    manual = digest != entry.sha256 and current != entry.original
+    return RestoredFile(entry.original, digest, manual_script=manual)
 
 
 def _restore_lang(current: bytes, entry: ManagedFile) -> RestoredFile:
@@ -224,7 +198,6 @@ __all__ = [
     "content_hash",
     "dump_lang",
     "load_managed_files",
-    "managed_script",
     "restore_managed_files",
     "value_hash",
     "write_managed_files",

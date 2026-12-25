@@ -41,7 +41,6 @@ from translation_tool.translation_db.managed_kubejs import (
     RestoredFile,
     content_hash,
     load_managed_files,
-    managed_script,
     restore_managed_files,
     value_hash,
     write_managed_files,
@@ -1148,11 +1147,7 @@ def _restage_managed_files(
     for relative, keys in written.items():
         output = (stage / "kubejs" / relative).read_bytes()
         original = _original_content(pack, relative, is_script=keys is None)
-        managed[relative] = (
-            managed_script(output, original or b"")
-            if keys is None
-            else ManagedFile(content_hash(output), original, keys)
-        )
+        managed[relative] = ManagedFile(content_hash(output), original, keys)
     if report.managed_removed:
         _note(
             progress,

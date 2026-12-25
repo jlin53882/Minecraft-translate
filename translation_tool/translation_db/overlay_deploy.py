@@ -20,6 +20,7 @@ from translation_tool.core.kubejs_translator_state import atomic_write_bytes
 from translation_tool.translation_db.managed_kubejs import content_hash
 from translation_tool.translation_db.mod_provided import (
     enabled_resource_packs,
+    overridden_keys,
     provided_digest,
     provided_lang_values,
 )
@@ -185,12 +186,21 @@ def _check_provided(
         return
     try:
         values = provided_lang_values(root, namespaces, resource_pack)
+        overridden = (
+            overridden_keys(root, namespaces, resource_pack) if resource_pack else []
+        )
     except (OSError, ValueError) as exc:
         raise OverlayDeployError(f"無法讀取要一起部署的資源包：{exc}") from exc
     if provided_digest(values, namespaces) != provided["sha256"]:
         raise OverlayDeployError(
             "overlay 略過了模組已有繁中的鍵，但目前的模組、資源包或其順序和輸出時不同；"
             "請以 --resource-pack 指定輸出時使用的資源包，或重新輸出"
+        )
+    if resource_pack and overridden:
+        raise OverlayDeployError(
+            f"{resource_pack.name} 還沒啟用，而已啟用的其他資源包有 {len(overridden):,} 個鍵"
+            f"文字不同（例如 {'、'.join(overridden[:3])}）；請先把它放進 resourcepacks，"
+            "在遊戲內啟用並移到最上層，或停用舊的資源包，關閉遊戲後再部署"
         )
 
 

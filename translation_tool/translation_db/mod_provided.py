@@ -83,8 +83,9 @@ def provided_lang_values(
 ) -> dict[tuple[str, str], str]:
     """模組包實際會載入的 ``zh_tw``：``(命名空間, 鍵值)`` → 值，資源包優先於模組 jar。
 
-    ``resource_pack`` 是要一起部署的資源包，讀不到時拋出例外；未指定時改用 ``options.txt``
-    啟用的資源包。其他壓縮檔讀不到時視為沒有提供，呼叫端會自行寫入譯文。jar 內嵌的 jar 不展開。
+    ``resource_pack`` 是要一起部署的資源包，讀不到時拋出例外；優先序比它低的資源包不列入，
+    只有它們提供的鍵由呼叫端寫入譯文，停用那些資源包後才不會變回原文。未指定時改用
+    ``options.txt`` 啟用的資源包。其他壓縮檔讀不到時視為沒有提供，呼叫端會自行寫入譯文。jar 內嵌的 jar 不展開。
     """
     wanted = set(namespaces)
     out: dict[tuple[str, str], str] = {}
@@ -104,6 +105,28 @@ def _packs_above(enabled: list[Path], name: str) -> list[Path]:
     """優先序高於 ``name`` 的已啟用資源包；``name`` 尚未啟用時，視為之後會放在最上層。"""
     names = [path.name for path in enabled]
     return enabled[names.index(name) + 1 :] if name in names else []
+
+
+def overridden_keys(
+    pack_root: Path, namespaces: Collection[str], resource_pack: Path
+) -> list[str]:
+    """``resource_pack`` 尚未啟用時，已啟用的資源包中文字不同的鍵（``命名空間:鍵``）。
+
+    這些鍵顯示哪個文字取決於使用者之後把資源包放在哪個位置。
+    """
+    enabled = list(enabled_resource_packs(pack_root))
+    if resource_pack.name in {path.name for path in enabled}:
+        return []
+    wanted = set(namespaces)
+    own = _lang_values(resource_pack, wanted)
+    return sorted(
+        {
+            ":".join(key)
+            for path in enabled
+            for key, value in _optional_lang_values(path, wanted).items()
+            if key in own and own[key] != value
+        }
+    )
 
 
 def provided_digest(

@@ -218,13 +218,21 @@ def test_manually_edited_script_is_kept_and_never_becomes_a_source(pack: _Pack):
         assert pack.report.manual_kept == [_SCRIPT]
 
 
-def test_new_script_version_from_the_pack_is_translated_again(pack: _Pack):
-    """模組包更新把整個腳本換成新版時，以新內容為來源，不當成手動修改。"""
+def test_new_script_version_is_used_after_removing_its_record(pack: _Pack):
+    """模組包更新的新版腳本先保留並列出；移除該檔的紀錄後才以新內容為來源。"""
     pack.deploy()
     pack.write(_SCRIPT, _SCRIPT_TEXT + "// 新版\n")
     pack.scan()
     pack.deploy()
+    assert pack.script() == _SCRIPT_TEXT + "// 新版\n"
+    assert pack.report.manual_kept == [_SCRIPT]
 
+    manifest = pack.root / "kubejs" / MANAGED_DIR / "manifest.json"
+    data = json.loads(manifest.read_text(encoding="utf-8"))
+    del data["files"][_SCRIPT.removeprefix("kubejs/")]
+    manifest.write_text(json.dumps(data), encoding="utf-8")
+    pack.scan()
+    pack.deploy()
     assert "// 新版" in pack.script() and "好提示" in pack.script()
     assert pack.report.manual_kept == []
 
@@ -663,11 +671,18 @@ def test_damaged_record_keeps_the_stored_references(pack: _Pack, entrance: str):
     assert pack.db._conn.execute(count).fetchone()[0] == 1
 
 
-@pytest.mark.parametrize("edited_tip", ["我改的提示", "My own tip"])
-def test_edited_injected_line_is_a_manual_edit(pack: _Pack, edited_tip: str):
-    """唯一的譯文行被手改後，整個檔案沒有任何已知譯文行，仍不可當成新的原文。"""
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("好提示", "我改的提示"),
+        ("好提示", "My own tip"),
+        ("  event.add(", "event.add( "),
+    ],
+)
+def test_edited_injected_line_is_a_manual_edit(pack: _Pack, old: str, new: str):
+    """譯文行被改寫或重新排版後，仍不可當成新的原文。"""
     pack.deploy()
-    edited = pack.script().replace("好提示", edited_tip)
+    edited = pack.script().replace(old, new)
     pack.write(_SCRIPT, edited)
     before = pack.database()
     pack.scan()
@@ -698,3 +713,33 @@ def test_changed_source_of_skipped_keys_is_a_conflict(pack: _Pack):
     source = "kubejs/assets/jm/lang/pt_br.json"
     pack.write(source, {"jm.west": "Oeste"})
     assert plan_overlay_deployment(overlay, pack.root).conflicts == (source,)
+
+
+def test_inactive_pack_must_not_depend_on_its_later_position(pack: _Pack):
+    """還沒啟用的資源包之後可能放在舊資源包下面；兩者文字不同時不可先部署。"""
+    _pack_with_foreign_key(pack)
+    new = _lang_pack(pack.tmp / "new.zip", "西")
+    old = _lang_pack(pack.root / "resourcepacks/old.zip", "西方")
+    pack.write("options.txt", 'resourcePacks:["file/old.zip"]\n')
+    overlay = pack.export(resource_pack=new)
+    with pytest.raises(OverlayDeployError, match="移到最上層"):
+        plan_overlay_deployment(overlay, pack.root, resource_pack=new)
+
+    shutil.copy2(new, old.with_name("new.zip"))
+    pack.write("options.txt", 'resourcePacks:["file/old.zip","file/new.zip"]\n')
+    plan = plan_overlay_deployment(overlay, pack.root, resource_pack=new)
+    assert plan.inactive_resource_pack == ""
+
+
+def test_key_only_in_a_lower_pack_is_written_to_the_overlay(pack: _Pack):
+    """只有舊資源包提供的鍵照常寫入，停用舊資源包後仍有譯文。"""
+    _pack_with_foreign_key(pack)
+    _lang_pack(pack.root / "resourcepacks/old.zip", "舊的西")
+    empty = pack.tmp / "new.zip"
+    with zipfile.ZipFile(empty, "w") as target:
+        target.writestr("assets/other/lang/zh_tw.json", "{}")
+    pack.write("options.txt", 'resourcePacks:["file/old.zip"]\n')
+
+    overlay = pack.export(resource_pack=empty)
+    assert pack.report.mod_provided_skipped == 0
+    assert (overlay / "kubejs/assets/jm/lang/zh_tw.json").is_file()
