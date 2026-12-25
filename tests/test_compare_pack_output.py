@@ -99,7 +99,7 @@ def test_unreadable_output_is_a_failure(tmp_path: Path, problem: str):
         zipfile.ZipFile(target, "w").close()
     elif problem == "metadata":
         with zipfile.ZipFile(target, "w") as archive:
-            archive.writestr("pack.mcmeta", '{"pack": {"pack_format": 34}}')
+            archive.writestr("pack.mcmeta", '{"pack": {"description": "繁中包"}}')
     elif problem == "json":
         (folder / LANG).write_text('{"a": "柳', encoding="utf-8")
         target = folder
@@ -120,7 +120,10 @@ def test_unreadable_output_is_a_failure(tmp_path: Path, problem: str):
         ("a.md", "蘋果\n香蕉", "蘋果\nBanana", 1),
         ("a.js", "f('蘋果', '香蕉')", "f('蘋果', '香蕉', 'x')", 1),
         ("a.js", "f('蘋果', '香蕉')", "f('大蘋果', '香蕉')", 0),
-        ("a.js", "f('蘋果')\n// a", "f('蘋果')\n// b", 0),
+        ("a.js", "f('蘋果')\n// a", "f('蘋果')\n// b", 1),
+        ("a.js", '// "\nf("蘋果")\nf("香蕉")', '// "\nf("Apple")\nf("香蕉")', 1),
+        ("a.snbt", '{title: "蘋果"}', '{title: "蘋果"', 1),
+        ("a.js", "f('蘋果')\n", "f('蘋果')\r\n", 0),
         ("kubejs/.minecraft-translate/originals/0", "蘋果", "Apple", 0),
     ],
 )
@@ -132,5 +135,5 @@ def test_other_text_files_are_compared_piece_by_piece(
     for folder, text in ((old, before), (new, after)):
         path = folder / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
+        path.write_bytes(text.encode())
     assert main([str(old), str(new)]) == code

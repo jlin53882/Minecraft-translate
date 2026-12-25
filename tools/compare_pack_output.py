@@ -2,7 +2,8 @@
 
     python tools/compare_pack_output.py <舊成品> <新成品> [--csv 明細.csv] [--json 摘要.json]
 
-語系檔逐鍵比對；腳本與任務檔逐段比對字串，指南等文字檔逐行比對。段數不同而對不起來的檔案列為「無法逐段比對」。
+語系檔逐鍵比對；腳本與任務檔逐段比對字串，指南等文字檔逐行比對。引號外的內容不同（例如檔案截斷）或段數不同時列為「無法逐段比對」。
+同一段文字只有部分變回英文時列為「改變」，要看 --csv 的明細。
 結束碼：0 沒有失去中文、格式標記改變或無法逐段比對；1 有，需要確認；2 無法比對（檔案損壞、讀不到，或其中一份沒有任何中文）。
 只比較檔案內容，不代表遊戲實際載入的結果。
 """
@@ -38,8 +39,10 @@ KINDS = (LOST, FORMAT, UNSURE, REMOVED, CHANGED, ADDED)
 # 腳本、任務檔與 JSON 的文字都在引號內，其他文字檔以行為單位
 _QUOTED_SUFFIXES = (".js", ".ts", ".snbt", ".json", ".json5")
 _QUOTED = re.compile(
-    r"""'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`""", re.DOTALL
+    r"""'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\])*`""", re.DOTALL
 )
+# 資源包描述常有中文，不能證明成品含有譯文
+_METADATA = "pack.mcmeta"
 # 部署紀錄與輸出標記不是譯文
 _RECORDS = (".minecraft-translate/", ".minecraft-translate-overlay.json")
 
@@ -92,9 +95,11 @@ def _load(source: Path) -> tuple[dict[tuple[str, str], str], dict[str, bytes]]:
     except (OSError, zipfile.BadZipFile, zlib.error, NotImplementedError) as exc:
         raise CompareError(f"成品無法讀取：{source}（{exc}）") from exc
     if not any(map(contains_cjk, entries.values())) and not any(
-        contains_cjk(_text(data)) for data in others.values()
+        contains_cjk(_text(data))
+        for name, data in others.items()
+        if name.rsplit("/", 1)[-1] != _METADATA
     ):
-        raise CompareError(f"成品沒有任何中文內容：{source}")
+        raise CompareError(f"成品沒有任何中文譯文：{source}")
     return entries, others
 
 
@@ -106,11 +111,12 @@ def _text(data: bytes) -> str:
         return ""
 
 
-def _segments(name: str, data: bytes) -> list[str]:
-    text = _text(data)
+def _segments(name: str, data: bytes) -> tuple[list[str], str]:
+    """回傳（逐段文字, 引號外的內容）；以行為單位的檔案沒有引號外的內容。"""
+    text = _text(data).replace("\r\n", "\n")
     if name.lower().endswith(_QUOTED_SUFFIXES):
-        return _QUOTED.findall(text)
-    return text.splitlines()
+        return _QUOTED.findall(text), _QUOTED.sub("\0", text)
+    return text.splitlines(), ""
 
 
 def _kind(before: str, after: str) -> str:
@@ -123,8 +129,9 @@ def _compare_file(name: str, old: bytes, new: bytes) -> list[_Row]:
     """同一個文字檔的差異；沒有中文的檔案只列一筆「改變」。"""
     if not contains_cjk(_text(old)):
         return [(CHANGED, name, "", "", "")]
-    before, after = _segments(name, old), _segments(name, new)
-    if len(before) != len(after):
+    before, old_rest = _segments(name, old)
+    after, new_rest = _segments(name, new)
+    if len(before) != len(after) or old_rest != new_rest:
         lost = sum(map(contains_cjk, before)) > sum(map(contains_cjk, after))
         note = [f"{len(part):,} 段" for part in (before, after)]
         return [(LOST if lost else UNSURE, name, "", *note)]
