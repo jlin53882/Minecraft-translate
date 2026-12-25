@@ -64,12 +64,12 @@ def main(argv: list[str] | None = None) -> int:
             {
                 "deployed": len(plan.pending),
                 "backup": str(backup),
-                "inactive_resource_packs": list(plan.inactive_resource_packs),
+                "inactive_resource_pack": plan.inactive_resource_pack,
             }
         )
-        if plan.inactive_resource_packs:
+        if plan.inactive_resource_pack:
             print(
-                f"⚠️ 請在遊戲的資源包畫面啟用：{'、'.join(plan.inactive_resource_packs)}；"
+                f"⚠️ 請在遊戲的資源包畫面啟用：{plan.inactive_resource_pack}；"
                 "啟用前，由它提供的譯文不會顯示",
                 file=sys.stderr,
             )

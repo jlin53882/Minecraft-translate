@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -20,7 +20,8 @@ from translation_tool.core.kubejs_translator_state import atomic_write_bytes
 from translation_tool.translation_db.managed_kubejs import content_hash
 from translation_tool.translation_db.mod_provided import (
     enabled_resource_packs,
-    resource_pack_hash,
+    provided_digest,
+    provided_lang_values,
 )
 from translation_tool.translation_db.pack_output import (
     BASE_MISSING,
@@ -66,8 +67,9 @@ class DeploymentPlan:
     changes: tuple[FileChange, ...]
     conflicts: tuple[str, ...] = ()
     manual_kept: tuple[str, ...] = ()
-    required_resource_packs: Mapping[str, str] = field(default_factory=dict)
-    inactive_resource_packs: tuple[str, ...] = ()
+    inactive_resource_pack: str = ""
+    resource_pack: Path | None = None
+    provided: Mapping[str, Any] = field(default_factory=dict)
 
     @property
     def pending(self) -> tuple[FileChange, ...]:
@@ -90,7 +92,7 @@ class DeploymentPlan:
             },
             "manual_kept": list(self.manual_kept),
             "conflicts": list(self.conflicts),
-            "inactive_resource_packs": list(self.inactive_resource_packs),
+            "inactive_resource_pack": self.inactive_resource_pack,
         }
 
 
@@ -114,8 +116,8 @@ def plan_overlay_deployment(
 
     輸出之後模組包又被改過的檔案列為衝突：那些修改沒有被輸出階段考慮到，覆蓋會遺失。
     ``resource_pack`` 是要一起放進 ``resourcepacks/`` 的資源包，指定了卻不存在就拒絕，
-    不會改用其他版本。overlay 依賴某個資源包時，必須一起部署同一份，或模組包裡已經有同一份；
-    它還沒在 ``options.txt`` 啟用時記在 ``inactive_resource_packs``，由使用者在遊戲內啟用。
+    不會改用其他版本；它還沒在 ``options.txt`` 啟用時記在 ``inactive_resource_pack``，由使用者
+    在遊戲內啟用。overlay 略過的鍵必須仍由相同的模組與資源包內容提供，否則拒絕。
     """
     overlay_root = Path(overlay).expanduser().resolve()
     root = Path(pack_root).expanduser().resolve()
@@ -131,48 +133,40 @@ def plan_overlay_deployment(
         changes.append(change)
         if change.before not in {hashes["base_sha256"], change.after}:
             conflicts.append(target)
-    if resource_pack is not None:
-        changes.append(_resource_pack_change(root, Path(resource_pack)))
-    required = marker.get("resource_packs") or {}
+    pack = Path(resource_pack) if resource_pack is not None else None
+    inactive = ""
+    if pack is not None:
+        changes.append(_resource_pack_change(root, pack))
+        enabled = {path.name for path in enabled_resource_packs(root)}
+        inactive = "" if pack.name in enabled else pack.name
+    _check_provided(root, marker["provided"], pack)
     return DeploymentPlan(
         root,
         tuple(changes),
         tuple(conflicts),
         tuple(marker.get("manual_kept", ())),
-        required,
-        _inactive_resource_packs(root, required, changes),
+        inactive,
+        pack,
+        marker["provided"],
     )
 
 
-def _inactive_resource_packs(
-    root: Path, required: Mapping[str, str], changes: Iterable[FileChange]
-) -> tuple[str, ...]:
-    """確認 overlay 依賴的資源包部署後都在模組包裡，回傳其中尚未在 ``options.txt`` 啟用的檔名。"""
-    if not required:
-        return ()
-    folder = root / "resourcepacks"
-    hashes = {
-        path.name: resource_pack_hash(path)
-        for path in (folder.iterdir() if folder.is_dir() else ())
-        if path.is_dir() or path.suffix.lower() == ".zip"
-    }
-    hashes.update(
-        (Path(change.target).name, change.after)
-        for change in changes
-        if change.target.startswith("resourcepacks/")
-    )
-    enabled = {path.name for path in enabled_resource_packs(root)}
-    inactive: list[str] = []
-    for name, digest in required.items():
-        present = [found for found, value in hashes.items() if value == digest]
-        if not present:
-            raise OverlayDeployError(
-                "overlay 略過了由資源包提供的譯文，但該資源包不存在或內容不同，"
-                f"必須一起部署同一份：{name}"
-            )
-        if not enabled.intersection(present):
-            inactive.append(present[0])
-    return tuple(inactive)
+def _check_provided(
+    root: Path, provided: Mapping[str, Any], resource_pack: Path | None
+) -> None:
+    """確認略過的鍵在部署後仍由相同的模組與資源包內容提供。"""
+    namespaces = provided["namespaces"]
+    if not namespaces:
+        return
+    try:
+        values = provided_lang_values(root, namespaces, resource_pack)
+    except (OSError, ValueError) as exc:
+        raise OverlayDeployError(f"無法讀取要一起部署的資源包：{exc}") from exc
+    if provided_digest(values, namespaces) != provided["sha256"]:
+        raise OverlayDeployError(
+            "overlay 略過了模組已有繁中的鍵，但目前的模組、資源包或其順序和輸出時不同；"
+            "請以 --resource-pack 指定輸出時使用的資源包，或重新輸出"
+        )
 
 
 def _checked_marker(overlay: Path) -> dict[str, Any]:
@@ -257,7 +251,7 @@ def apply_overlay_deployment(
         raise OverlayDeployError(
             "模組包在輸出之後被改過，請重新輸出再部署：" + "、".join(plan.conflicts[:5])
         )
-    _inactive_resource_packs(plan.pack_root, plan.required_resource_packs, plan.changes)
+    _check_provided(plan.pack_root, plan.provided, plan.resource_pack)
     for change in plan.changes:
         if _current_hash(plan.pack_root, change.target) != change.before:
             raise OverlayDeployError(f"預覽之後檔案又被改過，沒有寫入：{change.target}")

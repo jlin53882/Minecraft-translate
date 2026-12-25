@@ -39,6 +39,8 @@ from translation_tool.translation_db.managed_kubejs import (
     ManagedFile,
     ManagedKubejsError,
     RestoredFile,
+    content_hash,
+    injected_lines,
     load_managed_files,
     restore_managed_files,
     value_hash,
@@ -48,9 +50,9 @@ from translation_tool.translation_db.mod_provided import (
     ModTranslation,
     is_foreign_source,
     mod_translations,
+    provided_digest,
     provided_lang_values,
     provides_translation,
-    resource_pack_hash,
 )
 from translation_tool.translation_db.models import EffectivePackTranslation
 from translation_tool.translation_db.pack_sources import (
@@ -159,8 +161,9 @@ class PackOutputReport:
     mod_provided_skipped: int = 0  # 外語來源且模組已有繁中，不寫入 overlay 的鍵
     # 資料庫有模組譯文，但資源包與模組 jar 都沒有該鍵，改由 overlay 寫入模組譯文的鍵
     mod_provided_unconfirmed: int = 0
-    # 略過的鍵所依賴的資源包：檔名 → 內容雜湊；部署時必須是同一份
-    required_resource_packs: dict[str, str] = field(default_factory=dict)
+    # 略過的鍵所屬命名空間，以及遊戲會載入的繁中內容雜湊；部署時必須相同
+    provided_namespaces: list[str] = field(default_factory=list)
+    provided_sha256: str = ""
     mod_provided_retained: int = 0  # 其中仍在來源模組包既有 zh_tw 裡的鍵
     # 讀不到、無法確認是否仍有這些鍵的既有 zh_tw（只列不寫入的目標檔）
     mod_provided_unchecked: list[str] = field(default_factory=list)
@@ -207,7 +210,8 @@ class PackOutputReport:
             "entries_rescan_verified": self.entries_rescan_verified,
             "mod_provided_skipped": self.mod_provided_skipped,
             "mod_provided_unconfirmed": self.mod_provided_unconfirmed,
-            "required_resource_packs": dict(self.required_resource_packs),
+            "provided_namespaces": list(self.provided_namespaces),
+            "provided_sha256": self.provided_sha256,
             "mod_provided_retained": self.mod_provided_retained,
             "mod_provided_unchecked": list(self.mod_provided_unchecked),
             "manual_kept": list(self.manual_kept),
@@ -891,7 +895,7 @@ def _confirm_provided_keys(
     report: PackOutputReport,
     resource_pack: Path | None,
 ) -> set[tuple[str, str]]:
-    """回傳遊戲確實會從資源包或模組 jar 載入譯文的鍵，並記錄它們依賴哪些資源包。"""
+    """回傳遊戲確實會從資源包或模組 jar 載入譯文的鍵，並記錄它們所依賴的內容。"""
     try:
         provided = provided_lang_values(
             pack.root,
@@ -900,18 +904,16 @@ def _confirm_provided_keys(
         )
     except (OSError, ValueError) as exc:
         raise PackOutputError(f"無法讀取要一起部署的資源包：{exc}") from exc
-    dropped: set[tuple[str, str]] = set()
-    relied: set[Path] = set()
-    for (target, key), translation in matched.items():
-        value = provided.get((_kubejs_namespace(target), key))
-        if value is None or not provides_translation(value.text, translation):
-            continue
-        dropped.add((target, key))
-        if value.resource_pack is not None:
-            relied.add(value.resource_pack)
-    report.required_resource_packs = {
-        path.name: resource_pack_hash(path) for path in sorted(relied)
+    dropped = {
+        (target, key)
+        for (target, key), translation in matched.items()
+        if provides_translation(
+            provided.get((_kubejs_namespace(target), key)), translation
+        )
     }
+    namespaces = {_kubejs_namespace(target) for target, _key in dropped}
+    report.provided_namespaces = sorted(namespaces)
+    report.provided_sha256 = provided_digest(provided, namespaces)
     return dropped
 
 
@@ -1019,31 +1021,43 @@ def _kubejs_namespace(target: str) -> str:
     return target.split("/")[1]
 
 
+def _manual_edit(pack: _PackView, plan: _PlannedTranslation) -> str | None:
+    """計畫要寫入的位置在部署後被手動修改時，回傳該位置（``檔案:鍵`` 或腳本檔案）。"""
+    origin = plan.item.origin
+    if _is_kubejs_json_origin(origin):
+        source = pack.restored.get(plan.target)
+        key = _lang_key(plan.item.key)
+        if source is not None and key in source.manual_keys:
+            return f"kubejs/{plan.target}:{key}"
+        return None
+    if origin.source_kind != KIND_KUBEJS_SCRIPT and not _is_kubejs_js_origin(origin):
+        return None
+    relative = _safe_relative(origin.source_path)
+    source = pack.restored.get(relative)
+    return f"kubejs/{relative}" if source is not None and source.manual_script else None
+
+
 def _drop_manual_edits(
     pack: _PackView,
     plans: list[_PlannedTranslation],
     report: PackOutputReport,
     progress: Callable[[str], None] | None,
 ) -> list[_PlannedTranslation]:
-    """拿掉部署後被手動修改過的語系鍵，保留模組包現值並列出。"""
+    """拿掉部署後被手動修改過的語系鍵與腳本，保留模組包現況並列出。"""
     kept: list[_PlannedTranslation] = []
     manual: set[str] = set()
     for plan in plans:
-        source = (
-            pack.restored.get(plan.target)
-            if _is_kubejs_json_origin(plan.item.origin)
-            else None
-        )
-        if source is not None and _lang_key(plan.item.key) in source.manual_keys:
-            manual.add(f"kubejs/{plan.target}:{_lang_key(plan.item.key)}")
-        else:
+        edited = _manual_edit(pack, plan)
+        if edited is None:
             kept.append(plan)
+        else:
+            manual.add(edited)
     report.manual_kept = sorted(manual)
     if manual:
         _note(
             progress,
-            f"✋ {len(manual):,} 個鍵在部署後被手動修改，保留現值不覆蓋；"
-            "要改用資料庫譯文時，先從模組包的 zh_tw.json 刪除該鍵再輸出："
+            f"✋ {len(manual):,} 個鍵或腳本在部署後被手動修改，保留現況不覆蓋；"
+            "要改用資料庫譯文時，先從 zh_tw.json 刪除該鍵，或把腳本換回原文版再輸出："
             + ", ".join(report.manual_kept[:5]),
         )
     return kept
@@ -1117,18 +1131,24 @@ def _restage_managed_files(
             managed[relative] = entry
             report.managed_untouched.append(f"kubejs/{relative}")
             continue
+        if restored.manual_script:
+            managed[relative] = entry
+            continue
         report.managed_removed += _count_removed_keys(
             pack, relative, entry, written.get(relative) or {}
         )
-        if relative not in written and not restored.manual_script:
+        if relative not in written:
             path = stage / "kubejs" / relative
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b"{}\n" if restored.content is None else restored.content)
     for relative, keys in written.items():
+        output = (stage / "kubejs" / relative).read_bytes()
+        original = _original_content(pack, relative, is_script=keys is None)
         managed[relative] = ManagedFile(
-            _sha256(stage / "kubejs" / relative),
-            _original_content(pack, relative, is_script=keys is None),
+            content_hash(output),
+            original,
             keys,
+            injected_lines(output, original or b"") if keys is None else (),
         )
     if report.managed_removed:
         _note(
@@ -1985,8 +2005,8 @@ def _write_output_ownership_marker(
     """在成功發布的快照中記錄輸出目錄的管理身分，以及是否為部分輸出與略過原因。
 
     ``files`` 逐檔記錄輸出內容與輸出當時模組包現有內容的雜湊，部署前用來確認
-    輸出完整、而且模組包在這之後沒有被改過。``resource_packs`` 記錄略過的鍵所依賴的
-    資源包，部署時必須是同一份。
+    輸出完整、而且模組包在這之後沒有被改過。``provided`` 記錄略過的鍵所依賴的
+    繁中內容，部署時必須相同。
     """
     marker = stage / OUTPUT_OWNERSHIP_MARKER
     marker.write_text(
@@ -1997,7 +2017,10 @@ def _write_output_ownership_marker(
                 "pack_scope": scope,
                 "status": report.status,
                 "files": _output_file_hashes(stage, pack),
-                "resource_packs": report.required_resource_packs,
+                "provided": {
+                    "namespaces": report.provided_namespaces,
+                    "sha256": report.provided_sha256,
+                },
                 "manual_kept": report.manual_kept,
                 "skipped_groups": [group.as_dict() for group in report.skipped_groups],
                 "untranslated_fields": report.untranslated_fields,

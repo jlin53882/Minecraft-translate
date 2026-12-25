@@ -197,19 +197,31 @@ def test_manual_edits_survive_and_are_listed(pack: _Pack):
         assert pack.report.manual_kept == [f"{_LANG}:demo.a", f"{_LANG}:demo.c"]
 
 
-def test_manually_edited_script_is_skipped_and_kept(pack: _Pack):
+def test_manually_edited_script_is_kept_and_never_becomes_a_source(pack: _Pack):
     pack.deploy()
     edited = pack.script() + "// 我加的一行\n"
     pack.write(_SCRIPT, edited)
+    before = pack.database()
+    pack.scan()
+    assert pack.database() == before
 
-    with pytest.raises(PackOutputError, match="stale="):
-        pack.export()
     pack.translate({"Good tip": "更好的提示", "Alpha": "新甲"})
-    pack.deploy(allow_partial=True)
+    for _round in range(2):
+        pack.deploy()
+        assert pack.script() == edited
+        assert pack.lang()["demo.a"] == "新甲"
+        assert pack.report.manual_kept == [_SCRIPT]
 
-    assert pack.script() == edited
-    assert pack.lang()["demo.a"] == "新甲"
-    assert _SCRIPT in pack.report.managed_untouched
+
+def test_new_script_version_from_the_pack_is_translated_again(pack: _Pack):
+    """模組包更新把整個腳本換成新版時，以新內容為來源，不當成手動修改。"""
+    pack.deploy()
+    pack.write(_SCRIPT, _SCRIPT_TEXT + "// 新版\n")
+    pack.scan()
+    pack.deploy()
+
+    assert "// 新版" in pack.script() and "好提示" in pack.script()
+    assert pack.report.manual_kept == []
 
 
 def test_files_without_candidates_keep_their_translations(pack: _Pack):
@@ -507,16 +519,16 @@ def test_overlay_requires_the_resource_pack_it_relied_on(pack: _Pack):
     with zipfile.ZipFile(other, "w") as target:
         target.writestr("pack.mcmeta", "{}")
 
-    with pytest.raises(OverlayDeployError, match="必須一起部署同一份"):
+    with pytest.raises(OverlayDeployError, match="和輸出時不同"):
         plan_overlay_deployment(overlay, pack.root)
-    with pytest.raises(OverlayDeployError, match="必須一起部署同一份"):
+    with pytest.raises(OverlayDeployError, match="和輸出時不同"):
         plan_overlay_deployment(overlay, pack.root, resource_pack=other)
     plan = plan_overlay_deployment(overlay, pack.root, resource_pack=archive)
-    assert plan.inactive_resource_packs == ("pack.zip",)
+    assert plan.inactive_resource_pack == "pack.zip"
     apply_overlay_deployment(plan, pack.tmp / "backups")
 
     pack.write("options.txt", 'resourcePacks:["vanilla","file/pack.zip"]\n')
-    assert not plan_overlay_deployment(overlay, pack.root).inactive_resource_packs
+    assert not plan_overlay_deployment(overlay, pack.root).inactive_resource_pack
 
 
 def _lang_pack(path: Path, value: str) -> Path:
@@ -539,12 +551,12 @@ def test_enabled_pack_relied_on_must_stay_the_same(pack: _Pack):
     pack.write("options.txt", 'resourcePacks:["file/used.zip"]\n')
     overlay = pack.export()
     plan = plan_overlay_deployment(overlay, pack.root)
-    assert (pack.report.mod_provided_skipped, plan.inactive_resource_packs) == (1, ())
+    assert (pack.report.mod_provided_skipped, plan.inactive_resource_pack) == (1, "")
 
     enabled.unlink()
-    with pytest.raises(OverlayDeployError, match="used.zip"):
+    with pytest.raises(OverlayDeployError, match="和輸出時不同"):
         apply_overlay_deployment(plan, pack.tmp / "backups")
-    with pytest.raises(OverlayDeployError, match="used.zip"):
+    with pytest.raises(OverlayDeployError, match="和輸出時不同"):
         plan_overlay_deployment(overlay, pack.root)
 
 
@@ -574,3 +586,26 @@ def test_file_unchanged_at_preview_is_checked_again(pack: _Pack):
 
     with pytest.raises(OverlayDeployError, match="預覽之後檔案又被改過"):
         apply_overlay_deployment(plan, pack.tmp / "backups")
+
+
+def test_translation_provided_by_a_mod_must_still_be_there(pack: _Pack):
+    _pack_with_foreign_key(pack)
+    jar = _lang_pack(pack.root / "mods/jm.jar", "西")
+    overlay = pack.export()
+    plan_overlay_deployment(overlay, pack.root)
+
+    jar.unlink()
+    with pytest.raises(OverlayDeployError, match="和輸出時不同"):
+        plan_overlay_deployment(overlay, pack.root)
+
+
+def test_pack_enabled_above_after_export_is_rejected(pack: _Pack):
+    _pack_with_foreign_key(pack)
+    _lang_pack(pack.root / "resourcepacks/used.zip", "西")
+    _lang_pack(pack.root / "resourcepacks/top.zip", "West")
+    pack.write("options.txt", 'resourcePacks:["file/used.zip"]\n')
+    overlay = pack.export()
+
+    pack.write("options.txt", 'resourcePacks:["file/used.zip","file/top.zip"]\n')
+    with pytest.raises(OverlayDeployError, match="和輸出時不同"):
+        plan_overlay_deployment(overlay, pack.root)

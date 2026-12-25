@@ -78,36 +78,25 @@ def provides_translation(value: str | None, translation: ModTranslation) -> bool
     return bool(value) and (contains_cjk(value) or value == translation.zh_tw)
 
 
-class ProvidedValue(NamedTuple):
-    """遊戲會載入的值；``resource_pack`` 是提供它的資源包，由模組 jar 提供時為 ``None``。"""
-
-    text: str
-    resource_pack: Path | None
-
-
 def provided_lang_values(
     pack_root: Path, namespaces: Collection[str], resource_pack: Path | None = None
-) -> dict[tuple[str, str], ProvidedValue]:
+) -> dict[tuple[str, str], str]:
     """模組包實際會載入的 ``zh_tw``：``(命名空間, 鍵值)`` → 值，資源包優先於模組 jar。
 
     ``resource_pack`` 是要一起部署的資源包，讀不到時拋出例外；未指定時改用 ``options.txt``
     啟用的資源包。其他壓縮檔讀不到時視為沒有提供，呼叫端會自行寫入譯文。jar 內嵌的 jar 不展開。
     """
     wanted = set(namespaces)
-    out: dict[tuple[str, str], ProvidedValue] = {}
-
-    def add(values: dict[tuple[str, str], str], source: Path | None) -> None:
-        out.update((key, ProvidedValue(text, source)) for key, text in values.items())
-
+    out: dict[tuple[str, str], str] = {}
     mods = pack_root / "mods"
     for jar in sorted(mods.glob("*.jar")) if mods.is_dir() else ():
-        add(_optional_lang_values(jar, wanted), None)
+        out.update(_optional_lang_values(jar, wanted))
     enabled = list(enabled_resource_packs(pack_root))
     if resource_pack is not None:
-        add(_lang_values(resource_pack, wanted), resource_pack)
+        out.update(_lang_values(resource_pack, wanted))
         enabled = _packs_above(enabled, resource_pack.name)
     for path in enabled:
-        add(_optional_lang_values(path, wanted), path)
+        out.update(_optional_lang_values(path, wanted))
     return out
 
 
@@ -117,14 +106,14 @@ def _packs_above(enabled: list[Path], name: str) -> list[Path]:
     return enabled[names.index(name) + 1 :] if name in names else []
 
 
-def resource_pack_hash(path: Path) -> str:
-    """資源包的內容雜湊；資料夾型只計入繁中語系檔。"""
-    if path.is_file():
-        return hashlib.sha256(path.read_bytes()).hexdigest()
+def provided_digest(
+    values: dict[tuple[str, str], str], namespaces: Collection[str]
+) -> str:
+    """指定命名空間會載入的繁中內容雜湊，用來確認部署時的模組與資源包和輸出時相同。"""
     digest = hashlib.sha256()
-    for file in sorted(path.glob("assets/*/lang/zh_tw.json")):
-        digest.update(file.relative_to(path).as_posix().encode("utf-8"))
-        digest.update(hashlib.sha256(file.read_bytes()).digest())
+    for (namespace, key), text in sorted(values.items()):
+        if namespace in namespaces:
+            digest.update(json.dumps([namespace, key, text]).encode("ascii"))
     return digest.hexdigest()
 
 
