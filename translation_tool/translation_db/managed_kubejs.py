@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -42,6 +43,7 @@ class ManagedFile:
     sha256: str
     original: bytes | None  # 寫入前的來源內容；檔案由本工具新建時為 None
     keys: Mapping[str, str] | None = None  # 鍵 → 寫入值的雜湊
+    reapply: Mapping[str, str] | None = None  # 使用者同意重新套用的實例與內容
 
 
 @dataclass(frozen=True)
@@ -54,6 +56,8 @@ class RestoredFile:
     # 整個檔案視為手動修改：腳本和部署內容不同（``content`` 仍是寫入前的原始內容），
     # 或語系檔被改成無法逐鍵比對的內容（``content`` 是現有內容）
     manual_file: bool = False
+    # 腳本仍是使用者同意重新套用的那一版；同意不延伸到之後的內容
+    reapply_allowed: bool = False
 
 
 @dataclass(frozen=True)
@@ -112,6 +116,7 @@ def parse_managed_files(manifest: bytes, folder: Path) -> dict[str, ManagedFile]
             entry["sha256"],
             _read_original(folder, entry["original_sha256"]),
             entry.get("keys"),
+            entry.get("reapply"),
         )
         for relative, entry in data["files"].items()
     }
@@ -134,7 +139,7 @@ def _read_original(folder: Path, digest: str | None) -> bytes | None:
 
 
 def write_managed_files(kubejs_root: Path, files: Mapping[str, ManagedFile]) -> None:
-    """把紀錄與原始檔寫進 overlay 的 ``kubejs/``。"""
+    """把紀錄與原始檔寫進尚未發布的 overlay；直接覆寫，不可用在模組包。"""
     folder = kubejs_root / MANAGED_DIR
     originals = folder / _ORIGINALS
     originals.mkdir(parents=True, exist_ok=True)
@@ -147,21 +152,59 @@ def write_managed_files(kubejs_root: Path, files: Mapping[str, ManagedFile]) -> 
         entries[relative] = {"sha256": managed.sha256, "original_sha256": digest}
         if managed.keys is not None:
             entries[relative]["keys"] = dict(managed.keys)
-    (folder / _MANIFEST).write_text(
-        json.dumps({"schema": _SCHEMA, "files": entries}, ensure_ascii=False, indent=1)
-        + "\n",
-        encoding="utf-8",
-        newline="\n",
-    )
+        if managed.reapply is not None:
+            entries[relative]["reapply"] = dict(managed.reapply)
+    (folder / _MANIFEST).write_bytes(_dump_manifest(entries))
 
 
-def manifest_without(kubejs_root: Path, relatives: Iterable[str]) -> bytes:
-    """現有紀錄移除指定檔案後的內容；其他檔案的項目原樣保留，不寫入磁碟。"""
-    path = kubejs_root / MANAGED_DIR / _MANIFEST
-    data = json.loads(path.read_text(encoding="utf-8"))
-    for relative in relatives:
-        del data["files"][relative]
+def _dump_manifest(entries: Mapping[str, Any]) -> bytes:
+    data = {"schema": _SCHEMA, "files": entries}
     return (json.dumps(data, ensure_ascii=False, indent=1) + "\n").encode("utf-8")
+
+
+def _manifest_entries(manifest: bytes | None) -> dict[str, dict[str, Any]]:
+    """紀錄的原始項目；``None`` 代表沒有紀錄。"""
+    return {} if manifest is None else json.loads(manifest.decode("utf-8"))["files"]
+
+
+def manifest_with_reapply(kubejs_root: Path, relatives: Iterable[str]) -> bytes:
+    """現有紀錄加上「同意重新套用目前內容」；其他項目原樣保留，不寫入磁碟。"""
+    entries = _manifest_entries((kubejs_root / MANAGED_DIR / _MANIFEST).read_bytes())
+    for relative in relatives:
+        current = content_hash((kubejs_root / relative).read_bytes())
+        entries[relative]["reapply"] = _consent(kubejs_root, current)
+    return _dump_manifest(entries)
+
+
+def manifest_keeping(
+    before: bytes | None, deployed: bytes, relatives: Iterable[str]
+) -> tuple[bytes | None, frozenset[str]]:
+    """部署前的紀錄，加上指定檔案在這次部署的項目。
+
+    回傳紀錄內容與它引用的原始檔雜湊；沒有項目要加入時原樣回傳部署前的紀錄。
+    """
+    added = _manifest_entries(deployed)
+    kept = {name: added[name] for name in relatives if name in added}
+    if not kept:
+        return before, frozenset()
+    entries = dict(sorted({**_manifest_entries(before), **kept}.items()))
+    originals = {entry["original_sha256"] for entry in entries.values()}
+    return _dump_manifest(entries), frozenset(originals - {None})
+
+
+def same_entries(manifest: bytes, other: bytes) -> set[str]:
+    """兩份紀錄裡項目完全相同的檔案。"""
+    entries = _manifest_entries(other)
+    return {n for n, e in _manifest_entries(manifest).items() if entries.get(n) == e}
+
+
+def _consent(kubejs_root: Path, current: str) -> dict[str, str]:
+    """只認這個實例資料夾裡的這一版內容；複製到別處或再被修改都不算。"""
+    instance = os.path.normcase(kubejs_root.resolve())
+    return {
+        "sha256": current,
+        "instance_sha256": content_hash(instance.encode("utf-8", "surrogatepass")),
+    }
 
 
 def managed_status(
@@ -179,26 +222,41 @@ def managed_status(
 def restore_managed_files(
     kubejs_root: Path, managed: Mapping[str, ManagedFile]
 ) -> dict[str, RestoredFile]:
-    """把模組包現有的受管檔案還原成來源內容（只在記憶體中）；已不存在的檔案不列入。"""
+    """把模組包現有的受管檔案還原成來源內容（只在記憶體中）；已不存在的檔案不列入。
+
+    檔案存在卻讀不到時拋出 ``ManagedKubejsError``：無法確認有沒有手動修改。
+    """
     restored: dict[str, RestoredFile] = {}
     for relative, entry in managed.items():
         path = kubejs_root / relative
         if not path.is_file():
             continue
-        current = path.read_bytes()
-        restore = _restore_script if entry.keys is None else _restore_lang
-        restored[relative] = restore(current, entry)
+        try:
+            current = path.read_bytes()
+        except OSError as exc:
+            raise ManagedKubejsError(f"讀不到先前部署的檔案：{path}（{exc}）") from exc
+        if entry.keys is None:
+            allowed = entry.reapply == _consent(kubejs_root, content_hash(current))
+            restored[relative] = _restore_script(current, entry, allowed=allowed)
+        else:
+            restored[relative] = _restore_lang(current, entry)
     return restored
 
 
-def _restore_script(current: bytes, entry: ManagedFile) -> RestoredFile:
+def _restore_script(
+    current: bytes, entry: ManagedFile, *, allowed: bool
+) -> RestoredFile:
     """來源一律是寫入前的原始檔，不猜測現有內容是否含譯文。
 
     改寫過的譯文無法可靠辨認，猜錯會把譯文當成原文並覆蓋手動修改；換回原文也可能是刻意不要
-    譯文。所以只要內容不是本工具寫入的，就視為手動修改。
+    譯文。所以只要內容不是本工具寫入的，就視為手動修改；例外是使用者同意重新套用的那一版。
     """
     digest = content_hash(current)
-    return RestoredFile(entry.original, digest, manual_file=digest != entry.sha256)
+    if digest == entry.sha256:
+        return RestoredFile(entry.original, digest)
+    return RestoredFile(
+        entry.original, digest, manual_file=not allowed, reapply_allowed=allowed
+    )
 
 
 def _restore_lang(current: bytes, entry: ManagedFile) -> RestoredFile:
@@ -243,9 +301,11 @@ __all__ = [
     "dump_lang",
     "load_managed_files",
     "managed_status",
-    "manifest_without",
+    "manifest_keeping",
+    "manifest_with_reapply",
     "parse_managed_files",
     "restore_managed_files",
+    "same_entries",
     "value_hash",
     "write_managed_files",
 ]

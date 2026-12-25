@@ -1134,14 +1134,15 @@ def _restage_managed_files(
     managed: dict[str, ManagedFile] = {}
     for relative, entry in pack.managed.items():
         restored = pack.restored.get(relative)
-        if restored is None:
-            # 檔案已被刪除：保留紀錄，之後被放回來時才認得出是本工具寫的內容
+        entry = _without_expired_consent(entry, restored)
+        if restored is None or restored.manual_file:
+            # 檔案已被刪除時也保留紀錄，之後被放回來時才認得出是本工具寫的內容
             managed[relative] = entry
             continue
-        if restored.manual_file:
-            managed[relative] = entry
-            continue
-        if relative not in considered:
+        if relative not in considered or (
+            restored.reapply_allowed and relative not in written
+        ):
+            # 已同意重新套用、但還沒有譯文的腳本：內容已是原文，紀錄留著才認得出之後的修改
             managed[relative] = entry
             report.managed_untouched.append(f"kubejs/{relative}")
             continue
@@ -1149,10 +1150,7 @@ def _restage_managed_files(
             pack, relative, entry, written.get(relative) or {}
         )
         if relative not in written:
-            path = stage / "kubejs" / relative
-            path.parent.mkdir(parents=True, exist_ok=True)
-            content = b"{}\n" if restored.content is None else restored.content
-            path.write_bytes(content)
+            content = _stage_restored_file(stage / "kubejs" / relative, restored)
             if restored.manual_keys:
                 managed[relative] = ManagedFile(
                     content_hash(content),
@@ -1168,6 +1166,15 @@ def _restage_managed_files(
             )
             keys = {**remembered, **keys}
         managed[relative] = ManagedFile(content_hash(output), original, keys)
+    _note_managed_changes(report, progress)
+    if managed or pack.managed:
+        # 沒有剩餘項目時也要寫出空的紀錄，取代模組包裡的舊紀錄
+        write_managed_files(stage / "kubejs", managed)
+
+
+def _note_managed_changes(
+    report: PackOutputReport, progress: Callable[[str], None] | None
+) -> None:
     if report.managed_removed:
         _note(
             progress,
@@ -1179,9 +1186,23 @@ def _restage_managed_files(
             f"ℹ️ {len(report.managed_untouched):,} 個先前部署的檔案本次沒有可輸出的內容，"
             "維持模組包現狀：" + ", ".join(report.managed_untouched[:5]),
         )
-    if managed or pack.managed:
-        # 沒有剩餘項目時也要寫出空的紀錄，取代模組包裡的舊紀錄
-        write_managed_files(stage / "kubejs", managed)
+
+
+def _stage_restored_file(path: Path, restored: RestoredFile) -> bytes:
+    """把還原後的來源內容放進輸出；來源原本沒有的語系檔以空物件代表。"""
+    content = b"{}\n" if restored.content is None else restored.content
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(content)
+    return content
+
+
+def _without_expired_consent(
+    entry: ManagedFile, restored: RestoredFile | None
+) -> ManagedFile:
+    """檔案消失或已不是使用者同意的那一版：同意到此為止，之後換回去也要重新確認。"""
+    if restored is not None and restored.reapply_allowed:
+        return entry
+    return replace(entry, reapply=None)
 
 
 def _remembered_keys(entry: ManagedFile, restored: RestoredFile) -> dict[str, str]:

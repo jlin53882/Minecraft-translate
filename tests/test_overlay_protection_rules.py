@@ -170,6 +170,187 @@ def test_reapply_refuses_unmodified_and_later_changed_scripts(pack: OverlayPack)
     assert pack.snapshot() == before
 
 
+def _reapply(pack: OverlayPack) -> Path:
+    """把部署過的腳本換回原文，並同意重新套用。"""
+    pack.write(SCRIPT, SCRIPT_TEXT)
+    plan = plan_script_reapply(pack.root, [SCRIPT])
+    return apply_script_reapply(plan, pack.tmp / "backups")
+
+
+def test_consent_does_not_cover_an_edit_made_afterwards(pack: OverlayPack):
+    """同意之後又改檔並重新掃描：新內容要保留，之後換回原文也不再沿用舊同意。"""
+    pack.deploy()
+    _reapply(pack)
+    edited = SCRIPT_TEXT + "// 同意之後的修改\n"
+    pack.write(SCRIPT, edited)
+    for _round in range(2):
+        pack.scan()
+        pack.deploy()
+        assert pack.report.manual_kept == [SCRIPT]
+        assert pack.script() == edited
+
+    pack.write(SCRIPT, SCRIPT_TEXT)
+    pack.scan()
+    pack.deploy()
+    assert pack.report.manual_kept == [SCRIPT]
+    assert pack.script() == SCRIPT_TEXT
+
+
+def test_consent_is_used_once(pack: OverlayPack):
+    """成功套用後恢復保護：再換回原文又算手動修改。"""
+    pack.deploy()
+    _reapply(pack)
+    pack.scan()
+    pack.deploy()
+    assert "好提示" in pack.script()
+    pack.write(SCRIPT, SCRIPT_TEXT)
+    pack.deploy()
+    assert pack.report.manual_kept == [SCRIPT]
+    assert pack.script() == SCRIPT_TEXT
+
+
+def test_consent_waits_for_a_translation(pack: OverlayPack):
+    """同意後本次沒有譯文：同意留到有譯文時；期間改過檔案就恢復保護。"""
+    pack.deploy()
+    _reapply(pack)
+    pack.translate({"Good tip": "Good tip"})
+    pack.deploy()
+    assert pack.script() == SCRIPT_TEXT
+    kept = pack.snapshot()
+
+    pack.translate({"Good tip": "新提示"})
+    backup = pack.deploy()
+    assert "新提示" in pack.script()
+    rollback_overlay_deployment(backup, pack.root)
+    assert pack.snapshot() == kept
+
+    edited = SCRIPT_TEXT + "// 修改\n"
+    pack.write(SCRIPT, edited)
+    pack.scan()
+    pack.deploy()
+    assert pack.report.manual_kept == [SCRIPT]
+    assert pack.script() == edited
+
+
+def test_consent_ends_when_the_script_disappears(pack: OverlayPack):
+    pack.deploy()
+    _reapply(pack)
+    (pack.root / SCRIPT).unlink()
+    pack.translate({"Good tip": "Good tip"})
+    pack.deploy()
+    assert pack.report.managed_deleted == [SCRIPT]
+    assert not (pack.root / SCRIPT).exists()
+    pack.write(SCRIPT, SCRIPT_TEXT)
+    pack.translate({"Good tip": "新提示"})
+    pack.deploy()
+    assert pack.report.manual_kept == [SCRIPT]
+    assert pack.script() == SCRIPT_TEXT
+
+
+def test_consent_survives_a_failed_deployment(pack: OverlayPack):
+    """部署失敗並回復後，內容仍是同意過的那一版，可以直接重試。"""
+    pack.deploy()
+    _reapply(pack)
+    pack.translate({"Good tip": "新提示"})
+    before = pack.snapshot()
+
+    def fail(target: str) -> None:
+        if target == SCRIPT:
+            raise OSError("disk")
+
+    plan = plan_overlay_deployment(pack.export(), pack.root)
+    with pytest.raises(OverlayDeployError, match="已回復到部署前"):
+        apply_overlay_deployment(plan, pack.tmp / "backups", on_file=fail)
+    assert pack.snapshot() == before
+    pack.deploy()
+    assert "新提示" in pack.script()
+
+
+def test_edit_between_export_and_deployment_after_consent(pack: OverlayPack):
+    pack.deploy()
+    _reapply(pack)
+    overlay = pack.export()
+    plan = plan_overlay_deployment(overlay, pack.root)
+    pack.write(SCRIPT, SCRIPT_TEXT + "// 輸出後的修改\n")
+    before = pack.snapshot()
+    with pytest.raises(OverlayDeployError):
+        apply_overlay_deployment(plan, pack.tmp / "backups")
+    assert plan_overlay_deployment(overlay, pack.root).conflicts == (SCRIPT,)
+    assert pack.snapshot() == before
+
+
+def test_consent_is_not_carried_to_another_instance(pack: OverlayPack):
+    """同意記在該實例；整個資料夾複製到別處時要重新確認。"""
+    pack.deploy()
+    _reapply(pack)
+    pack.root = Path(shutil.copytree(pack.root, pack.tmp / "copied"))
+    pack.deploy()
+    assert pack.report.manual_kept == [SCRIPT]
+    assert pack.script() == SCRIPT_TEXT
+
+
+def _preview_with_an_edited_script(pack: OverlayPack):
+    """手改過、本次又沒有候選譯文的腳本；其他檔案仍有內容要部署。"""
+    pack.deploy()
+    pack.write(SCRIPT, pack.script() + "// 修改 A\n")
+    pack.translate({"Good tip": "Good tip", "Alpha": "新甲"})
+    overlay = pack.export()
+    assert pack.report.manual_kept == [SCRIPT]
+    plan = plan_overlay_deployment(overlay, pack.root)
+    assert plan.pending
+    assert SCRIPT not in [change.target for change in plan.changes]
+    assert plan_overlay_deployment(overlay, pack.root).plan_id == plan.plan_id
+    return overlay, plan
+
+
+@pytest.mark.parametrize("deleted", [False, True])
+def test_script_without_candidates_changed_after_the_preview(
+    pack: OverlayPack, *, deleted: bool
+):
+    """預覽時是修改 A，套用前變成 B 或消失：舊預覽要拒絕，重新預覽才可套用。"""
+    overlay, plan = _preview_with_an_edited_script(pack)
+    if deleted:
+        (pack.root / SCRIPT).unlink()
+    else:
+        pack.write(SCRIPT, pack.script() + "// 修改 B\n")
+    before = pack.snapshot()
+    with pytest.raises(OverlayDeployError, match="又被改過"):
+        apply_overlay_deployment(plan, pack.tmp / "backups")
+    assert pack.snapshot() == before
+
+    again = plan_overlay_deployment(overlay, pack.root)
+    assert again.plan_id != plan.plan_id
+    apply_overlay_deployment(again, pack.tmp / "backups")
+    assert pack.snapshot().get(SCRIPT) == before.get(SCRIPT)
+    assert pack.lang()["demo.a"] == "新甲"
+
+
+def test_unreadable_script_stops_export_and_deployment(
+    pack: OverlayPack, monkeypatch: pytest.MonkeyPatch
+):
+    overlay, plan = _preview_with_an_edited_script(pack)
+    before = pack.snapshot()
+    read = Path.read_bytes
+    denied = []
+
+    def deny(self: Path) -> bytes:
+        if self == pack.root / SCRIPT:
+            denied.append(self)
+            raise PermissionError("locked")
+        return read(self)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_bytes", deny)
+        with pytest.raises(OverlayDeployError, match="讀不到"):
+            apply_overlay_deployment(plan, pack.tmp / "backups")
+        with pytest.raises(OverlayDeployError, match="讀不到"):
+            plan_overlay_deployment(overlay, pack.root)
+        with pytest.raises(OverlayDeployError, match="讀不到"):
+            plan_script_reapply(pack.root, [SCRIPT])
+    assert denied
+    assert pack.snapshot() == before
+
+
 def test_reapply_and_status_from_the_command_line(pack: OverlayPack, capsys):
     pack.deploy()
     pack.write(SCRIPT, SCRIPT_TEXT)
