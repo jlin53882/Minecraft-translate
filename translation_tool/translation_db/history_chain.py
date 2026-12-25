@@ -1,0 +1,51 @@
+"""判斷譯文列在「改過又還原」之後，是否回到某一次寫入剛完成時的狀態。
+
+修訂序號只會往前，還原後的內容雖然相同，序號也是新的。這裡沿著還原紀錄逐步往回走，
+每一步都要有對應的歷史紀錄且序號相接；少一筆就視為無法證明，由呼叫端拒絕還原。
+只比對文字與審核狀態不夠：別人改成其他內容再改回來，看起來也會一樣。
+"""
+
+from __future__ import annotations
+
+import re
+import sqlite3
+
+_REVERT_NOTE = re.compile(r"(?:批次)?還原(?:審核標記)? #(\d+)")
+
+
+def is_state_after(
+    conn: sqlite3.Connection,
+    entry_id: int,
+    source: int,
+    current_revision: int,
+    target_revision: int,
+    *,
+    manual_source: int,
+) -> bool:
+    """目前的列是否等同 ``target_revision`` 剛寫入時的狀態。
+
+    ``manual_source`` 是歷史紀錄沒有記來源時代表的來源。
+    """
+    revision = current_revision
+    while revision != target_revision:
+        # 修訂序號全庫遞增，還原後的序號一定比較大；往回走到目標之前就代表對不上
+        if revision < target_revision:
+            return False
+        undo = conn.execute(
+            "SELECT note FROM history WHERE entry_id=? AND COALESCE(source_id, ?)=? "
+            "AND new_revision=? AND action IN ('revert', 'batch_revert')",
+            (entry_id, manual_source, source, revision),
+        ).fetchone()
+        match = _REVERT_NOTE.fullmatch(undo[0] or "") if undo else None
+        if match is None:
+            return False
+        # 還原成功代表當時的狀態等同被還原的那次寫入，所以現在等同那次寫入之前
+        undone = conn.execute(
+            "SELECT prev_revision FROM history WHERE id=? AND entry_id=? "
+            "AND COALESCE(source_id, ?)=?",
+            (int(match[1]), entry_id, manual_source, source),
+        ).fetchone()
+        if undone is None or undone[0] is None or undone[0] >= revision:
+            return False
+        revision = undone[0]
+    return True

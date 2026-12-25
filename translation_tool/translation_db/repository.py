@@ -76,6 +76,7 @@ from translation_tool.translation_db.cross_version_review import (
     CrossVersionReviewMixin,
 )
 from translation_tool.translation_db.duplicate_cleanup import DuplicateCleanupMixin
+from translation_tool.translation_db.history_chain import is_state_after
 from translation_tool.translation_db.history_retention import (
     HISTORY_RETENTION_LIMIT,
     prune_history_for_entries,
@@ -3752,7 +3753,9 @@ class TranslationDB(
                     or cur[0] != new_text
                     or cur[1] != new_checker
                     or cur[2] != new_status
-                    or cur[3] != new_revision
+                    or not self._is_state_after(
+                        conn, eid, SRC_MANUAL, cur[3], new_revision
+                    )
                 ):
                     skipped += 1
                     continue
@@ -4255,7 +4258,7 @@ class TranslationDB(
                 "SELECT id, batch, at, actor, action, old_zh_tw, new_zh_tw, note, "
                 f"prev_manual, {history_review_sql}, {history_revision_sql}, "
                 f"{history_source_sql} "
-                f"FROM history WHERE entry_id=? ORDER BY id DESC LIMIT {HISTORY_RETENTION_LIMIT}",
+                f"FROM history WHERE entry_id=? ORDER BY id DESC LIMIT {HISTORY_RETENTION_LIMIT + 1}",
                 (entry_id,),
             )
         ]
@@ -4519,7 +4522,13 @@ class TranslationDB(
                 "WHERE entry_id=? AND source=?",
                 (entry_id, source),
             ).fetchone()
-            if cur is None or cur[0] != zh_tw or cur[1] != new_revision:
+            if (
+                cur is None
+                or cur[0] != zh_tw
+                or not self._is_state_after(
+                    conn, entry_id, source, cur[1], new_revision
+                )
+            ):
                 continue
             conn.execute(
                 "UPDATE translation SET review_status=? WHERE entry_id=? AND source=?",
@@ -4982,6 +4991,24 @@ class TranslationDB(
                 raise ValueError("目前譯文已變動，請重新整理後再審核")
         return done
 
+    @staticmethod
+    def _is_state_after(
+        conn: sqlite3.Connection,
+        entry_id: int,
+        source: int,
+        current_revision: int,
+        target_revision: int | None,
+    ) -> bool:
+        """這一列是否仍是（或已逐步還原回）``target_revision`` 剛寫入時的狀態。"""
+        return target_revision is not None and is_state_after(
+            conn,
+            entry_id,
+            source,
+            current_revision,
+            target_revision,
+            manual_source=SRC_MANUAL,
+        )
+
     def revert(self, history_id: int, *, whole_batch: bool = True) -> int:
         """依 history 記錄還原單筆或整批變更，並回傳實際還原的條目數。"""
         row = self._one("SELECT batch, action FROM history WHERE id=?", (history_id,))
@@ -5026,7 +5053,9 @@ class TranslationDB(
                     ).fetchone()
                     if current is None or current[0] != new_text:
                         continue
-                    if new_revision is not None and current[3] != new_revision:
+                    if new_revision is not None and not self._is_state_after(
+                        conn, eid, source_id, current[3], new_revision
+                    ):
                         continue
                     if current[1] != new_checker or current[2] != new_review:
                         continue
@@ -5122,9 +5151,9 @@ class TranslationDB(
                 if cur is None or cur[0] != new_tw:
                     continue  # 之後又被改過，不覆蓋
                 if new_revision is not None:
-                    # Revision is globally monotonic, so A→B→C→B cannot make an
-                    # old history record appear current again.
-                    if cur[3] != new_revision:
+                    # 序號全庫遞增，A→B→C→B 不會讓舊紀錄看起來又是最新；
+                    # 只有逐步還原回來、紀錄相接的才算同一個狀態。
+                    if not self._is_state_after(conn, eid, rsrc, cur[3], new_revision):
                         continue
                 else:
                     # Legacy histories have no revision. Require no later known

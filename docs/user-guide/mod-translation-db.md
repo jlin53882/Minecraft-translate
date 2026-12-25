@@ -12,7 +12,7 @@
 | `entry` | 某遊戲版本中的一個可翻譯項目：`(kind, mc_version, mod_id, key) → en_us`。`kind` 包含 `lang`、`patchouli`、`guide`、`advancement`、`kubejs_lang`、`kubejs_script`、`ftb_quest_lang` 與 `ftb_quests`；後四種保留 KubeJS／FTB Quests 的獨立來源身分。另有衍生欄位 `qflags`：該條目目前符合的品質狀態（每個狀態一個位元），供品質篩選沿索引分頁 |
 | `translation` | 掛在 entry 上的譯文，每個來源最多一筆（唯一：`entry_id + source`）；`review_status`（`unreviewed`／`reviewed`／`legacy_unknown`）與來源各自獨立，任何來源都可標為已審核；非人工來源沒有狀態時視為未審核 |
 | `effective` | 每個 entry 依已審核狀態與來源優先序選出的生效譯文，並帶出人工審核狀態；寫入時維護，讀取不必重算。另有三個由觸發器維護的衍生欄位：`mc_version`（條目版本）、`diff`（「版本不同」）、`upd`（生效來源那一筆譯文的 `updated_at`） |
-| `history` | 手動儲存、人工審核、批次取代、AI 舊譯文重翻與還原的異動記錄（保存舊人工譯文、checker、審核狀態及修訂序號；同步版本共用 `batch`）；一般每個條目只保留最新 5 筆，尚未完成 JSON 對帳的 `smart_review_apply` marker 會暫時保留，對帳完成後才可被清理 |
+| `history` | 手動儲存、人工審核、批次取代、AI 舊譯文重翻與還原的異動記錄（保存舊人工譯文、checker、審核狀態及修訂序號；同步版本共用 `batch`）；一般每個條目只保留最新 5 筆，另外保留最近一次人工審核，尚未完成 JSON 對帳的 `smart_review_apply` marker 會暫時保留，對帳完成後才可被清理 |
 | `src_change` | 「鍵值相同但原文已變動」的歷史記錄（記錄何時偵測到，不影響查詢） |
 | `variant_history` | 其他原文的人工操作記錄（儲存、沿用、審核、解除審核、還原）；隨其他原文一起刪除，清理時存進快照、還原時寫回，路徑別名合併不併入保留條目的記錄（還原合併批次可找回） |
 | `entry_variant`、`variant_translation` | 同一個條目的**其他原文**及其譯文（結構與 `entry`、`translation` 同形，`entry.en_us` 仍是主原文）。掃描與 AI 寫回遇到原文變動時寫入，資料庫升級時也會把既有的原文變動紀錄登記進來；只供一鍵流水線與機器翻譯頁的查詢使用（含語系合併與指南流水線），條目校對頁的條目詳情與「其他原文」頁籤列出（沒有譯文的其他原文旁有「沿用目前譯文」按鈕，見下方），不參與統計；資料庫清理刪除條目、路徑別名合併時，其他原文與譯文跟著條目一起快照、還原與併入（合併時同一份其他原文、同一來源的譯文不同，以保留的條目為準，還原合併批次可找回被合併條目的那筆）。流水線開啟跨版本沿用時，其他版本原文相同的條目也查得到它 |
@@ -372,7 +372,7 @@ SHA-256 驗證目前來源仍是掃描時的檔案；來源遺失、內容變動
 
 Schema v3 增加每個來源譯文的首次匯入時間與單調修訂序號，以及 history 的前後修訂快照。升級 v1 會先依序建立 v2 與 v3 備份；升級 v2 會先建立 `*.pre-schema-v3-<時間戳>.bak`。舊資料的 `translation.created_at` 保留為 `NULL`，不推測匯入時間。migration 在單一交易中完成；唯讀開啟舊資料庫不執行 migration，時間欄位會顯示未知。備份檔應和資料庫一樣納入使用者自己的備份政策。
 
-Schema v9 將 `history` 的一般保留政策固定為「每個條目最新 5 筆」。既有資料庫第一次可寫開啟時會在同一個 migration 交易中清理超出的舊記錄，並先建立 `*.pre-schema-v9-<時間戳>.bak`；之後每次寫入交易只重新整理本次有新增歷史的條目。Schema v10 新增 `history.projection_state`：JSON 尚未確認的 `smart_review_apply` marker 會標為 `pending`，不受五筆清理影響；JSON 成功回寫或對帳後改為 `projected`，之後才會依一般政策清理。從 v8 升級時，舊資料沒有投影狀態可供判斷，既有 `smart_review_apply` 會先保守標為 `pending`，待讀取對帳確認後才允許清理，避免 migration 刪掉故障復原證據。被刪除的舊記錄不再能從條目頁還原，這是為了限制資料庫成長；若需要完整稽核或長期還原，請保留 migration 備份。
+Schema v9 將 `history` 的一般保留政策固定為「每個條目最新 5 筆，另外保留最近一次人工審核」。既有資料庫第一次可寫開啟時會在同一個 migration 交易中清理超出的舊記錄，並先建立 `*.pre-schema-v9-<時間戳>.bak`；之後每次寫入交易只重新整理本次有新增歷史的條目。Schema v10 新增 `history.projection_state`：JSON 尚未確認的 `smart_review_apply` marker 會標為 `pending`，不受五筆清理影響；JSON 成功回寫或對帳後改為 `projected`，之後才會依一般政策清理。從 v8 升級時，舊資料沒有投影狀態可供判斷，既有 `smart_review_apply` 會先保守標為 `pending`，待讀取對帳確認後才允許清理，避免 migration 刪掉故障復原證據。被刪除的舊記錄不再能從條目頁還原，這是為了限制資料庫成長；若需要完整稽核或長期還原，請保留 migration 備份。
 
 兩個程序同時開啟舊版資料庫時，版本以取得寫鎖後重新讀到的為準：後到的程序若看到別人已完成該版 migration，就放棄本次升級並刪除自己剛建立的備份，不會重跑回填（例如把人工審核蓋回 `legacy_unknown`），也不會留下重複備份。
 
