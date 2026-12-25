@@ -2,7 +2,8 @@
 
     python tools/compare_pack_output.py <舊成品> <新成品> [--csv 明細.csv] [--json 摘要.json]
 
-結束碼：0 沒有失去中文或格式標記改變；1 有，需要確認；2 無法比對（檔案損壞、讀不到，或沒有可比對的檔案）。
+語系檔逐鍵比對；腳本與任務檔逐段比對字串，指南等文字檔逐行比對。段數不同而對不起來的檔案列為「無法逐段比對」。
+結束碼：0 沒有失去中文、格式標記改變或無法逐段比對；1 有，需要確認；2 無法比對（檔案損壞、讀不到，或其中一份沒有任何中文）。
 只比較檔案內容，不代表遊戲實際載入的結果。
 """
 
@@ -11,6 +12,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import re
 import sys
 import zipfile
 import zlib
@@ -29,7 +31,20 @@ FORMAT = "格式標記改變"
 REMOVED = "移除"
 CHANGED = "改變"
 ADDED = "新增"
-BLOCKING = (LOST, FORMAT)
+UNSURE = "無法逐段比對"
+BLOCKING = (LOST, FORMAT, UNSURE)
+KINDS = (LOST, FORMAT, UNSURE, REMOVED, CHANGED, ADDED)
+
+# 腳本、任務檔與 JSON 的文字都在引號內，其他文字檔以行為單位
+_QUOTED_SUFFIXES = (".js", ".ts", ".snbt", ".json", ".json5")
+_QUOTED = re.compile(
+    r"""'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`""", re.DOTALL
+)
+# 部署紀錄與輸出標記不是譯文
+_RECORDS = (".minecraft-translate/", ".minecraft-translate-overlay.json")
+
+
+_Row = tuple[str, str, str, str, str]
 
 
 class CompareError(ValueError):
@@ -55,6 +70,8 @@ def _load(source: Path) -> tuple[dict[tuple[str, str], str], dict[str, bytes]]:
     others: dict[str, bytes] = {}
     try:
         for name, data in _members(source):
+            if any(record in name for record in _RECORDS):
+                continue
             if not name.lower().endswith("/zh_tw.json") or "/lang/" not in name.lower():
                 others[name] = data
                 continue
@@ -74,8 +91,10 @@ def _load(source: Path) -> tuple[dict[tuple[str, str], str], dict[str, bytes]]:
                 )
     except (OSError, zipfile.BadZipFile, zlib.error, NotImplementedError) as exc:
         raise CompareError(f"成品無法讀取：{source}（{exc}）") from exc
-    if not entries and not others:
-        raise CompareError(f"成品沒有任何檔案：{source}")
+    if not any(map(contains_cjk, entries.values())) and not any(
+        contains_cjk(_text(data)) for data in others.values()
+    ):
+        raise CompareError(f"成品沒有任何中文內容：{source}")
     return entries, others
 
 
@@ -87,7 +106,37 @@ def _text(data: bytes) -> str:
         return ""
 
 
-def compare(old: Path, new: Path) -> list[tuple[str, str, str, str, str]]:
+def _segments(name: str, data: bytes) -> list[str]:
+    text = _text(data)
+    if name.lower().endswith(_QUOTED_SUFFIXES):
+        return _QUOTED.findall(text)
+    return text.splitlines()
+
+
+def _kind(before: str, after: str) -> str:
+    if contains_cjk(before) and not contains_cjk(after):
+        return LOST
+    return FORMAT if format_tokens(before) != format_tokens(after) else CHANGED
+
+
+def _compare_file(name: str, old: bytes, new: bytes) -> list[_Row]:
+    """同一個文字檔的差異；沒有中文的檔案只列一筆「改變」。"""
+    if not contains_cjk(_text(old)):
+        return [(CHANGED, name, "", "", "")]
+    before, after = _segments(name, old), _segments(name, new)
+    if len(before) != len(after):
+        lost = sum(map(contains_cjk, before)) > sum(map(contains_cjk, after))
+        note = [f"{len(part):,} 段" for part in (before, after)]
+        return [(LOST if lost else UNSURE, name, "", *note)]
+    rows = [
+        (_kind(a, b), name, f"第 {index} 段", a, b)
+        for index, (a, b) in enumerate(zip(before, after, strict=True), 1)
+        if a != b
+    ]
+    return rows or [(CHANGED, name, "", "", "")]
+
+
+def compare(old: Path, new: Path) -> list[_Row]:
     """逐鍵、逐檔列出差異：（分類, 檔案, 鍵, 舊內容, 新內容）。"""
     old_entries, old_files = _load(old)
     new_entries, new_files = _load(new)
@@ -98,26 +147,22 @@ def compare(old: Path, new: Path) -> list[tuple[str, str, str, str, str]]:
             continue
         if before is None:
             kind = ADDED
-        elif contains_cjk(before) and not contains_cjk(after or ""):
-            kind = LOST
         elif after is None:
-            kind = REMOVED
-        elif format_tokens(before) != format_tokens(after):
-            kind = FORMAT
+            kind = LOST if contains_cjk(before) else REMOVED
         else:
-            kind = CHANGED
+            kind = _kind(before, after)
         rows.append((kind, name, key, before or "", after or ""))
     for name in sorted(old_files.keys() | new_files.keys()):
         old_data, new_data = old_files.get(name), new_files.get(name)
         if old_data == new_data:
             continue
         if old_data is None:
-            kind = ADDED
-        elif contains_cjk(_text(old_data)) and not contains_cjk(_text(new_data or b"")):
-            kind = LOST
+            rows.append((ADDED, name, "", "", ""))
+        elif new_data is None:
+            kind = LOST if contains_cjk(_text(old_data)) else REMOVED
+            rows.append((kind, name, "", "", ""))
         else:
-            kind = REMOVED if new_data is None else CHANGED
-        rows.append((kind, name, "", "", ""))
+            rows.extend(_compare_file(name, old_data, new_data))
     return rows
 
 
@@ -135,7 +180,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"❌ {exc}", file=sys.stderr)
         return 2
     counts = Counter(row[0] for row in rows)
-    summary = {kind: counts[kind] for kind in (LOST, FORMAT, REMOVED, CHANGED, ADDED)}
+    summary = {kind: counts[kind] for kind in KINDS}
     if args.csv:
         with args.csv.open("w", encoding="utf-8-sig", newline="") as handle:
             writer = csv.writer(handle)
