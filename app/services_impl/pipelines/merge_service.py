@@ -25,6 +25,7 @@ from translation_tool.core.lang_merger import (
 )
 from translation_tool.core.pipeline_content_audit import classify_other_output_assets
 from translation_tool.translation_db import DbSettings
+from translation_tool.translation_db.schema import DatabaseUnavailableError
 from translation_tool.utils.cancellation import TaskCancelled, raise_if_cancelled
 from translation_tool.utils.config_manager import load_config
 
@@ -240,6 +241,8 @@ def _merge_one_zip(
             if update.get("error"):
                 zip_errors.append(_soft_error_detail(update))
 
+    except DatabaseUnavailableError:
+        raise  # 後面的 ZIP 也會少掉資料庫譯文：整批停止
     except Exception as e:  # noqa: BLE001
         tb = traceback.format_exc()
         _session_log(

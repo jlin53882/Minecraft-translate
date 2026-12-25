@@ -71,6 +71,7 @@ flowchart TD
 
 ## 錯誤處理
 
+- 資料庫不能用：啟用 Mod DB 且有目標版本時，設定的檔案不見、被其他程式占用超過 30 秒、損壞、版本太新或讀不到，合併會停止並說明原因（`open_db_for_output`，`translation_db/settings.py`），不產生缺少資料庫譯文的結果；ZIP 清單在第一個 ZIP 就停止，既有輸出不變。等待期間可以取消。從未建立過資料庫時照常合併、不補譯。每次開啟後固定讀同一份資料（`hold_read_snapshot`），開啟之後的掃描或校對寫入不會混進來。
 - 輸入缺漏（來源、ZIP 清單或輸出目錄為空）：以 `show_snack` 提示，不啟動任務。
 - 應用程式關閉中無法啟動：還原按鈕與狀態晶片，並顯示提示。
 - 合併例外：`_run_merge_worker` 的 `except Exception` 先以 `session_task_scope` 綁定本頁 session，再以 `log_error` 寫入完整堆疊；畫面只顯示「類型: 訊息（完整堆疊已寫入後台 log）」（`add_log_unmirrored`），接著 `set_error()` → `finish()`，狀態晶片顯示「任務發生錯誤」。

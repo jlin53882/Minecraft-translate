@@ -746,7 +746,7 @@ def _run_directory_translation(
     )
     if touched_files:
         on_batch_flushed()
-    flush_write_back(db_ctx)
+    flush_write_back(db_ctx, final=result.status != "CANCELLED")
 
     processed = int(result.processed or 0)
     _record_planned_batches(result, planned_batches)

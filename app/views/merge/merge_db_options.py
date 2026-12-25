@@ -14,6 +14,7 @@ import flet as ft
 from app.services_impl.moddb_service import (
     DbSettings,
     load_db_settings,
+    missing_database_problem,
     summarize_database,
 )
 from app.ui import kit
@@ -199,6 +200,12 @@ class MergeDbOptions:
             choices=self._database_versions,
         )
 
+    def _unusable_problem(self) -> str:
+        """資料庫已設定卻不能用的原因；可以使用或從未建立時回傳空字串。"""
+        if self._summary is None:
+            return missing_database_problem(self._settings)
+        return str(self._summary.get("problem") or "")
+
     def _resolved_choice(self) -> tuple[str, str, str]:
         """Return (version, source, warning), validating against current DB contents."""
         if self._stale_override:
@@ -217,10 +224,12 @@ class MergeDbOptions:
                 return "", source, "全域未指定版本，本次略過資料庫補譯"
             return "", source, "未指定目標版本，本次略過資料庫補譯"
         if not self._database_versions:
+            # 保留目標版本：清成空白的話，執行端會當成「沒有指定版本」而照常產出
+            problem = self._unusable_problem()
+            if problem:
+                return target, source, f"資料庫不能用，無法補譯：{problem}"
             if self._summary is None:
                 return "", source, "尚未建立資料庫，本次略過補譯"
-            if self._summary.get("problem"):
-                return "", source, "目前資料庫無法使用，本次略過補譯"
             return "", source, "目前資料庫沒有有效版本，本次略過補譯"
         if target not in self._database_versions:
             label = "頁面指定版本" if source == "page" else "全域設定版本"
@@ -263,14 +272,15 @@ class MergeDbOptions:
         return target, warning
 
     def refresh_info(self) -> None:
-        """顯示資料庫狀態；沒建立或沒有版本時說明這次會略過補譯。"""
+        """顯示資料庫狀態；沒建立或沒有版本時說明會略過補譯，不能用時說明會停止。"""
         info = self._summary
-        if info is None:
+        problem = self._unusable_problem()
+        if problem:
+            self._database_missing = info is None
+            text = f"⚠ 資料庫不能用，無法補譯：{problem}"
+        elif info is None:
             self._database_missing = True
             text = "尚未建立資料庫：這次合併會略過資料庫補譯（到「Mod 資料庫」頁掃描後即可使用）。"
-        elif info.get("problem"):
-            self._database_missing = False
-            text = f"⚠ 資料庫無法使用：{info['problem']}（這次會略過補譯）"
         else:
             self._database_missing = False
             text = (

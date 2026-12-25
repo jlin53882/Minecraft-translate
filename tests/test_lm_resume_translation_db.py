@@ -16,10 +16,12 @@ from tests.test_lm_resume_e2e import (  # noqa: F401 - env 是 fixture
     run,
 )
 from translation_tool.core import lm_resume, lm_translator, lm_translator_db
-from translation_tool.translation_db import DbSettings
+from translation_tool.translation_db import DbSettings, TranslationDB
 
 
 def _settings(monkeypatch, *, path="", **kw):
+    if path:
+        TranslationDB(path).close()  # 指定的資料庫必須存在，否則任務不會開始
     monkeypatch.setattr(
         lm_translator_db,
         "load_db_settings",
@@ -146,6 +148,7 @@ def test_resolve_db_choice_returns_the_effective_choice(
 def test_database_choice_is_resolved_once_per_task(env, monkeypatch):  # noqa: F811
     """任務中途設定被改掉（設定是「下次任務才套用」）：checkpoint 仍記這次任務實際開的版本。"""
     reads = iter(["1.21.1"] + ["1.20.1"] * 50)
+    TranslationDB(env.tmp / "translation-db.sqlite").close()
 
     def changing_settings():
         return DbSettings(

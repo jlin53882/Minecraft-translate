@@ -8,7 +8,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from app.services_impl.moddb_service import open_database
+from app.services_impl.moddb_service import open_database_for_output
 from app.services_impl.moddb_translate_service import (
     TranslateOptions,
     run_moddb_translate_service,
@@ -187,7 +187,7 @@ def run_md_pipeline_service(
     db = None
     try:
         session.start()
-        db = open_database(create=not dry_run, readonly=dry_run)
+        db = open_database_for_output(create=not dry_run, readonly=dry_run)
         if db is None and not dry_run:
             raise RuntimeError("無法開啟目前設定的 ModDB")
         options = MdPipelineOptions(

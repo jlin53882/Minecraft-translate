@@ -1,11 +1,14 @@
 """translation_tool/core/lm_translator_db.py 模組。
 
 用途：目錄翻譯與 Mod 翻譯資料庫之間的銜接——查詢（資料庫 → 快取 → AI 的第一站）與
-翻譯結果寫回。資料庫不存在、未啟用或沒有指定版本時，所有函式都等同不存在，翻譯流程不受影響。
+翻譯結果寫回。資料庫從未建立、未啟用或沒有指定版本時，所有函式都等同不存在，翻譯流程不受影響；
+已啟用卻不能用時丟出例外，避免把資料庫已有的內容重新送去翻譯。
 """
 
 from __future__ import annotations
 
+import sqlite3
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -20,10 +23,17 @@ from translation_tool.translation_db import (
     TranslationResolver,
     WriteBackBuffer,
     load_db_settings,
-    open_db,
+    open_db_for_output,
     split_items_by_db,
 )
-from translation_tool.utils.log_unit import log_info
+from translation_tool.translation_db import settings as db_settings
+from translation_tool.translation_db.schema import (
+    DB_BUSY,
+    DatabaseUnavailableError,
+    sqlite_error_kind,
+)
+from translation_tool.utils.cancellation import raise_if_cancelled
+from translation_tool.utils.log_unit import log_info, log_warning
 
 
 @dataclass
@@ -86,7 +96,7 @@ def open_directory_db(
         )
         return None
     # LM 讀寫需要可寫連線，但這是任務快照，不可在開啟時覆寫資料庫共用 priority。
-    db = open_db(settings, create=False, sync_priority=False)
+    db = open_db_for_output(settings, sync_priority=False)
     if db is None:
         return None
     expected_path = settings.resolved_path().resolve()
@@ -159,11 +169,37 @@ def split_db_hits(
     return hits, rest
 
 
-def flush_write_back(ctx: DirectoryDbContext | None, label: str = "") -> None:
-    """把累積的翻譯結果寫回資料庫並記錄日誌。"""
+def flush_write_back(
+    ctx: DirectoryDbContext | None, label: str = "", *, final: bool = False
+) -> None:
+    """把累積的翻譯結果寫回資料庫並記錄日誌。
+
+    資料庫被占用時保留這批譯文，跟下一批一起寫入；``final=True`` 是最後一次，等待後仍寫不進去就丟出
+    :class:`DatabaseUnavailableError`，讓任務不會被當成已經全部寫回。
+    """
     if ctx is None or ctx.buffer is None:
         return
-    done = ctx.buffer.flush()
+    deadline = time.monotonic() + (db_settings.BUSY_WAIT_SEC if final else 0)
+    while True:
+        try:
+            done = ctx.buffer.flush()
+            break
+        except sqlite3.OperationalError as exc:
+            if sqlite_error_kind(exc) != DB_BUSY:
+                raise
+            waiting = ctx.buffer.pending_count
+            if not final:
+                log_warning(f"⚠️ 資料庫被占用，{waiting} 筆譯文保留到下一批再寫回")
+                return
+            if time.monotonic() < deadline:
+                raise_if_cancelled()
+                time.sleep(db_settings.BUSY_RETRY_SEC)
+                continue
+            raise DatabaseUnavailableError(
+                f"資料庫一直被占用，有 {waiting} 筆譯文沒有寫回；翻譯檔案已保存，"
+                "資料庫空出來後以相同設定重新執行，會從翻譯快取補寫",
+                DB_BUSY,
+            ) from exc
     if done.written or done.filled_other or done.variant_written:
         parts = []
         if done.written or done.filled_other:

@@ -64,7 +64,9 @@ from translation_tool.translation_db import (
     TranslationDB,
     VersionStat,
     load_db_settings,
+    missing_database_problem,
     open_db,
+    open_db_for_output,
 )
 from translation_tool.translation_db.content_identity import (
     content_mod_value,
@@ -190,10 +192,12 @@ __all__ = [
     "load_db_settings",
     "lookup_species",
     "lookup_species_name",
+    "missing_database_problem",
     "mods_in_pack",
     "mods_with_groups",
     "normalize_db_path",
     "open_database",
+    "open_database_for_output",
     "pack_format_hint",
     "pack_label",
     "pack_scope_options",
@@ -249,6 +253,13 @@ def open_database(
 ) -> TranslationDB | None:
     """依指定或目前設定開啟資料庫；唯讀查詢不建立、遷移或同步來源優先序。"""
     return open_db(settings or current_settings(), create=create, readonly=readonly)
+
+
+def open_database_for_output(
+    *, create: bool = False, readonly: bool = False
+) -> TranslationDB | None:
+    """會產生成品的流程依目前設定開啟資料庫；不能用時丟出說明原因的例外。"""
+    return open_db_for_output(current_settings(), create=create, readonly=readonly)
 
 
 @contextmanager
@@ -375,6 +386,8 @@ def summarize_database(settings: DbSettings | None = None) -> dict[str, Any] | N
     db = open_db(settings, create=False)
     if db is None:
         problem = _db_problem(settings)
+        if not problem and settings.resolved_path().is_file():
+            problem = f"資料庫目前無法開啟：{settings.resolved_path()}"
         return {"problem": problem} if problem else None
     try:
         stats = db.version_stats()

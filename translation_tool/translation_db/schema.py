@@ -1492,9 +1492,56 @@ def _install_schema_v3_objects(conn: sqlite3.Connection) -> None:
 DB_EMPTY = "empty"  # 沒有任何資料表（新檔案或 0 位元組的檔案）
 DB_VALID = "valid"  # 本功能的資料庫
 DB_FOREIGN = "foreign"  # 其他用途的 SQLite（或根本不是 SQLite）
+DB_BUSY = "busy"  # 被其他程式占用，暫時讀不到內容
+DB_DAMAGED = "damaged"  # SQLite 回報檔案內容損壞
+DB_UNREADABLE = "unreadable"  # 權限、磁碟等原因讀不到
 DB_NEWER = "newer"  # 本功能的資料庫，但 schema 版本比本程式新（不認識，不能碰）
 
 _ENTRY_COLUMNS = {"id", "kind", "mc_version", "mod_id", "key", "en_us"}
+
+
+# SQLite 主要錯誤碼（擴充碼取低 8 位元）；不在表內的錯誤代表檔案不是本功能的資料庫
+_SQLITE_ERROR_KINDS = {
+    3: DB_UNREADABLE,  # SQLITE_PERM
+    5: DB_BUSY,  # SQLITE_BUSY
+    6: DB_BUSY,  # SQLITE_LOCKED
+    8: DB_UNREADABLE,  # SQLITE_READONLY
+    10: DB_UNREADABLE,  # SQLITE_IOERR
+    11: DB_DAMAGED,  # SQLITE_CORRUPT
+    13: DB_UNREADABLE,  # SQLITE_FULL
+    14: DB_UNREADABLE,  # SQLITE_CANTOPEN
+    23: DB_UNREADABLE,  # SQLITE_AUTH
+}
+
+_UNUSABLE_REASONS = {
+    DB_FOREIGN: (
+        "不是 Mod 翻譯資料庫（可能是其他用途的 SQLite，或不是 SQLite 檔案；"
+        "為避免污染其他資料庫，不會初始化）"
+    ),
+    DB_NEWER: "資料庫版本較新（schema 比本程式新），請更新程式後再使用",
+    DB_BUSY: "資料庫正被其他程式或工作占用，請等它完成後再試",
+    DB_DAMAGED: "資料庫檔案已損壞，請改用備份",
+    DB_UNREADABLE: "讀不到資料庫檔案，請檢查檔案權限與磁碟空間",
+}
+
+
+class DatabaseUnavailableError(ValueError):
+    """資料庫不能使用；``kind`` 是 ``DB_*`` 分類，訊息可直接顯示給使用者。"""
+
+    def __init__(self, message: str, kind: str) -> None:
+        super().__init__(message)
+        self.kind = kind
+
+
+def sqlite_error_kind(exc: BaseException) -> str | None:
+    """SQLite 錯誤代表資料庫忙碌、損壞或讀不到時回傳分類，其他錯誤回傳 ``None``。"""
+    code = getattr(exc, "sqlite_errorcode", None)
+    return None if code is None else _SQLITE_ERROR_KINDS.get(code & 0xFF)
+
+
+def unusable_database_reason(kind: str) -> str:
+    """這種分類的資料庫不能使用的原因；可以使用時回傳空字串。"""
+    return _UNUSABLE_REASONS.get(kind, "")
 
 
 def classify_database(path: str | Path) -> str:
@@ -1506,8 +1553,8 @@ def classify_database(path: str | Path) -> str:
     uri = f"{Path(path).resolve().as_uri()}?mode=ro"
     try:
         conn = sqlite3.connect(uri, uri=True)
-    except sqlite3.Error:
-        return DB_FOREIGN
+    except sqlite3.Error as exc:
+        return sqlite_error_kind(exc) or DB_FOREIGN
     try:
         names = {
             r[0]
@@ -1525,8 +1572,9 @@ def classify_database(path: str | Path) -> str:
             return DB_FOREIGN
         # 版本也在唯讀階段判定：太新的資料庫在第一次可寫連線（會改 journal mode）之前就拒絕
         return DB_NEWER if stored_schema_version(conn) > SCHEMA_VERSION else DB_VALID
-    except sqlite3.Error:  # 不是 SQLite 檔案、meta 結構不同…… 都視為其他用途
-        return DB_FOREIGN
+    except sqlite3.Error as exc:
+        # 不是 SQLite 檔案、meta 結構不同…… 視為其他用途；被占用或損壞要分開說明
+        return sqlite_error_kind(exc) or DB_FOREIGN
     finally:
         conn.close()
 

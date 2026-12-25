@@ -16,7 +16,11 @@ from translation_tool.translation_db import (
     TranslationDB,
     WriteBackItem,
 )
-from translation_tool.translation_db.schema import SRC_AI, SRC_JAR_TW
+from translation_tool.translation_db.schema import (
+    SRC_AI,
+    SRC_JAR_TW,
+    DatabaseUnavailableError,
+)
 
 BOOK_KEY = "patchouli_books/guide/entries/intro.json#pages[0].text"
 
@@ -516,7 +520,7 @@ def test_changed_english_is_not_reused(run_env, tmp_path):
     assert lang["item.foo.db"] == "AI:From Database Text"
 
 
-def test_disabled_missing_version_or_missing_file_leaves_flow_untouched(
+def test_disabled_or_missing_version_leaves_flow_untouched_and_missing_file_stops(
     run_env, tmp_path
 ):
     inp, db_path, seen, settings = run_env
@@ -532,9 +536,10 @@ def test_disabled_missing_version_or_missing_file_leaves_flow_untouched(
 
     seen["ai_batches"].clear()
     settings(path=str(tmp_path / "absent.db"))
-    _run(inp, tmp_path)
+    with pytest.raises(DatabaseUnavailableError, match="找不到設定的資料庫檔案"):
+        _run(inp, tmp_path)
     assert not (tmp_path / "absent.db").exists()  # 翻譯流程不會憑空建立資料庫
-    assert "item.foo.db" in [p for b in seen["ai_batches"] for p in b]
+    assert not seen["ai_batches"]  # 不把資料庫已有的內容送去 AI
 
 
 def test_explicit_arguments_override_settings(run_env, tmp_path):
