@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import traceback
 
-from app.services_impl.moddb_service import open_database
+from app.services_impl.moddb_service import open_database_for_output
 from app.services_impl.moddb_translate_service import (
     TranslateOptions,
     run_moddb_translate_service,
@@ -94,7 +94,7 @@ def run_kubejs_ftb_pipeline_service(
         session.start()
         # 預覽必須從 SQLite 層使用唯讀連線；``create=False`` 只保證不新建
         # 檔案，並不能阻止初始化、索引或優先序同步在連線時寫入資料庫。
-        db = open_database(create=not dry_run, readonly=dry_run)
+        db = open_database_for_output(create=not dry_run, readonly=dry_run)
         if db is None and not dry_run:
             raise RuntimeError("無法開啟目前設定的 ModDB")
         options = PackPipelineOptions(

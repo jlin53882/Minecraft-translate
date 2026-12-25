@@ -28,6 +28,7 @@ from translation_tool.translation_db.schema import (
     SRC_AI,
     SRC_JAR_TW,
     SRC_MANUAL,
+    DatabaseUnavailableError,
 )
 
 
@@ -378,14 +379,14 @@ def test_zip_batch_keeps_database_identity_after_global_path_switch(
 
     opened_settings = []
     opened_readonly = []
-    real_open_db = lang_merge_db.open_db
+    real_open_db = lang_merge_db.open_db_for_output
 
-    def tracking_open_db(settings, *, create=False, readonly=False):
+    def tracking_open_db(settings, *, readonly=False):
         opened_settings.append(settings)
         opened_readonly.append(readonly)
-        return real_open_db(settings, create=create, readonly=readonly)
+        return real_open_db(settings, readonly=readonly)
 
-    monkeypatch.setattr(lang_merge_db, "open_db", tracking_open_db)
+    monkeypatch.setattr(lang_merge_db, "open_db_for_output", tracking_open_db)
     monkeypatch.setattr(merge_service, "ensure_pipeline_logging", lambda: None)
 
     class _FakeUIHandler:
@@ -920,7 +921,7 @@ def test_invalid_target_version_does_not_read_cross_version_entries(
 ):
     """即使啟用跨版本沿用，無效目標也不能建立 Resolver 或補譯。"""
     _settings(monkeypatch, db_path, version="1.19.4", cross_version=True)
-    opened = TranslationDB(db_path)
+    opened = TranslationDB(db_path, create=False, readonly=True)
     closed = []
     real_close = opened.close
 
@@ -929,7 +930,7 @@ def test_invalid_target_version_does_not_read_cross_version_entries(
         real_close()
 
     monkeypatch.setattr(opened, "close", close)
-    monkeypatch.setattr(lang_merge_db, "open_db", lambda *_a, **_kw: opened)
+    monkeypatch.setattr(lang_merge_db, "open_db_for_output", lambda *_a, **_kw: opened)
 
     def unexpected_resolver(*_args, **_kwargs):
         pytest.fail("無效目標版本不得建立 TranslationResolver")
@@ -942,7 +943,8 @@ def test_invalid_target_version_does_not_read_cross_version_entries(
 
 def test_empty_database_is_closed_and_skipped_without_a_resolver(monkeypatch, tmp_path):
     db_path = tmp_path / "empty.db"
-    empty_db = TranslationDB(db_path)
+    TranslationDB(db_path).close()
+    empty_db = TranslationDB(db_path, create=False, readonly=True)
     closed = []
     real_close = empty_db.close
 
@@ -952,7 +954,9 @@ def test_empty_database_is_closed_and_skipped_without_a_resolver(monkeypatch, tm
 
     monkeypatch.setattr(empty_db, "close", close)
     _settings(monkeypatch, db_path, version="1.21.1")
-    monkeypatch.setattr(lang_merge_db, "open_db", lambda *_a, **_kw: empty_db)
+    monkeypatch.setattr(
+        lang_merge_db, "open_db_for_output", lambda *_a, **_kw: empty_db
+    )
     monkeypatch.setattr(
         lang_merge_db,
         "TranslationResolver",
@@ -982,7 +986,7 @@ def test_database_path_mismatch_is_closed_and_skipped(monkeypatch, tmp_path):
 
     monkeypatch.setattr(opened, "close", close)
     _settings(monkeypatch, expected_path, version="1.21.1")
-    monkeypatch.setattr(lang_merge_db, "open_db", lambda *_a, **_kw: opened)
+    monkeypatch.setattr(lang_merge_db, "open_db_for_output", lambda *_a, **_kw: opened)
     monkeypatch.setattr(
         lang_merge_db,
         "TranslationResolver",
@@ -1013,14 +1017,11 @@ def test_stage2_invalid_target_keeps_pending_entries_unchanged(
     }
 
 
-@pytest.mark.parametrize("state", ["missing_database", "unset_version", "disabled"])
+@pytest.mark.parametrize("state", ["unset_version", "disabled"])
 def test_stage2_safely_continues_without_a_usable_database(
     tmp_path, monkeypatch, db_path, state
 ):
-    if state == "missing_database":
-        missing = tmp_path / "not-created.db"
-        _settings(monkeypatch, missing, version="1.21.1")
-    elif state == "unset_version":
+    if state == "unset_version":
         _settings(monkeypatch, db_path, version="")
     else:
         _settings(monkeypatch, db_path, version="1.21.1", merge_enabled=False)
@@ -1034,8 +1035,6 @@ def test_stage2_safely_continues_without_a_usable_database(
     assert not any(update.get("error") for update in updates)
     assert not (lang_output / "assets" / "foo" / "lang" / "zh_tw.json").exists()
     assert source.is_file()
-    if state == "missing_database":
-        assert not missing.exists()
 
 
 def test_stage2_fills_pending_from_database(tmp_path, monkeypatch, db_path):
@@ -1088,12 +1087,14 @@ def test_context_manager_closes_database(monkeypatch, db_path):
     assert (tw, pending, hits) == ({"item.foo.a": "鋼製外殼"}, {}, 1)
 
 
-def test_stage1_skips_when_database_not_created(tmp_path, monkeypatch):
-    """設定啟用、也有版本，但資料庫檔案不存在：略過，不建立檔案、合併照舊。"""
+def test_merge_stops_when_the_configured_database_is_missing(tmp_path, monkeypatch):
+    """設定指定的資料庫檔案不存在：兩個階段都停止，不建立檔案。"""
     missing = tmp_path / "never_created.db"
     _settings(monkeypatch, missing)
-    _tw, pending = _run_stage1(tmp_path)
-    assert "item.foo.a" in pending
+    with pytest.raises(DatabaseUnavailableError, match="找不到設定的資料庫檔案"):
+        _run_stage1(tmp_path)
+    with pytest.raises(DatabaseUnavailableError, match="找不到設定的資料庫檔案"):
+        list(merge_extracted_to_assets(tmp_path / "lang_output"))
     assert not missing.exists()
 
 

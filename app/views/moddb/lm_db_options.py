@@ -313,9 +313,14 @@ class LmDbOptions:
         frozen = replace(settings, enabled=True, path=path, version=target)
         warning = inherited_warning
         if self._summary is None:
-            warning = f"資料庫尚未建立（{path}）；本次會略過資料庫查詢／寫回"
+            missing = moddb_service.missing_database_problem(settings)
+            warning = (
+                f"{missing}；執行時會停止"
+                if missing
+                else f"資料庫尚未建立（{path}）；本次會略過資料庫查詢／寫回"
+            )
         elif self._summary.get("problem"):
-            warning = f"資料庫目前無法使用：{self._summary['problem']}"
+            warning = f"資料庫目前無法使用，執行時會停止：{self._summary['problem']}"
         return LmDbRunSnapshot(True, target, source, warning, frozen)
 
     def restore_snapshot(self, settings: DbSettings) -> None:

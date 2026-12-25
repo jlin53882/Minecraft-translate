@@ -46,7 +46,9 @@ def test_service_preview_opens_a_sqlite_readonly_connection(
         calls.append((create, readonly))
         return TranslationDB(db_path, create=create, readonly=readonly)
 
-    monkeypatch.setattr(pack_pipeline_service, "open_database", open_isolated_database)
+    monkeypatch.setattr(
+        pack_pipeline_service, "open_database_for_output", open_isolated_database
+    )
     session = TaskSession(max_logs=100)
 
     report = pack_pipeline_service.run_kubejs_ftb_pipeline_service(
@@ -98,7 +100,7 @@ def test_service_wires_shared_translation_runner_with_scoped_database(
 
     monkeypatch.setattr(
         pack_pipeline_service,
-        "open_database",
+        "open_database_for_output",
         lambda **_kwargs: db,
     )
 
@@ -609,7 +611,9 @@ def test_service_zero_candidate_translation_preserves_preview_mode(
     (tmp_path / "kubejs" / "client_scripts").mkdir(parents=True)
     (tmp_path / "config" / "ftbquests" / "quests").mkdir(parents=True)
     db = TranslationDB(tmp_path / "translation.db")
-    monkeypatch.setattr(pack_pipeline_service, "open_database", lambda **_kwargs: db)
+    monkeypatch.setattr(
+        pack_pipeline_service, "open_database_for_output", lambda **_kwargs: db
+    )
     session = TaskSession(max_logs=100)
 
     try:

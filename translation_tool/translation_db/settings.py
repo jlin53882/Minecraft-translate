@@ -1,7 +1,8 @@
 """settings.py
 
-讀取 ``translation_db`` 設定並開啟資料庫。翻譯流程與介面共用同一個入口，
-資料庫缺檔或無法開啟時回傳 None（功能靜默停用，不影響其他流程）。
+讀取 ``translation_db`` 設定並開啟資料庫。介面查詢用 :func:`open_db`，資料庫缺檔或無法開啟時
+回傳 None；會產生成品的流程用 :func:`open_db_for_output`，資料庫不能用時丟出例外，
+不讓缺少資料庫譯文的結果被當成正常成品。
 """
 
 from __future__ import annotations
@@ -9,6 +10,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -16,22 +18,31 @@ from typing import Any
 from translation_tool.translation_db.repository import TranslationDB
 from translation_tool.translation_db.schema import (
     CUSTOM_SOURCE_BASE,
+    DB_BUSY,
     DB_EMPTY,
     DB_FOREIGN,
     DB_NEWER,
+    DB_UNREADABLE,
     DB_VALID,
     DEFAULT_PRIORITY,
+    DatabaseUnavailableError,
     classify_database,
+    sqlite_error_kind,
+    unusable_database_reason,
 )
 from translation_tool.translation_db.source_catalog import (
     DEFAULT_SOURCE_CATALOG,
     SourceCatalog,
 )
 from translation_tool.utils.cache_registry import register_cache
+from translation_tool.utils.cancellation import raise_if_cancelled
 from translation_tool.utils.log_unit import log_info, log_warning
 from translation_tool.utils.path_text import normalize_path_text, strip_path_quotes
 
 DEFAULT_DB_FILE = "mod_translation.db"
+DB_MISSING = "missing"  # 設定的資料庫檔案不見了
+BUSY_WAIT_SEC = 30.0  # 產生成品前等待資料庫空出來的總時間
+BUSY_RETRY_SEC = 0.5
 
 
 @dataclass(frozen=True)
@@ -93,6 +104,9 @@ def describe_db_path(path_text: object) -> tuple[str, str, Path]:
             )
         if kind == DB_NEWER:
             return "warn", f"資料庫版本比本程式新，請更新程式後再使用：{path}", path
+        reason = unusable_database_reason(kind)
+        if reason:
+            return "warn", f"{reason}：{path}", path
         return "ok", f"✓ 找到資料庫：{path}", path
     if blank:
         return "info", f"空白：使用資料目錄內的預設位置（尚未建立）：{path}", path
@@ -424,7 +438,26 @@ def database_problem(settings: DbSettings) -> str:
         return f"設定的檔案不是 Mod 翻譯資料庫（為避免污染不會使用）：{path}。請到設定頁改用其他路徑。"
     if kind == DB_NEWER:
         return f"資料庫版本比本程式新，請更新程式後再使用：{path}"
-    return ""
+    reason = unusable_database_reason(kind)
+    return f"{reason}：{path}" if reason else ""
+
+
+def missing_database_problem(settings: DbSettings) -> str:
+    """設定的資料庫檔案應該存在卻找不到的說明；還沒建立過資料庫時回傳空字串。
+
+    使用者指定了其他位置，或曾經建立過（建立時會把路徑寫進設定），檔案就應該存在。
+    """
+    path = settings.resolved_path()
+    if path.is_file() or not settings.path.strip():
+        return ""
+    # 工作快照會把空白路徑換成預設位置，要看設定檔才知道有沒有建立過
+    at_default = path.resolve() == DbSettings().resolved_path().resolve()
+    if at_default and not load_db_settings().path.strip():
+        return ""
+    return (
+        f"找不到設定的資料庫檔案：{path}。請更正路徑、到「Mod 資料庫」掃描匯入建立，"
+        "或關閉這個步驟的資料庫選項"
+    )
 
 
 def remember_db_path(settings: DbSettings, path: Path) -> bool:
@@ -465,39 +498,108 @@ def open_db(
     ``sync_priority=False`` 可供使用固定任務快照、但仍需寫回資料的流程使用：
     不將該快照套用到共用 ``meta.priority`` / ``effective``。新建資料庫仍會初始化優先序。
     """
+    path = settings.resolved_path()
+    try:
+        return _open_db(
+            settings, create=create, readonly=readonly, sync_priority=sync_priority
+        )
+    except _InvalidOpenRequest:
+        raise
+    except Exception as exc:  # noqa: BLE001 - 資料庫問題不應中斷介面
+        log_warning(f"⚠️ 預翻譯資料庫無法開啟，已略過：{path}（{exc!r}）")
+        return None
+
+
+def open_db_for_output(
+    settings: DbSettings,
+    *,
+    create: bool = False,
+    readonly: bool = False,
+    sync_priority: bool | None = None,
+) -> TranslationDB | None:
+    """會產生成品的流程開啟資料庫；參數與 :func:`open_db` 相同，不能用時丟出例外。
+
+    只有從未建立過資料庫時回傳 ``None``。被占用時最多等 30 秒並可取消；檔案不見、損壞、
+    版本太新或讀不到時丟出 :class:`DatabaseUnavailableError`，因為缺少資料庫譯文的成品
+    看起來像正常完成，之後會蓋過完整的成品。
+    """
+    path = settings.resolved_path()
+    problem = missing_database_problem(settings)
+    if problem:
+        raise DatabaseUnavailableError(problem, DB_MISSING)
+    deadline = time.monotonic() + BUSY_WAIT_SEC
+    waiting = False
+    while True:
+        raise_if_cancelled()
+        try:
+            return _open_db(
+                settings, create=create, readonly=readonly, sync_priority=sync_priority
+            )
+        except _InvalidOpenRequest:
+            raise
+        except (sqlite3.Error, OSError, ValueError) as exc:
+            error = _unavailable_error(path, exc)
+            if error.kind != DB_BUSY or time.monotonic() >= deadline:
+                raise error from exc
+        if not waiting:
+            waiting = True
+            log_warning(f"⏳ 資料庫被占用，最多等待 {BUSY_WAIT_SEC:.0f} 秒：{path}")
+        time.sleep(BUSY_RETRY_SEC)
+
+
+def _unavailable_error(path: Path, exc: Exception) -> DatabaseUnavailableError:
+    """把開啟失敗的原因轉成可以顯示的錯誤。"""
+    if isinstance(exc, DatabaseUnavailableError):
+        return exc
+    kind = sqlite_error_kind(exc)
+    if kind is not None:
+        return DatabaseUnavailableError(
+            f"{unusable_database_reason(kind)}：{path}", kind
+        )
+    return DatabaseUnavailableError(f"資料庫無法開啟：{path}（{exc}）", DB_UNREADABLE)
+
+
+class _InvalidOpenRequest(ValueError):
+    """呼叫端傳入互相矛盾的開啟方式。"""
+
+
+def _open_db(
+    settings: DbSettings,
+    *,
+    create: bool,
+    readonly: bool,
+    sync_priority: bool | None,
+) -> TranslationDB | None:
+    """開啟資料庫；沒有檔案且不建立時回傳 ``None``，其他失敗原樣丟出。"""
     if readonly and create:
-        raise ValueError("唯讀資料庫不可同時要求建立")
+        raise _InvalidOpenRequest("唯讀資料庫不可同時要求建立")
     if readonly and sync_priority:
-        raise ValueError("唯讀資料庫不可同步來源優先序")
+        raise _InvalidOpenRequest("唯讀資料庫不可同步來源優先序")
     path = settings.resolved_path()
     with _open_lock:
         if not path.is_file() and not create:
             log_info(f"📚 預翻譯資料庫尚未建立（{path}），已略過")
             return None
         existed = path.is_file()
-        try:
-            initialize_priority = create and (
-                not existed or classify_database(path) == DB_EMPTY
-            )
-            should_sync_priority = (
-                (not readonly) if sync_priority is None else sync_priority
-            )
-            # 對新資料庫，meta.priority 尚無既有全域設定可保護，必須寫入初始值。
-            should_sync_priority = should_sync_priority or initialize_priority
-            db = TranslationDB(
-                path,
-                priority=settings.priority,
-                readonly=readonly,
-                create=create,
-                sync_priority=should_sync_priority,
-            )
-            if create and not existed and path.is_file():
-                remember_db_path(settings, path)
-                # 資料庫剛建立：設定裡輸入的新名稱現在才能登錄成自訂來源
-                registry = ensure_custom_sources(path, list(settings.priority_lines))
-                if registry:
-                    db.set_priority(parse_priority(settings.priority_lines, registry))
-            return db
-        except Exception as exc:  # noqa: BLE001 - 資料庫問題不應中斷翻譯
-            log_warning(f"⚠️ 預翻譯資料庫無法開啟，已略過：{path}（{exc!r}）")
-            return None
+        initialize_priority = create and (
+            not existed or classify_database(path) == DB_EMPTY
+        )
+        should_sync_priority = (
+            (not readonly) if sync_priority is None else sync_priority
+        )
+        # 對新資料庫，meta.priority 尚無既有全域設定可保護，必須寫入初始值。
+        should_sync_priority = should_sync_priority or initialize_priority
+        db = TranslationDB(
+            path,
+            priority=settings.priority,
+            readonly=readonly,
+            create=create,
+            sync_priority=should_sync_priority,
+        )
+        if create and not existed and path.is_file():
+            remember_db_path(settings, path)
+            # 資料庫剛建立：設定裡輸入的新名稱現在才能登錄成自訂來源
+            registry = ensure_custom_sources(path, list(settings.priority_lines))
+            if registry:
+                db.set_priority(parse_priority(settings.priority_lines, registry))
+        return db

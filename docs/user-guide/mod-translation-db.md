@@ -288,7 +288,9 @@ Mod 資料庫頁的「其他原文」頁籤（在「條目校對」之後）專�
 2. 快取、AI 與先前相同。語言檔帶前後空白的片段（` and `）的快取譯文完全沒有前後空白時，比照 AI 譯文補回原文的前後空白（補上後仍須通過品質檢查）；快取譯文已有任一側空白時原樣使用，磁碟上的快取不改寫。
 3. 翻譯完成（含取消前已完成的批次）才寫回資料庫；`dry-run` 不寫入；沒有翻成功而以原文回填的項目不寫入。
 
-資料庫檔案不存在、設定關閉、或沒有指定目標版本時，整個功能等同不存在（翻譯流程不會建立資料庫檔案）。
+從未建立過資料庫、設定關閉、或沒有指定目標版本時，整個功能等同不存在（翻譯流程不會建立資料庫檔案）。
+
+已經建立或指定了資料庫，執行時卻不能用（檔案不見、被其他程式占用超過 30 秒、損壞、版本太新、讀不到），合併、機器翻譯與 KubeJS／FTB 流程會停止並說明原因，不會產生缺少資料庫譯文的成品。確定這次不需要資料庫時，關閉該步驟的資料庫選項再執行。
 ### 手冊與指南的辨識
 
 手冊（Patchouli 類）先看字串所在的欄位（陣列元素看上層欄位），再看值的形狀，欄位分三類：Patchouli 官方文件明寫是 id、路徑或結構的欄位（`anchor`、`flag`、`advancement`、`parent`、`category`、`icon`、`sortnum`、`turnin`、`type`、`item`、`recipe`、`recipe2`、`entity`、`multiblock_id`、`image`、`images`、`url`、`trigger`、`entries`、書本材質／模型／音效、`pattern`、`mapping`、模板 include 的 `template`／`as`／`x`／`y` 等）一律不翻，值長得像名稱（`QuickStart`）或語言檔鍵也一樣；官方文件明寫會顯示給玩家的欄位（`name`、`title`、`text`、`description`、`link_text`、`subtitle`、`landing_text`、模板 tooltip 元件的 `tooltip`）裡，單字、`A/B` 寫法、`pollen_sifter`、駝峰（`CreeBee`）、`addArea()` 都當名稱翻；其他欄位（含官方文件沒有定義的 `text_overrides`）的單一 token 保守不翻：小寫識別字、任何駝峰（`someThing`、`MasterXort`）、路徑形狀、全大寫常數（`FOO_BAR`）都不翻，含空白的句子照常翻。不論哪一類欄位，資源 id、旗標運算式、網址、數字、色碼、模板變數（`#tier#`）、物品堆疊與 NBT 片段、已是中文或沒有英文字母的字串都不翻；`multiblock` 版面子樹整段略過；指向語言檔的鍵（`book.mod.entry`）不在手冊內翻譯。

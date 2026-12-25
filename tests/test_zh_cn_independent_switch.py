@@ -112,7 +112,9 @@ def test_pack_service_passes_read_zh_cn_into_options(tmp_path, monkeypatch):
         return SimpleNamespace(as_dict=dict)
 
     monkeypatch.setattr(pack_pipeline_service, "run_pack_pipeline", fake_run)
-    monkeypatch.setattr(pack_pipeline_service, "open_database", lambda **_k: None)
+    monkeypatch.setattr(
+        pack_pipeline_service, "open_database_for_output", lambda **_k: None
+    )
     session = TaskSession(max_logs=10)
 
     pack_pipeline_service.run_kubejs_ftb_pipeline_service(

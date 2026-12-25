@@ -70,7 +70,9 @@ from translation_tool.translation_db.schema import (
 from translation_tool.translation_db.settings import (
     DbSettings,
     load_db_settings,
+    missing_database_problem,
     open_db,
+    open_db_for_output,
 )
 from translation_tool.translation_db.source_catalog import SourceCatalog
 
@@ -134,6 +136,8 @@ __all__ = [
     "WriteBackItem",
     "WriteBackStats",
     "load_db_settings",
+    "missing_database_problem",
     "open_db",
+    "open_db_for_output",
     "split_items_by_db",
 ]

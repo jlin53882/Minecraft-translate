@@ -111,7 +111,7 @@ def test_service_runs_each_source_and_merges_summaries(monkeypatch):
         return _Report(len(calls))
 
     monkeypatch.setattr(svc, "run_md_pipeline", fake_run)
-    monkeypatch.setattr(svc, "open_database", lambda **_k: None)
+    monkeypatch.setattr(svc, "open_database_for_output", lambda **_k: None)
     session = TaskSession(max_logs=10)
 
     svc.run_md_pipeline_service(["a", "b"], "1.21.1", session, dry_run=True)
@@ -122,7 +122,7 @@ def test_service_runs_each_source_and_merges_summaries(monkeypatch):
 
 
 def test_service_reports_error_instead_of_raising(monkeypatch):
-    monkeypatch.setattr(svc, "open_database", lambda **_k: None)
+    monkeypatch.setattr(svc, "open_database_for_output", lambda **_k: None)
     session = TaskSession(max_logs=10)
 
     result = svc.run_md_pipeline_service([], "1.21.1", session, dry_run=False)
@@ -190,7 +190,7 @@ def test_service_expands_a_pack_root_without_a_prior_analysis(monkeypatch, tmp_p
         "run_md_pipeline",
         lambda db, folder, *_a, **_k: calls.append(folder) or _Report(),
     )
-    monkeypatch.setattr(svc, "open_database", lambda **_k: None)
+    monkeypatch.setattr(svc, "open_database_for_output", lambda **_k: None)
 
     svc.run_md_pipeline_service(
         str(tmp_path), "1.21.1", TaskSession(max_logs=10), dry_run=True
@@ -217,7 +217,7 @@ def test_service_never_scans_the_output_folder(monkeypatch, tmp_path):
         "run_md_pipeline",
         lambda db, folder, *_a, **_k: calls.append(folder) or _Report(),
     )
-    monkeypatch.setattr(svc, "open_database", lambda **_k: None)
+    monkeypatch.setattr(svc, "open_database_for_output", lambda **_k: None)
 
     svc.run_md_pipeline_service(
         [str(tmp_path / "kubejs"), str(out)],
@@ -236,7 +236,7 @@ def test_dry_run_opens_the_database_read_only(monkeypatch, tmp_path):
     def fake_open(**kwargs):
         seen.update(kwargs)
 
-    monkeypatch.setattr(svc, "open_database", fake_open)
+    monkeypatch.setattr(svc, "open_database_for_output", fake_open)
     monkeypatch.setattr(
         svc,
         "run_md_pipeline",
@@ -274,7 +274,7 @@ def test_service_keeps_sources_that_sit_inside_the_output_folder(monkeypatch, tm
         "run_md_pipeline",
         lambda db, folder, *_a, **_k: calls.append(folder) or _Report(),
     )
-    monkeypatch.setattr(svc, "open_database", lambda **_k: None)
+    monkeypatch.setattr(svc, "open_database_for_output", lambda **_k: None)
 
     svc.run_md_pipeline_service(
         [str(tmp_path / "kubejs")],

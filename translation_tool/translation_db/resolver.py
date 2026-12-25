@@ -305,14 +305,23 @@ class WriteBackBuffer:
         for item in items:
             self.add(item)
 
+    @property
+    def pending_count(self) -> int:
+        """還沒寫進資料庫的項目數。"""
+        return len(self._pending)
+
     def flush(self) -> WriteBackStats:
-        """把累積的項目寫入資料庫；回傳本次統計（並累計到 ``self.stats``）。"""
+        """把累積的項目寫入資料庫；回傳本次統計（並累計到 ``self.stats``）。
+
+        寫入失敗時項目留在清單裡，下次再寫。
+        """
         if not self._pending:
             return WriteBackStats()
-        batch, self._pending = self._pending, []
+        batch = list(self._pending)
         done = self.db.write_back(
             self.version, batch, fill_other_versions=self.fill_other_versions
         )
+        del self._pending[: len(batch)]
         self.stats.written += done.written
         self.stats.filled_other += done.filled_other
         self.stats.variant_written += done.variant_written

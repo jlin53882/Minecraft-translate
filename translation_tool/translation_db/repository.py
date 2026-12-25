@@ -133,8 +133,6 @@ from translation_tool.translation_db.scan_ingest import (
 )
 from translation_tool.translation_db.schema import (
     DB_EMPTY,
-    DB_FOREIGN,
-    DB_NEWER,
     DEFAULT_PRIORITY,
     KEEP_REVIEW_FLAG,
     KIND_FTB_QUEST_LANG,
@@ -147,10 +145,12 @@ from translation_tool.translation_db.schema import (
     SRC_AI_REPAIR,
     SRC_JAR_CN,
     SRC_MANUAL,
+    DatabaseUnavailableError,
     classify_database,
     connect,
     init_schema,
     rank_sql,
+    unusable_database_reason,
 )
 from translation_tool.translation_db.smart_review import SmartReviewMixin
 from translation_tool.translation_db.source_catalog import SourceCatalog
@@ -564,15 +564,9 @@ class TranslationDB(
         if existed:
             # 開啟前先以唯讀方式驗證：不是本功能的資料庫就拒絕，絕不對其他 SQLite 建立資料表或改設定
             kind = classify_database(self.path)
-            if kind == DB_FOREIGN:
-                raise ValueError(
-                    "不是 Mod 翻譯資料庫（可能是其他用途的 SQLite、不是 SQLite 檔案，"
-                    f"或檔案無法讀取；為避免污染其他資料庫，不會初始化）：{self.path}"
-                )
-            if kind == DB_NEWER:
-                raise ValueError(
-                    f"資料庫版本較新（schema 比本程式新），請更新程式後再使用：{self.path}"
-                )
+            reason = unusable_database_reason(kind)
+            if reason:
+                raise DatabaseUnavailableError(f"{reason}：{self.path}", kind)
             if kind == DB_EMPTY and (readonly or not create):
                 raise ValueError(
                     f"資料庫檔案存在但尚未初始化（沒有任何資料表），請先到「Mod 資料庫」掃描匯入：{self.path}"
@@ -668,6 +662,15 @@ class TranslationDB(
         return f"{group}, {rank}"
 
     # ------------------------------------------------------------------ 基礎
+    def hold_read_snapshot(self) -> None:
+        """唯讀連線從現在到 :meth:`close` 都讀同一份資料，不受其他連線之後的寫入影響。"""
+        if not self.readonly:
+            raise ValueError("只有唯讀連線可以固定讀取內容")
+        with self._lock:
+            self._conn.execute("BEGIN")
+            # 第一次讀取才會固定版本
+            self._conn.execute("SELECT 1 FROM meta LIMIT 1").fetchone()
+
     def close(self) -> None:
         """關閉連線。"""
         with self._probe_lock:

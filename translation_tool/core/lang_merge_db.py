@@ -5,8 +5,8 @@
 ``merge_lang_dicts`` 對每個條目先到資料庫找同（模組、鍵值、原文）的既有譯文：
 命中就直接放進 ``zh_tw``，優先於 jar 自帶繁中與簡中轉繁；輸出資料夾既有（含人工）
 的譯文不被資料庫覆蓋。英文原文不同（mod 改過原文）或資料庫值與英文原文完全相同
-（沒有產生翻譯變化）都不算資源包合併命中。資料庫未啟用、沒指定版本或不存在時等同不存在，
-合併流程不變。
+（沒有產生翻譯變化）都不算資源包合併命中。資料庫未啟用、沒指定版本或從未建立時不補譯；已啟用卻
+不能用（檔案不見、被占用、損壞、版本太新）時丟出例外，不產生缺少譯文的結果。
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ from translation_tool.translation_db import (
     TranslationDB,
     TranslationResolver,
     load_db_settings,
-    open_db,
+    open_db_for_output,
 )
 from translation_tool.translation_db.content_identity import loose_text
 from translation_tool.translation_db.quality import translation_issues
@@ -166,8 +166,8 @@ def open_merge_db_fill(
         log_debug("語系合併：Mod 資料庫已啟用但尚未指定目標版本，略過資料庫補譯")
         return None
     expected_path = settings.resolved_path().resolve()
-    db = open_db(settings, create=False, readonly=True)
-    if db is None:  # 資料庫尚未建立／無法開啟：略過（open_db 已記錄原因）
+    db = open_db_for_output(settings, readonly=True)
+    if db is None:  # 從未建立過資料庫
         return None
     if db.path.resolve() != expected_path:
         log_warning(
@@ -177,11 +177,12 @@ def open_merge_db_fill(
         db.close()
         return None
     try:
+        # 整次合併讀同一份資料：期間有掃描或校對寫入，也不會混用新舊譯文
+        db.hold_read_snapshot()
         versions = db.versions()
-    except Exception as exc:  # noqa: BLE001 - DB 補譯不可讓正常合併失敗
-        log_warning(f"語系合併讀取資料庫版本失敗，略過補譯：{exc!r}")
+    except BaseException:
         db.close()
-        return None
+        raise
     if target not in versions:
         log_warning(f"語系合併目標版本 {target} 不存在於資料庫版本清單，略過資料庫補譯")
         db.close()
