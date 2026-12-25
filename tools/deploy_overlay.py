@@ -1,10 +1,11 @@
 """部署 KubeJS overlay 到模組包，或回復上一次部署。
 
-    python tools/deploy_overlay.py preview  <overlay> <模組包> [--resource-pack ZIP]
-    python tools/deploy_overlay.py apply    <overlay> <模組包> --backup <備份資料夾> [--resource-pack ZIP]
+    python tools/deploy_overlay.py preview  <overlay> <模組包> [--resource-pack ZIP] [--replace-pack 檔名]
+    python tools/deploy_overlay.py apply    <overlay> <模組包> --backup <備份資料夾> [--resource-pack ZIP] [--replace-pack 檔名]
     python tools/deploy_overlay.py rollback <備份資料夾/deploy-…> <模組包> [--skip-conflicts]
 
-``preview`` 只讀。``apply`` 前請先關閉遊戲。
+``preview`` 只讀。``apply`` 前請先關閉遊戲。部署會蓋掉其他已啟用資源包的文字時，預覽會逐鍵列出，
+要以 ``--replace-pack`` 指定同意取代的資源包檔名（可重複）才會套用。
 """
 
 from __future__ import annotations
@@ -34,6 +35,7 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         command.add_argument("overlay")
         command.add_argument("pack_root")
         command.add_argument("--resource-pack")
+        command.add_argument("--replace-pack", action="append", default=[])
         if name == "apply":
             command.add_argument("--backup", required=True)
     rollback = commands.add_parser("rollback")
@@ -54,11 +56,14 @@ def main(argv: list[str] | None = None) -> int:
             _print(asdict(report))
             return 1 if report.conflicts else 0
         plan = plan_overlay_deployment(
-            args.overlay, args.pack_root, resource_pack=args.resource_pack
+            args.overlay,
+            args.pack_root,
+            resource_pack=args.resource_pack,
+            replace_packs=args.replace_pack,
         )
         if args.command == "preview":
             _print(plan.as_dict())
-            return 1 if plan.conflicts else 0
+            return 1 if plan.conflicts or plan.unconfirmed_packs else 0
         backup = apply_overlay_deployment(plan, args.backup)
         _print(
             {

@@ -82,8 +82,19 @@ class _Pack:
         )
         return Path(self.report.output_root)
 
-    def deploy(self, **options: object) -> Path:
-        plan = plan_overlay_deployment(self.export(**options), self.root)
+    def deploy(
+        self,
+        *,
+        resource_pack: Path | None = None,
+        replace_packs: tuple[str, ...] | list[str] = (),
+        **options: object,
+    ) -> Path:
+        plan = plan_overlay_deployment(
+            self.export(resource_pack=resource_pack, **options),
+            self.root,
+            resource_pack=resource_pack,
+            replace_packs=replace_packs,
+        )
         return apply_overlay_deployment(plan, self.tmp / "backups")
 
     def snapshot(self) -> dict[str, bytes]:
@@ -92,6 +103,28 @@ class _Pack:
             for path in self.root.rglob("*")
             if path.is_file()
         }
+
+    def adopted(self, namespace: str, key: str) -> str | None:
+        """遊戲會採用的文字：jar、啟用的資源包（由低到高）、KubeJS。
+
+        不使用產品的讀取程式，避免用同一套判斷驗證自己。
+        """
+        text = (self.root / "options.txt").read_text(encoding="utf-8")
+        names = json.loads(text.partition(":")[2])
+        archives = [
+            *sorted((self.root / "mods").glob("*.jar")),
+            *(self.root / "resourcepacks" / name[5:] for name in names),
+        ]
+        member = f"assets/{namespace}/lang/zh_tw.json"
+        value = None
+        for path in archives:
+            with zipfile.ZipFile(path) as archive:
+                if member in archive.namelist():
+                    value = json.loads(archive.read(member)).get(key, value)
+        script = self.root / "kubejs" / member
+        if script.is_file():
+            value = json.loads(script.read_text(encoding="utf-8")).get(key, value)
+        return value
 
     def database(self) -> list[tuple]:
         """條目、譯文、審核狀態、來源與歷史的完整內容。"""
@@ -743,3 +776,142 @@ def test_key_only_in_a_lower_pack_is_written_to_the_overlay(pack: _Pack):
     overlay = pack.export(resource_pack=empty)
     assert pack.report.mod_provided_skipped == 0
     assert (overlay / "kubejs/assets/jm/lang/zh_tw.json").is_file()
+
+
+def _custom_pack_below(pack: _Pack, name: str = "custom.zip") -> Path:
+    """新資源包 E 已在最上層；下層另一個資源包是唯一提供該鍵的，文字和資料庫不同。"""
+    _pack_with_foreign_key(pack)
+    _lang_pack(pack.root / f"resourcepacks/{name}", "自訂的西")
+    new = pack.root / "resourcepacks/new.zip"
+    with zipfile.ZipFile(new, "w") as target:
+        target.writestr("assets/other/lang/zh_tw.json", '{"other.a": "其他"}')
+    pack.write("options.txt", f'resourcePacks:["file/{name}","file/new.zip"]\n')
+    return new
+
+
+def test_text_of_a_lower_pack_is_not_replaced_without_consent(pack: _Pack):
+    new = _custom_pack_below(pack)
+    overlay = pack.export(resource_pack=new)
+    plan = plan_overlay_deployment(overlay, pack.root, resource_pack=new)
+    before = pack.snapshot()
+
+    assert plan.as_dict()["replaced_pack_texts"] == {
+        "custom.zip": [{"key": "jm:jm.west", "before": "自訂的西", "after": "西"}]
+    }
+    with pytest.raises(OverlayDeployError, match="custom.zip"):
+        apply_overlay_deployment(plan, pack.tmp / "backups")
+    assert pack.snapshot() == before
+
+    accepted = plan_overlay_deployment(
+        overlay, pack.root, resource_pack=new, replace_packs=["custom.zip"]
+    )
+    apply_overlay_deployment(accepted, pack.tmp / "backups")
+    assert pack.adopted("jm", "jm.west") == "西"
+
+
+def test_retired_translation_pack_can_be_disabled_after_deployment(pack: _Pack):
+    """同意取代舊翻譯包後，把它從啟用清單移除，仍顯示中文。"""
+    new = _custom_pack_below(pack, "old.zip")
+    pack.deploy(resource_pack=new, replace_packs=["old.zip"])
+
+    pack.write("options.txt", 'resourcePacks:["file/new.zip"]\n')
+    assert pack.adopted("jm", "jm.west") == "西"
+
+
+def test_custom_pack_stays_above_a_different_text_in_the_mod(pack: _Pack):
+    """新包沒有該鍵，自訂包與 jar 都有：overlay 不寫入，採用值不變。"""
+    new = _custom_pack_below(pack)
+    _lang_pack(pack.root / "mods/jm.jar", "模組的西")
+    overlay = pack.export(resource_pack=new)
+    plan = plan_overlay_deployment(overlay, pack.root, resource_pack=new)
+
+    assert plan.replaced_texts == {}
+    apply_overlay_deployment(plan, pack.tmp / "backups")
+    assert pack.adopted("jm", "jm.west") == "自訂的西"
+    pack.write("options.txt", 'resourcePacks:["file/new.zip"]\n')
+    assert pack.adopted("jm", "jm.west") == "模組的西"
+
+
+def test_new_content_under_the_same_name_does_not_hide_a_custom_pack(pack: _Pack):
+    """同名資源包換成新內容後多出下層自訂包的鍵，也要先同意。"""
+    installed = _custom_pack_below(pack)
+    installed_bytes = installed.read_bytes()
+    new = _lang_pack(pack.tmp / "build/new.zip", "新的西")
+    overlay = pack.export(resource_pack=new)
+    plan = plan_overlay_deployment(overlay, pack.root, resource_pack=new)
+
+    assert "resourcepacks/new.zip" in plan.as_dict()["change"]
+    assert plan.unconfirmed_packs == ("custom.zip",)
+    with pytest.raises(OverlayDeployError, match="custom.zip"):
+        apply_overlay_deployment(plan, pack.tmp / "backups")
+    assert installed.read_bytes() == installed_bytes
+
+
+@pytest.mark.parametrize("change", ["order", "content", "disabled"])
+def test_packs_changed_between_preview_and_apply_are_rejected(pack: _Pack, change: str):
+    new = _custom_pack_below(pack)
+    third = _lang_pack(pack.root / "resourcepacks/third.zip", "第三個西")
+    names = '"file/third.zip","file/custom.zip","file/new.zip"'
+    pack.write("options.txt", f"resourcePacks:[{names}]\n")
+    overlay = pack.export(resource_pack=new)
+    consent = {"replace_packs": ["custom.zip", "third.zip"]}
+    plan = plan_overlay_deployment(overlay, pack.root, resource_pack=new, **consent)
+    if change == "order":
+        names = '"file/custom.zip","file/third.zip","file/new.zip"'
+    elif change == "content":
+        _lang_pack(pack.root / "resourcepacks/custom.zip", "又改過的西")
+    else:
+        names = '"file/third.zip","file/new.zip"'
+    pack.write("options.txt", f"resourcePacks:[{names}]\n")
+    before = pack.snapshot()
+
+    with pytest.raises(OverlayDeployError, match="又被改過"):
+        apply_overlay_deployment(plan, pack.tmp / "backups")
+    assert pack.snapshot() == before
+    assert third.is_file()
+
+
+def test_pack_exported_under_another_name_keeps_its_enabled_state(pack: _Pack):
+    """輸出時叫 pack.zip、部署時叫 翻譯包.zip：以部署檔名判斷啟用與順序。"""
+    _pack_with_foreign_key(pack)
+    exported = _lang_pack(pack.tmp / "pack.zip", "西")
+    deployed = pack.tmp / "翻譯包.zip"
+    shutil.copy2(exported, deployed)
+    _lang_pack(pack.root / "resourcepacks/old.zip", "舊的西")
+    shutil.copy2(exported, pack.root / "resourcepacks/翻譯包.zip")
+    overlay = pack.export(resource_pack=exported)
+
+    pack.write("options.txt", 'resourcePacks:["file/old.zip","file/翻譯包.zip"]\n')
+    plan = plan_overlay_deployment(overlay, pack.root, resource_pack=deployed)
+    assert (plan.inactive_resource_pack, plan.replaced_texts) == ("", {})
+    pack.write("options.txt", 'resourcePacks:["file/翻譯包.zip","file/old.zip"]\n')
+    with pytest.raises(OverlayDeployError, match="順序和輸出時不同"):
+        plan_overlay_deployment(overlay, pack.root, resource_pack=deployed)
+    pack.write("options.txt", 'resourcePacks:["file/old.zip"]\n')
+    with pytest.raises(OverlayDeployError, match="還沒啟用"):
+        plan_overlay_deployment(overlay, pack.root, resource_pack=deployed)
+
+
+@pytest.mark.parametrize("edit", ["reformat", "reorder", "partial", "source", "empty"])
+def test_any_edit_of_a_deployed_script_is_kept_and_not_scanned(pack: _Pack, edit: str):
+    """重新排版、重排注入內容、刪改部分內容或改動原文，都不覆寫，也不當成新原文。"""
+    pack.deploy()
+    text = pack.script()
+    lines = text.splitlines()
+    edited = {
+        "reformat": "\n\n".join(line.strip() for line in lines),
+        "reorder": "\n".join(reversed(lines)),
+        "partial": "\n".join(line for line in lines if "好提示" not in line),
+        "source": text + "\n// 模組更新\nevent.add('demo:new', 'Brand new tip')\n",
+        "empty": "",
+    }[edit]
+    assert edited != text
+    pack.write(_SCRIPT, edited)
+    before = pack.database()
+    pack.scan()
+    assert pack.database() == before
+
+    pack.deploy()
+    assert (pack.script(), pack.report.manual_kept) == (edited, [_SCRIPT])
+    pack.scan()
+    assert pack.database() == before

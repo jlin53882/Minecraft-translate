@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -19,10 +19,12 @@ from typing import Any
 from translation_tool.core.kubejs_translator_state import atomic_write_bytes
 from translation_tool.translation_db.managed_kubejs import content_hash
 from translation_tool.translation_db.mod_provided import (
+    ReplacedText,
     enabled_resource_packs,
     overridden_keys,
     provided_digest,
     provided_lang_values,
+    replaced_pack_texts,
 )
 from translation_tool.translation_db.pack_output import (
     BASE_MISSING,
@@ -63,7 +65,11 @@ class FileChange:
 
 @dataclass(frozen=True)
 class DeploymentPlan:
-    """部署預覽；``conflicts`` 不為空時不可套用。"""
+    """部署預覽；``conflicts`` 或 ``unconfirmed_packs`` 不為空時不可套用。
+
+    ``replaced_texts`` 是部署後不再採用的資源包文字；使用者同意取代的資源包列在
+    ``replace_packs``。
+    """
 
     pack_root: Path
     changes: tuple[FileChange, ...]
@@ -73,6 +79,13 @@ class DeploymentPlan:
     resource_pack: Path | None = None
     provided: Mapping[str, Any] = field(default_factory=dict)
     sources: Mapping[str, str] = field(default_factory=dict)
+    overlay: Path | None = None
+    replaced_texts: Mapping[str, tuple[ReplacedText, ...]] = field(default_factory=dict)
+    replace_packs: frozenset[str] = frozenset()
+
+    @property
+    def unconfirmed_packs(self) -> tuple[str, ...]:
+        return tuple(n for n in self.replaced_texts if n not in self.replace_packs)
 
     @property
     def pending(self) -> tuple[FileChange, ...]:
@@ -96,6 +109,11 @@ class DeploymentPlan:
             "manual_kept": list(self.manual_kept),
             "conflicts": list(self.conflicts),
             "inactive_resource_pack": self.inactive_resource_pack,
+            "replaced_pack_texts": {
+                name: [text._asdict() for text in texts]
+                for name, texts in self.replaced_texts.items()
+            },
+            "unconfirmed_packs": list(self.unconfirmed_packs),
         }
 
 
@@ -114,6 +132,7 @@ def plan_overlay_deployment(
     pack_root: str | Path,
     *,
     resource_pack: str | Path | None = None,
+    replace_packs: Collection[str] = (),
 ) -> DeploymentPlan:
     """檢查 overlay 完整性並比對模組包現況；不寫入任何檔案。
 
@@ -121,6 +140,7 @@ def plan_overlay_deployment(
     ``resource_pack`` 是要一起放進 ``resourcepacks/`` 的資源包，指定了卻不存在就拒絕，
     不會改用其他版本；它還沒在 ``options.txt`` 啟用時記在 ``inactive_resource_pack``，由使用者
     在遊戲內啟用。overlay 略過的鍵必須仍由相同的模組與資源包內容提供，否則拒絕。
+    其他已啟用資源包的文字會被蓋掉時逐鍵列出；``replace_packs`` 沒有列到的資源包不可套用。
     """
     overlay_root = Path(overlay).expanduser().resolve()
     root = Path(pack_root).expanduser().resolve()
@@ -165,6 +185,9 @@ def plan_overlay_deployment(
         pack,
         marker["provided"],
         sources,
+        overlay_root,
+        replaced_pack_texts(root, overlay_root, pack),
+        frozenset(replace_packs),
     )
 
 
@@ -201,6 +224,26 @@ def _check_provided(
             f"{resource_pack.name} 還沒啟用，而已啟用的其他資源包有 {len(overridden):,} 個鍵"
             f"文字不同（例如 {'、'.join(overridden[:3])}）；請先把它放進 resourcepacks，"
             "在遊戲內啟用並移到最上層，或停用舊的資源包，關閉遊戲後再部署"
+        )
+
+
+def _check_replaced_texts(plan: DeploymentPlan) -> None:
+    """其他資源包的文字要使用者同意才取代，而且預覽之後不可再變。"""
+    if plan.unconfirmed_packs:
+        details = "；".join(
+            f"{name} 有 {len(plan.replaced_texts[name]):,} 個鍵"
+            f"（例如 {plan.replaced_texts[name][0].key}）"
+            for name in plan.unconfirmed_packs
+        )
+        raise OverlayDeployError(
+            f"部署會蓋掉其他已啟用資源包的文字，沒有寫入：{details}；"
+            "請在預覽確認逐鍵差異，同意取代時以 --replace-pack 指定該資源包檔名"
+        )
+    if plan.overlay is not None and plan.replaced_texts != replaced_pack_texts(
+        plan.pack_root, plan.overlay, plan.resource_pack
+    ):
+        raise OverlayDeployError(
+            "預覽之後已啟用的資源包或其順序又被改過，沒有寫入；請重新預覽"
         )
 
 
@@ -286,6 +329,7 @@ def apply_overlay_deployment(
         raise OverlayDeployError(
             "模組包在輸出之後被改過，請重新輸出再部署：" + "、".join(plan.conflicts[:5])
         )
+    _check_replaced_texts(plan)
     _check_provided(plan.pack_root, plan.provided, plan.resource_pack)
     changed = _changed_sources(plan.pack_root, plan.sources)
     if changed:

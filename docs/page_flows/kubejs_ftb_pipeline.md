@@ -123,8 +123,8 @@ overlay 的 `kubejs/.minecraft-translate/` 記錄本工具寫入的每個鍵與�
 `tools/deploy_overlay.py`（`translation_tool/translation_db/overlay_deploy.py`）提供預覽、部署與回復；部署前先關閉遊戲。
 
 ```text
-python tools/deploy_overlay.py preview  <overlay> <模組包> [--resource-pack ZIP]
-python tools/deploy_overlay.py apply    <overlay> <模組包> --backup <備份資料夾> [--resource-pack ZIP]
+python tools/deploy_overlay.py preview  <overlay> <模組包> [--resource-pack ZIP] [--replace-pack 檔名]
+python tools/deploy_overlay.py apply    <overlay> <模組包> --backup <備份資料夾> [--resource-pack ZIP] [--replace-pack 檔名]
 python tools/deploy_overlay.py rollback <備份資料夾/deploy-…> <模組包> [--skip-conflicts]
 ```
 
@@ -134,6 +134,11 @@ python tools/deploy_overlay.py rollback <備份資料夾/deploy-…> <模組包>
 - 譯文依據的來源檔（例如 `en_us.json`）在輸出後被改過時列為衝突，要重新掃描與輸出。
 - 一起部署的資源包尚未在 `options.txt` 啟用時會提示，要由使用者在遊戲內啟用，工具不改 `options.txt`。
   已啟用的其他資源包對同一鍵有不同文字時停止，要先啟用並移到最上層，或停用舊的資源包。
+- 部署會蓋掉其他已啟用資源包現在採用的文字時（例如只有下層資源包提供、overlay 也要寫入的鍵），
+  預覽在 `replaced_pack_texts` 依資源包逐鍵列出，沒有同意就不寫入。工具分不出那是準備停用的舊翻譯包，
+  還是刻意保留的自訂包：前者以 `--replace-pack 檔名` 同意取代；要保留自訂包的個別文字時，部署後在
+  `kubejs/assets/<命名空間>/lang/zh_tw.json` 改回，之後的輸出會當成手動修改保留。
+- 預覽之後資源包的內容、啟用狀態或順序改變，都要重新預覽。
 - 先備份原檔再逐檔原子替換，替換前再核對一次現值；途中失敗會自動回復（期間被其他程式改過的檔案保留現狀），程式被強制結束時用備份資料夾回復。
 - 回復只處理該次部署動過的檔案；之後又被改過的檔案列為衝突，預設不動任何檔案。
 - 部署不刪除檔案；不再提供的舊譯文由還原後的內容取代。

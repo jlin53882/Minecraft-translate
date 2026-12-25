@@ -129,6 +129,56 @@ def overridden_keys(
     )
 
 
+class ReplacedText(NamedTuple):
+    """部署後不再採用某個已啟用資源包的文字：鍵（``命名空間:鍵``）、現在與部署後的文字。"""
+
+    key: str
+    before: str
+    after: str
+
+
+def replaced_pack_texts(
+    pack_root: Path, overlay: Path, resource_pack: Path | None = None
+) -> dict[str, tuple[ReplacedText, ...]]:
+    """部署會蓋掉哪些已啟用資源包現在採用的文字：資源包檔名 → 逐鍵差異。
+
+    無法從檔案分辨那是準備停用的舊翻譯包，還是玩家刻意保留的自訂包，所以全部列出，
+    由使用者決定。KubeJS 已經蓋過的鍵不算；``resource_pack`` 還沒啟用時視為放在最上層。
+    """
+    enabled = list(enabled_resource_packs(pack_root))
+    deployed = list(enabled)
+    own_name = ""
+    if resource_pack is not None:
+        own_name = resource_pack.name
+        deployed = [resource_pack if p.name == own_name else p for p in enabled]
+        if resource_pack not in deployed:
+            deployed.append(resource_pack)
+    kubejs = _optional_lang_values(pack_root / "kubejs", None)
+    written = _optional_lang_values(overlay / "kubejs", None)
+    adopted = {
+        key: value for path in deployed for key, value in _pack_values(path).items()
+    }
+    # overlay 以整個檔案取代同一命名空間的 zh_tw.json
+    replaced_files = {namespace for namespace, _key in written}
+    adopted.update((k, v) for k, v in kubejs.items() if k[0] not in replaced_files)
+    adopted.update(written)
+    current = {
+        key: (path.name, value)
+        for path in enabled
+        for key, value in _pack_values(path).items()
+    }
+    out: dict[str, list[ReplacedText]] = {}
+    for key, (name, before) in sorted(current.items()):
+        after = adopted.get(key, "")
+        if before and name != own_name and key not in kubejs and after != before:
+            out.setdefault(name, []).append(ReplacedText(":".join(key), before, after))
+    return {name: tuple(texts) for name, texts in out.items()}
+
+
+def _pack_values(path: Path) -> dict[tuple[str, str], str]:
+    return _optional_lang_values(path, None)
+
+
 def provided_digest(
     values: dict[tuple[str, str], str], namespaces: Collection[str]
 ) -> str:
@@ -156,7 +206,7 @@ def enabled_resource_packs(pack_root: Path) -> Iterator[Path]:
 
 
 def _optional_lang_values(
-    source: Path, namespaces: set[str]
+    source: Path, namespaces: set[str] | None
 ) -> dict[tuple[str, str], str]:
     try:
         return _lang_values(source, namespaces)
@@ -165,10 +215,18 @@ def _optional_lang_values(
         return {}
 
 
-def _lang_values(source: Path, namespaces: set[str]) -> dict[tuple[str, str], str]:
-    """讀取一個資料夾、資源包 ZIP 或 jar 的 ``assets/<namespace>/lang/zh_tw.json``。"""
+def _lang_values(
+    source: Path, namespaces: set[str] | None
+) -> dict[tuple[str, str], str]:
+    """讀取一個資料夾、資源包 ZIP 或 jar 的 ``assets/<namespace>/lang/zh_tw.json``。
+
+    ``namespaces`` 為 None 時讀取全部命名空間。
+    """
     out: dict[tuple[str, str], str] = {}
     if source.is_dir():
+        if namespaces is None:
+            found = source.glob("assets/*/lang/zh_tw.json")
+            namespaces = {path.parts[-3] for path in found}
         for namespace in namespaces:
             path = source / "assets" / namespace / "lang" / "zh_tw.json"
             if path.is_file():
@@ -177,6 +235,14 @@ def _lang_values(source: Path, namespaces: set[str]) -> dict[tuple[str, str], st
     try:
         with zipfile.ZipFile(source) as archive:
             names = set(archive.namelist())
+            if namespaces is None:
+                parts = (name.split("/") for name in names)
+                namespaces = {
+                    part[1]
+                    for part in parts
+                    if len(part) == 4
+                    and (part[0], *part[2:]) == ("assets", "lang", "zh_tw.json")
+                }
             for namespace in namespaces:
                 name = f"assets/{namespace}/lang/zh_tw.json"
                 if name not in names:
