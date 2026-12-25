@@ -20,7 +20,7 @@ import hashlib
 import json
 import logging
 import zipfile
-from collections.abc import Collection, Iterable, Iterator
+from collections.abc import Collection, Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -33,7 +33,7 @@ if TYPE_CHECKING:
     from .repository import TranslationDB
 
 logger = logging.getLogger(__name__)
-_MAX_LANG_BYTES = 64 * 1024 * 1024  # 單一語系檔解壓後的上限，防止異常壓縮檔耗盡記憶體
+MAX_LANG_BYTES = 64 * 1024 * 1024  # 單一語系檔解壓後的上限，防止異常壓縮檔耗盡記憶體
 
 # 原文是這些語系時照常輸出：英文是模組包自己新增或改寫的內容，中文是模組包作者的譯文。
 _OUTPUT_SOURCE_LOCALES = frozenset({"en_us", "zh_tw", "zh_cn"})
@@ -92,7 +92,7 @@ def provided_lang_values(
     mods = pack_root / "mods"
     for jar in sorted(mods.glob("*.jar")) if mods.is_dir() else ():
         out.update(_optional_lang_values(jar, wanted))
-    enabled = list(enabled_resource_packs(pack_root))
+    enabled = enabled_resource_packs(pack_root)
     if resource_pack is not None:
         out.update(_lang_values(resource_pack, wanted))
         enabled = _packs_above(enabled, resource_pack.name)
@@ -107,78 +107,6 @@ def _packs_above(enabled: list[Path], name: str) -> list[Path]:
     return enabled[names.index(name) + 1 :] if name in names else []
 
 
-def overridden_keys(
-    pack_root: Path, namespaces: Collection[str], resource_pack: Path
-) -> list[str]:
-    """``resource_pack`` 尚未啟用時，已啟用的資源包中文字不同的鍵（``命名空間:鍵``）。
-
-    這些鍵顯示哪個文字取決於使用者之後把資源包放在哪個位置。
-    """
-    enabled = list(enabled_resource_packs(pack_root))
-    if resource_pack.name in {path.name for path in enabled}:
-        return []
-    wanted = set(namespaces)
-    own = _lang_values(resource_pack, wanted)
-    return sorted(
-        {
-            ":".join(key)
-            for path in enabled
-            for key, value in _optional_lang_values(path, wanted).items()
-            if key in own and own[key] != value
-        }
-    )
-
-
-class ReplacedText(NamedTuple):
-    """部署後不再採用某個已啟用資源包的文字：鍵（``命名空間:鍵``）、現在與部署後的文字。"""
-
-    key: str
-    before: str
-    after: str
-
-
-def replaced_pack_texts(
-    pack_root: Path, overlay: Path, resource_pack: Path | None = None
-) -> dict[str, tuple[ReplacedText, ...]]:
-    """部署會蓋掉哪些已啟用資源包現在採用的文字：資源包檔名 → 逐鍵差異。
-
-    無法從檔案分辨那是準備停用的舊翻譯包，還是玩家刻意保留的自訂包，所以全部列出，
-    由使用者決定。KubeJS 已經蓋過的鍵不算；``resource_pack`` 還沒啟用時視為放在最上層。
-    """
-    enabled = list(enabled_resource_packs(pack_root))
-    deployed = list(enabled)
-    own_name = ""
-    if resource_pack is not None:
-        own_name = resource_pack.name
-        deployed = [resource_pack if p.name == own_name else p for p in enabled]
-        if resource_pack not in deployed:
-            deployed.append(resource_pack)
-    kubejs = _optional_lang_values(pack_root / "kubejs", None)
-    written = _optional_lang_values(overlay / "kubejs", None)
-    adopted = {
-        key: value for path in deployed for key, value in _pack_values(path).items()
-    }
-    # overlay 以整個檔案取代同一命名空間的 zh_tw.json
-    replaced_files = {namespace for namespace, _key in written}
-    adopted.update((k, v) for k, v in kubejs.items() if k[0] not in replaced_files)
-    adopted.update(written)
-    current = {
-        key: (path.name, value)
-        for path in enabled
-        for key, value in _pack_values(path).items()
-    }
-    out: dict[str, list[ReplacedText]] = {}
-    for key, (name, before) in sorted(current.items()):
-        after = adopted.get(key, "")
-        if before and name != own_name and key not in kubejs and after != before:
-            out.setdefault(name, []).append(ReplacedText(":".join(key), before, after))
-    return {name: tuple(texts) for name, texts in out.items()}
-
-
-def _pack_values(path: Path) -> dict[tuple[str, str], str]:
-    return _optional_lang_values(path, None)
-
-
 def provided_digest(
     values: dict[tuple[str, str], str], namespaces: Collection[str]
 ) -> str:
@@ -190,23 +118,42 @@ def provided_digest(
     return digest.hexdigest()
 
 
-def enabled_resource_packs(pack_root: Path) -> Iterator[Path]:
-    """``options.txt`` 啟用的檔案型資源包，依優先序由低到高。"""
+def enabled_resource_packs(pack_root: Path) -> list[Path]:
+    """``options.txt`` 啟用的檔案型資源包，依優先序由低到高；清單讀不到時視為沒有啟用。"""
     try:
-        text = (pack_root / "options.txt").read_text(encoding="utf-8")
-        line = next(
-            row for row in text.splitlines() if row.startswith("resourcePacks:")
-        )
-        names = json.loads(line.partition(":")[2])
-    except (OSError, UnicodeError, ValueError, StopIteration):
-        return
-    for name in names if isinstance(names, list) else ():
-        if isinstance(name, str) and name.startswith("file/"):
-            yield pack_root / "resourcepacks" / Path(name.removeprefix("file/")).name
+        names = read_enabled_resource_packs(pack_root)
+    except ValueError as exc:
+        logger.warning("無法確認啟用的資源包，視為沒有啟用：%s", exc)
+        return []
+    return [pack_root / "resourcepacks" / name for name in names]
+
+
+def read_enabled_resource_packs(pack_root: Path) -> list[str]:
+    """啟用的檔案型資源包檔名，依優先序由低到高。
+
+    沒有 ``options.txt`` 或其中沒有這一行代表遊戲還沒存過設定，沒有啟用任何資源包；
+    檔案存在卻讀不出清單時拋出 ``ValueError``，不可當成沒有啟用。
+    """
+    path = pack_root / "options.txt"
+    if not path.exists():
+        return []
+    try:
+        rows = path.read_text(encoding="utf-8").splitlines()
+        line = next((row for row in rows if row.startswith("resourcePacks:")), None)
+        names = [] if line is None else json.loads(line.partition(":")[2])
+        if not isinstance(names, list):
+            raise TypeError("resourcePacks 不是清單")
+    except (OSError, ValueError, TypeError) as exc:
+        raise ValueError(f"讀不出 options.txt 的資源包啟用清單：{exc}") from exc
+    return [
+        Path(name.removeprefix("file/")).name
+        for name in names
+        if isinstance(name, str) and name.startswith("file/")
+    ]
 
 
 def _optional_lang_values(
-    source: Path, namespaces: set[str] | None
+    source: Path, namespaces: set[str]
 ) -> dict[tuple[str, str], str]:
     try:
         return _lang_values(source, namespaces)
@@ -215,18 +162,10 @@ def _optional_lang_values(
         return {}
 
 
-def _lang_values(
-    source: Path, namespaces: set[str] | None
-) -> dict[tuple[str, str], str]:
-    """讀取一個資料夾、資源包 ZIP 或 jar 的 ``assets/<namespace>/lang/zh_tw.json``。
-
-    ``namespaces`` 為 None 時讀取全部命名空間。
-    """
+def _lang_values(source: Path, namespaces: set[str]) -> dict[tuple[str, str], str]:
+    """讀取一個資料夾、資源包 ZIP 或 jar 的 ``assets/<namespace>/lang/zh_tw.json``。"""
     out: dict[tuple[str, str], str] = {}
     if source.is_dir():
-        if namespaces is None:
-            found = source.glob("assets/*/lang/zh_tw.json")
-            namespaces = {path.parts[-3] for path in found}
         for namespace in namespaces:
             path = source / "assets" / namespace / "lang" / "zh_tw.json"
             if path.is_file():
@@ -235,19 +174,11 @@ def _lang_values(
     try:
         with zipfile.ZipFile(source) as archive:
             names = set(archive.namelist())
-            if namespaces is None:
-                parts = (name.split("/") for name in names)
-                namespaces = {
-                    part[1]
-                    for part in parts
-                    if len(part) == 4
-                    and (part[0], *part[2:]) == ("assets", "lang", "zh_tw.json")
-                }
             for namespace in namespaces:
                 name = f"assets/{namespace}/lang/zh_tw.json"
                 if name not in names:
                     continue
-                if archive.getinfo(name).file_size > _MAX_LANG_BYTES:
+                if archive.getinfo(name).file_size > MAX_LANG_BYTES:
                     raise ValueError(f"語系檔過大：{name}")
                 _add_lang(out, namespace, archive.read(name))
     except (zipfile.BadZipFile, NotImplementedError, RuntimeError) as exc:

@@ -41,6 +41,7 @@ from translation_tool.translation_db.managed_kubejs import (
     RestoredFile,
     content_hash,
     load_managed_files,
+    managed_status,
     restore_managed_files,
     value_hash,
     write_managed_files,
@@ -168,11 +169,13 @@ class PackOutputReport:
     mod_provided_retained: int = 0  # 其中仍在來源模組包既有 zh_tw 裡的鍵
     # 讀不到、無法確認是否仍有這些鍵的既有 zh_tw（只列不寫入的目標檔）
     mod_provided_unchecked: list[str] = field(default_factory=list)
-    # 部署後被手動修改，保留模組包現值、沒有寫入本次譯文的鍵（``檔案:鍵``）
+    # 部署後被手動修改、保留模組包現況的腳本與鍵（``檔案:鍵``），不論本次有沒有候選譯文
     manual_kept: list[str] = field(default_factory=list)
     managed_removed: int = 0  # 先前由本工具寫入、本次不再提供而移除的鍵
     # 先前部署過、但本次沒有候選或整組略過的檔案；維持模組包現狀
     managed_untouched: list[str] = field(default_factory=list)
+    # 先前部署過、之後被使用者刪除的檔案
+    managed_deleted: list[str] = field(default_factory=list)
     unsupported: list[str] = field(default_factory=list)
     conflicts: list[str] = field(default_factory=list)
     stale_sources: list[str] = field(default_factory=list)
@@ -218,6 +221,7 @@ class PackOutputReport:
             "manual_kept": list(self.manual_kept),
             "managed_removed": self.managed_removed,
             "managed_untouched": list(self.managed_untouched),
+            "managed_deleted": list(self.managed_deleted),
             "unsupported": list(self.unsupported),
             "conflicts": list(self.conflicts),
             "stale_sources": list(self.stale_sources),
@@ -379,6 +383,7 @@ def _export_from_view(
     else:
         _validate_output_destination(root, output, scope)
     report = PackOutputReport(str(scope), str(output), bool(dry_run))
+    _record_manual_state(pack, report, progress)
     items = db.effective_pack_translations(version, scope)
     if allowed_kinds is not None:
         selected_kinds = frozenset(allowed_kinds)
@@ -410,7 +415,7 @@ def _export_from_view(
         allow_partial=allow_partial,
         resource_pack=resource_pack,
     )
-    plans = _drop_manual_edits(pack, plans, report, progress)
+    plans = _drop_manual_edits(pack, plans)
     if allow_partial:
         plans = _drop_invalid_lang_keys(plans, report)
         plans = _isolate_failing_groups(pack, version, plans, report, progress)
@@ -1023,47 +1028,48 @@ def _kubejs_namespace(target: str) -> str:
     return target.split("/")[1]
 
 
-def _manual_edit(pack: _PackView, plan: _PlannedTranslation) -> str | None:
-    """計畫要寫入的位置在部署後被手動修改時，回傳該位置（``檔案:鍵`` 或腳本檔案）。"""
+def _is_manual_edit(pack: _PackView, plan: _PlannedTranslation) -> bool:
+    """計畫要寫入的位置在部署後是否被手動修改過。"""
     origin = plan.item.origin
     if _is_kubejs_json_origin(origin):
         source = pack.restored.get(plan.target)
-        key = _lang_key(plan.item.key)
-        if source is not None and key in source.manual_keys:
-            return f"kubejs/{plan.target}:{key}"
-        return None
+        return source is not None and _lang_key(plan.item.key) in source.manual_keys
     if origin.source_kind != KIND_KUBEJS_SCRIPT and not _is_kubejs_js_origin(origin):
-        return None
-    relative = _safe_relative(origin.source_path)
-    source = pack.restored.get(relative)
-    return f"kubejs/{relative}" if source is not None and source.manual_script else None
+        return False
+    source = pack.restored.get(_safe_relative(origin.source_path))
+    return source is not None and source.manual_file
 
 
 def _drop_manual_edits(
+    pack: _PackView, plans: list[_PlannedTranslation]
+) -> list[_PlannedTranslation]:
+    return [plan for plan in plans if not _is_manual_edit(pack, plan)]
+
+
+def _record_manual_state(
     pack: _PackView,
-    plans: list[_PlannedTranslation],
     report: PackOutputReport,
     progress: Callable[[str], None] | None,
-) -> list[_PlannedTranslation]:
-    """拿掉部署後被手動修改過的語系鍵與腳本，保留模組包現況並列出。"""
-    kept: list[_PlannedTranslation] = []
-    manual: set[str] = set()
-    for plan in plans:
-        edited = _manual_edit(pack, plan)
-        if edited is None:
-            kept.append(plan)
-        else:
-            manual.add(edited)
-    report.manual_kept = sorted(manual)
-    if manual:
+) -> None:
+    """依檔案現況列出手動修改與被刪除的檔案，不受本次有沒有候選譯文影響。"""
+    status = managed_status(pack.managed, pack.restored)
+    report.manual_kept = list(status.manual)
+    report.managed_deleted = list(status.deleted)
+    if report.manual_kept:
         _note(
             progress,
-            f"✋ {len(manual):,} 個鍵或腳本在部署後被手動修改，保留現況不覆蓋；"
-            "要改用資料庫譯文時，先從 zh_tw.json 刪除該鍵，或把腳本換回原文版再輸出；"
-            f"模組包更新的新版腳本要先從 kubejs/{MANAGED_DIR}/manifest.json 刪除該檔的項目："
-            "" + ", ".join(report.manual_kept[:5]),
+            f"✋ {len(report.manual_kept):,} 個鍵或腳本在部署後被手動修改，保留現況不覆蓋；"
+            "語系鍵要改用資料庫譯文時，先從 zh_tw.json 刪除該鍵再輸出；腳本要重新套用時，"
+            "使用 tools/deploy_overlay.py reapply；模組包更新的新版腳本要先從 "
+            f"kubejs/{MANAGED_DIR}/manifest.json 刪除該檔的項目："
+            + ", ".join(report.manual_kept[:5]),
         )
-    return kept
+    if report.managed_deleted:
+        _note(
+            progress,
+            f"ℹ️ {len(report.managed_deleted):,} 個先前部署的檔案已從模組包刪除："
+            + ", ".join(report.managed_deleted[:5]),
+        )
 
 
 def _drop_invalid_lang_keys(
@@ -1129,13 +1135,15 @@ def _restage_managed_files(
     for relative, entry in pack.managed.items():
         restored = pack.restored.get(relative)
         if restored is None:
-            continue  # 檔案已從模組包刪除，沒有東西需要追蹤
+            # 檔案已被刪除：保留紀錄，之後被放回來時才認得出是本工具寫的內容
+            managed[relative] = entry
+            continue
+        if restored.manual_file:
+            managed[relative] = entry
+            continue
         if relative not in considered:
             managed[relative] = entry
             report.managed_untouched.append(f"kubejs/{relative}")
-            continue
-        if restored.manual_script:
-            managed[relative] = entry
             continue
         report.managed_removed += _count_removed_keys(
             pack, relative, entry, written.get(relative) or {}
@@ -1143,10 +1151,22 @@ def _restage_managed_files(
         if relative not in written:
             path = stage / "kubejs" / relative
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(b"{}\n" if restored.content is None else restored.content)
+            content = b"{}\n" if restored.content is None else restored.content
+            path.write_bytes(content)
+            if restored.manual_keys:
+                managed[relative] = ManagedFile(
+                    content_hash(content),
+                    entry.original,
+                    _remembered_keys(entry, restored),
+                )
     for relative, keys in written.items():
         output = (stage / "kubejs" / relative).read_bytes()
         original = _original_content(pack, relative, is_script=keys is None)
+        if keys is not None and relative in pack.restored:
+            remembered = _remembered_keys(
+                pack.managed[relative], pack.restored[relative]
+            )
+            keys = {**remembered, **keys}
         managed[relative] = ManagedFile(content_hash(output), original, keys)
     if report.managed_removed:
         _note(
@@ -1162,6 +1182,12 @@ def _restage_managed_files(
     if managed or pack.managed:
         # 沒有剩餘項目時也要寫出空的紀錄，取代模組包裡的舊紀錄
         write_managed_files(stage / "kubejs", managed)
+
+
+def _remembered_keys(entry: ManagedFile, restored: RestoredFile) -> dict[str, str]:
+    """手動修改的鍵沿用舊雜湊；少了它，換回原文的鍵下次會被當成沒有部署過。"""
+    keys = entry.keys or {}
+    return {key: keys[key] for key in restored.manual_keys if key in keys}
 
 
 def _count_removed_keys(
@@ -1186,7 +1212,7 @@ def _original_content(
     以這次實際使用的來源為準。
     """
     previous = pack.managed.get(relative)
-    if previous is not None and relative in pack.restored and not is_script:
+    if previous is not None and not is_script:
         return previous.original
     source = pack.kubejs_file(relative)
     return source.read_bytes() if source.is_file() else None
@@ -2021,6 +2047,7 @@ def _write_output_ownership_marker(
                     "sha256": report.provided_sha256,
                 },
                 "manual_kept": report.manual_kept,
+                "managed_deleted": report.managed_deleted,
                 "skipped_groups": [group.as_dict() for group in report.skipped_groups],
                 "untranslated_fields": report.untranslated_fields,
             },
