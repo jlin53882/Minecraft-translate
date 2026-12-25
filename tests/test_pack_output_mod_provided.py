@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import zipfile
 from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path
@@ -28,6 +29,16 @@ def _write_lang(root: Path, locale: str, values: dict[str, str]) -> Path:
     return path
 
 
+def _write_jar(path: Path, values: dict[str, str], namespace: str = "demo") -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr(
+            f"assets/{namespace}/lang/zh_tw.json",
+            json.dumps(values, ensure_ascii=False),
+        )
+    return path
+
+
 def _export(
     tmp_path: Path,
     locale: str,
@@ -37,10 +48,18 @@ def _export(
     existing_zh_tw: dict[str, str] | None = None,
     changed_source: dict[str, str] | None = None,
     on_progress: Callable[[str], None] | None = None,
+    jar_values: dict[str, str] | None = None,
+    resource_pack: Path | None = None,
 ):
-    """匯入來源語系與模組條目、把每個 KubeJS 條目翻成「譯 <key>」後輸出。"""
+    """匯入來源語系與模組條目、把每個 KubeJS 條目翻成「譯 <key>」後輸出。
+
+    ``jar_values`` 是模組 jar 內附的繁中；未指定時與模組條目的譯文相同。
+    """
     root = tmp_path / "pack"
     _write_lang(root, locale, source_values)
+    if jar_values is None:
+        jar_values = {item.key: item.zh_tw for item in mod_items if item.zh_tw}
+    _write_jar(root / "mods" / "demo.jar", jar_values)
     db = TranslationDB(tmp_path / "translation.db")
     messages: list[str] = []
     try:
@@ -71,6 +90,7 @@ def _export(
             output,
             pack_scope=scan.pack_scope,
             progress=record,
+            resource_pack=resource_pack,
         )
     finally:
         db.close()
@@ -200,6 +220,7 @@ def test_unreadable_zh_tw_of_a_skipped_file_does_not_block_publish(tmp_path: Pat
 
 def test_partial_output_skips_only_the_file_whose_zh_tw_is_unreadable(tmp_path: Path):
     root = tmp_path / "pack"
+    _write_jar(root / "mods" / "demo.jar", {"demo.west": "西"})
     _write_lang(root, "pt_br", {"demo.west": "O", "demo.pack_only": "Meu"})
     script = root / "kubejs/client_scripts/tip.js"
     script.parent.mkdir(parents=True)
@@ -233,3 +254,83 @@ def test_partial_output_skips_only_the_file_whose_zh_tw_is_unreadable(tmp_path: 
         "kubejs/assets/demo/lang/zh_tw.json"
     ]
     assert (tmp_path / "out-partial/kubejs/client_scripts/tip.js").is_file()
+
+
+def test_mod_translation_is_written_when_no_file_provides_it(tmp_path: Path):
+    """資料庫有模組譯文、但沒有檔案提供時，寫入模組譯文，而不是略過或寫入外語轉譯。"""
+    report, written, messages = _export(
+        tmp_path, "pt_br", {"demo.west": "O"}, [_mod("demo.west", "西")], jar_values={}
+    )
+
+    assert written == {"demo.west": "西"}
+    assert report.mod_provided_skipped == 0
+    assert report.mod_provided_unconfirmed == 1
+    assert any("沒有提供" in message for message in messages)
+
+
+def test_english_value_in_the_jar_is_not_a_translation(tmp_path: Path):
+    _report, written, _messages = _export(
+        tmp_path,
+        "pt_br",
+        {"demo.west": "O"},
+        [_mod("demo.west", "西")],
+        jar_values={"demo.west": "West"},
+    )
+
+    assert written == {"demo.west": "西"}
+
+
+def test_mod_translation_with_broken_format_keeps_the_original_plan(tmp_path: Path):
+    _report, written, _messages = _export(
+        tmp_path,
+        "pt_br",
+        {"demo.west": "O"},
+        [_mod("demo.west", "西", en_us="West %s")],
+        jar_values={},
+    )
+
+    assert written == {"demo.west": "譯 demo.west"}
+
+
+def test_resource_pack_to_deploy_confirms_the_translation(tmp_path: Path):
+    pack = _write_jar(tmp_path / "pack.zip", {"demo.west": "西"})
+    report, written, _messages = _export(
+        tmp_path,
+        "pt_br",
+        {"demo.west": "O"},
+        [_mod("demo.west", "西")],
+        jar_values={},
+        resource_pack=pack,
+    )
+
+    assert written is None
+    assert report.mod_provided_skipped == 1
+
+
+def test_missing_resource_pack_to_deploy_stops_the_export(tmp_path: Path):
+    with pytest.raises(PackOutputError, match="資源包"):
+        _export(
+            tmp_path,
+            "pt_br",
+            {"demo.west": "O"},
+            [_mod("demo.west", "西")],
+            resource_pack=tmp_path / "missing.zip",
+        )
+
+    assert not (tmp_path / "overlay").exists()
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_only_enabled_resource_packs_count(tmp_path: Path, enabled: bool):
+    root = tmp_path / "pack"
+    _write_jar(root / "resourcepacks" / "zh.zip", {"demo.west": "西"})
+    names = ["vanilla", "file/zh.zip"] if enabled else ["vanilla"]
+    (root / "options.txt").write_text(
+        f"lang:zh_tw\nresourcePacks:{json.dumps(names)}\n", encoding="utf-8"
+    )
+    report, _written, _messages = _export(
+        tmp_path, "pt_br", {"demo.west": "O"}, [_mod("demo.west", "西")], jar_values={}
+    )
+
+    assert report.mod_provided_skipped == int(enabled)
+    assert report.mod_provided_unconfirmed == int(not enabled)

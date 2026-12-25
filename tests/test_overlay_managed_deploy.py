@@ -1,0 +1,430 @@
+"""重複部署：舊譯文不回流、手動修改不被覆蓋、部署可中斷與回復，資料庫不受影響。"""
+
+from __future__ import annotations
+
+import json
+import shutil
+from pathlib import Path
+
+import pytest
+
+from tools import deploy_overlay
+from translation_tool.translation_db import overlay_deploy
+from translation_tool.translation_db.managed_kubejs import MANAGED_DIR
+from translation_tool.translation_db.models import ScanItem
+from translation_tool.translation_db.overlay_deploy import (
+    OverlayDeployError,
+    apply_overlay_deployment,
+    plan_overlay_deployment,
+    rollback_overlay_deployment,
+)
+from translation_tool.translation_db.pack_output import (
+    PackOutputError,
+    export_pack_overlay,
+)
+from translation_tool.translation_db.pack_sources import scan_pack_sources
+from translation_tool.translation_db.repository import TranslationDB
+from translation_tool.translation_db.schema import KIND_LANG
+
+_VERSION = "1.21.1"
+_LANG = "kubejs/assets/demo/lang/zh_tw.json"
+_SCRIPT = "kubejs/client_scripts/tip.js"
+_SCRIPT_TEXT = (
+    "// 作者註解\nItemEvents.tooltip(event => {\n"
+    "  event.add('demo:x', Text.of('Good tip'));\n});\n"
+)
+
+
+class _Pack:
+    """小型模組包與資料庫；每次輸出、部署都走正式流程。"""
+
+    def __init__(self, tmp_path: Path) -> None:
+        self.tmp = tmp_path
+        self.root = tmp_path / "pack"
+        self.db = TranslationDB(tmp_path / "translation.db")
+        self.runs = 0
+        self.report = None
+
+    def write(self, relative: str, content: object) -> None:
+        path = self.root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        text = content if isinstance(content, str) else json.dumps(content)
+        path.write_text(text, encoding="utf-8", newline="\n")
+
+    def lang(self) -> dict[str, str]:
+        return json.loads((self.root / _LANG).read_text(encoding="utf-8"))
+
+    def script(self) -> str:
+        return (self.root / _SCRIPT).read_text(encoding="utf-8")
+
+    def scan(self) -> None:
+        self.db.ingest(_VERSION, scan_pack_sources(self.root, _VERSION).items)
+
+    def translate(self, values: dict[str, str]) -> None:
+        for entry_id, en_us in self.db._q("SELECT id, en_us FROM entry"):
+            if en_us in values:
+                self.db.save_manual(entry_id, values[en_us], propagate=False)
+
+    def export(self, **options: object) -> Path:
+        self.runs += 1
+        output = self.tmp / f"overlay-{self.runs}"
+        self.report = export_pack_overlay(
+            self.db, self.root, _VERSION, output, **options
+        )
+        return Path(self.report.output_root)
+
+    def deploy(self, **options: object) -> Path:
+        plan = plan_overlay_deployment(self.export(**options), self.root)
+        return apply_overlay_deployment(plan, self.tmp / "backups")
+
+    def snapshot(self) -> dict[str, bytes]:
+        return {
+            path.relative_to(self.root).as_posix(): path.read_bytes()
+            for path in self.root.rglob("*")
+            if path.is_file()
+        }
+
+    def database(self) -> list[tuple]:
+        """條目、譯文、審核狀態、來源與歷史的完整內容。"""
+        tables = ("entry", "translation", "entry_origin", "effective", "history")
+        return [tuple(row) for t in tables for row in self.db._q(f"SELECT * FROM {t}")]
+
+
+@pytest.fixture
+def pack(tmp_path: Path):
+    value = _Pack(tmp_path)
+    value.write(
+        "kubejs/assets/demo/lang/en_us.json",
+        {"demo.a": "Alpha", "demo.b": "Beta", "demo.c": "Gamma"},
+    )
+    value.write(_LANG, {"demo.author": "作者原文", "demo.b": "作者的乙"})
+    value.write(_SCRIPT, _SCRIPT_TEXT)
+    value.scan()
+    value.translate({"Alpha": "甲", "Beta": "乙", "Good tip": "好提示"})
+    yield value
+    value.db.close()
+
+
+def test_old_value_does_not_return_after_the_translation_is_withdrawn(pack: _Pack):
+    pack.deploy()
+    assert pack.lang() == {"demo.author": "作者原文", "demo.a": "甲", "demo.b": "乙"}
+
+    # 照抄原文等於沒有譯文：不再輸出 demo.a；demo.b 恢復作者原值
+    pack.translate({"Alpha": "Alpha", "Beta": "Beta"})
+    pack.deploy()
+
+    assert pack.lang() == {"demo.author": "作者原文", "demo.b": "作者的乙"}
+    assert pack.report.managed_removed == 2
+
+
+def test_file_created_by_the_tool_loses_every_old_value(pack: _Pack):
+    pack.write("kubejs/assets/fresh/lang/en_us.json", {"fresh.a": "Fresh"})
+    pack.scan()
+    pack.translate({"Fresh": "新的"})
+    pack.deploy()
+    target = pack.root / "kubejs/assets/fresh/lang/zh_tw.json"
+    assert json.loads(target.read_text(encoding="utf-8")) == {"fresh.a": "新的"}
+
+    pack.translate({"Fresh": "Fresh"})
+    pack.deploy()
+    assert json.loads(target.read_text(encoding="utf-8")) == {}
+
+
+def test_keys_now_provided_by_the_mod_are_removed(pack: _Pack):
+    """曾寫入外語轉譯的鍵，資源包開始提供後要移除，不能留著覆蓋模組繁中。"""
+    pack.write("kubejs/assets/jm/lang/pt_br.json", {"jm.west": "O"})
+    pack.scan()
+    pack.translate({"O": "的"})
+    pack.deploy()
+    target = pack.root / "kubejs/assets/jm/lang/zh_tw.json"
+    assert json.loads(target.read_text(encoding="utf-8")) == {"jm.west": "的"}
+
+    pack.db.ingest(_VERSION, [ScanItem(KIND_LANG, "jm", "jm.west", "W", zh_tw="西")])
+    pack.write("zh/assets/jm/lang/zh_tw.json", {"jm.west": "西"})
+    pack.deploy(resource_pack=pack.root / "zh")
+
+    assert json.loads(target.read_text(encoding="utf-8")) == {}
+
+
+def test_script_is_rebuilt_from_the_original_on_every_deployment(pack: _Pack):
+    pack.deploy()
+    assert "好提示" in pack.script()
+
+    pack.translate({"Good tip": "更好的提示"})
+    pack.deploy()
+    assert "更好的提示" in pack.script()
+    assert "作者註解" in pack.script()
+
+    pack.translate({"Good tip": "Good tip"})
+    pack.deploy()
+    assert pack.script() == _SCRIPT_TEXT
+
+
+def test_repeated_deployment_is_stable_and_never_touches_the_database(pack: _Pack):
+    before = pack.database()
+    pack.deploy()
+    first = pack.snapshot()
+    # 重新掃描已部署的模組包：自己的譯文不可變成原文、自帶繁中或新的來源
+    pack.scan()
+    assert pack.database() == before
+
+    plan = plan_overlay_deployment(pack.export(), pack.root)
+    assert plan.pending == ()
+    assert pack.snapshot() == first
+    assert pack.database() == before
+
+
+def test_manual_edits_survive_and_are_listed(pack: _Pack):
+    pack.deploy()
+    pack.write(_LANG, {**pack.lang(), "demo.a": "我改的甲", "demo.c": "我加的丙"})
+    pack.scan()
+    pack.translate({"Alpha": "新甲", "Gamma": "丙", "Beta": "新乙"})
+
+    for _round in range(2):
+        pack.deploy()
+        assert pack.lang() == {
+            "demo.author": "作者原文",
+            "demo.a": "我改的甲",
+            "demo.b": "新乙",
+            "demo.c": "我加的丙",
+        }
+        assert pack.report.manual_kept == [f"{_LANG}:demo.a", f"{_LANG}:demo.c"]
+
+
+def test_manually_edited_script_is_skipped_and_kept(pack: _Pack):
+    pack.deploy()
+    edited = pack.script() + "// 我加的一行\n"
+    pack.write(_SCRIPT, edited)
+
+    with pytest.raises(PackOutputError, match="stale="):
+        pack.export()
+    pack.translate({"Good tip": "更好的提示", "Alpha": "新甲"})
+    pack.deploy(allow_partial=True)
+
+    assert pack.script() == edited
+    assert pack.lang()["demo.a"] == "新甲"
+    assert _SCRIPT in pack.report.managed_untouched
+
+
+def test_files_without_candidates_keep_their_translations(pack: _Pack):
+    """這次沒有讀到任何候選（例如只輸出 FTB）不代表譯文被撤回。"""
+    pack.deploy()
+    deployed = pack.lang()
+    pack.write("kubejs/assets/other/lang/en_us.json", {"other.a": "Other"})
+    pack.db._conn.execute(
+        "DELETE FROM entry_origin WHERE source_path LIKE 'assets/demo/%'"
+    )
+    pack.db._conn.commit()
+    scan = scan_pack_sources(pack.root, _VERSION)
+    pack.db.ingest(_VERSION, [i for i in scan.items if i.mod_id.startswith("other")])
+    pack.translate({"Other": "其他"})
+    pack.deploy()
+
+    assert pack.lang() == deployed
+    assert pack.report.managed_untouched == [_LANG]
+
+
+def test_one_invalid_key_does_not_hold_back_the_whole_file(pack: _Pack):
+    """單一鍵格式不符時只略過該鍵；同檔的舊譯文仍要更新。"""
+    pack.write(
+        "kubejs/assets/fmt/lang/en_us.json", {"fmt.a": "First", "fmt.b": "Use %s"}
+    )
+    pack.scan()
+    pack.translate({"First": "第一"})
+    pack.deploy()
+    pack.translate({"First": "首先", "Use %s": "使用"})
+    with pytest.raises(PackOutputError, match="格式驗證失敗"):
+        pack.export()
+    pack.deploy(allow_partial=True)
+
+    target = pack.root / "kubejs/assets/fmt/lang/zh_tw.json"
+    assert json.loads(target.read_text(encoding="utf-8")) == {"fmt.a": "首先"}
+    assert "fmt.b" in pack.report.untranslated_fields[0]
+
+
+def test_pack_without_record_is_never_cleaned(pack: _Pack):
+    pack.write(_LANG, {"demo.old": "不明來源", "demo.b": "作者的乙"})
+    pack.scan()
+    pack.deploy()
+
+    assert pack.lang()["demo.old"] == "不明來源"
+    assert pack.report.managed_removed == 0
+
+
+@pytest.mark.parametrize("damage", ["manifest", "original"])
+def test_damaged_record_stops_scan_and_export(pack: _Pack, damage: str):
+    pack.deploy()
+    folder = pack.root / "kubejs" / MANAGED_DIR
+    if damage == "manifest":
+        (folder / "manifest.json").write_text("{", encoding="utf-8")
+    else:
+        shutil.rmtree(folder / "originals")
+
+    scan = scan_pack_sources(pack.root, _VERSION)
+    assert [issue["reason"] for issue in scan.issues] == ["managed_record_invalid"]
+    assert scan.items == []
+    with pytest.raises(PackOutputError, match="部署紀錄無法使用"):
+        pack.export()
+
+
+def test_preview_lists_changes_and_writes_nothing(pack: _Pack):
+    overlay = pack.export()
+    before = pack.snapshot()
+    preview = plan_overlay_deployment(overlay, pack.root).as_dict()
+
+    assert _LANG in preview["change"]
+    assert f"kubejs/{MANAGED_DIR}/manifest.json" in preview["add"]
+    assert preview["keys"][_LANG] == {
+        "added": ["demo.a"],
+        "changed": ["demo.b"],
+        "removed": [],
+    }
+    assert pack.snapshot() == before
+
+
+def test_rollback_restores_every_byte(pack: _Pack):
+    before = pack.snapshot()
+    backup = pack.deploy()
+    assert pack.snapshot() != before
+
+    rollback_overlay_deployment(backup, pack.root)
+    assert pack.snapshot() == before
+    assert not (pack.root / "kubejs" / MANAGED_DIR).exists()
+    again = rollback_overlay_deployment(backup, pack.root)
+    assert not again.restored and not again.removed
+
+
+def test_rollback_stops_at_later_manual_edits(pack: _Pack):
+    original_script = pack.script()
+    backup = pack.deploy()
+    pack.write(_LANG, {"demo.mine": "後來改的"})
+    edited = pack.snapshot()
+
+    report = rollback_overlay_deployment(backup, pack.root)
+    assert report.conflicts == [_LANG]
+    assert pack.snapshot() == edited
+
+    report = rollback_overlay_deployment(backup, pack.root, skip_conflicts=True)
+    assert pack.lang() == {"demo.mine": "後來改的"}
+    assert pack.script() == original_script
+
+
+@pytest.mark.parametrize("error", [OSError("磁碟已滿"), KeyboardInterrupt()])
+def test_failure_midway_restores_the_pack(pack: _Pack, error: BaseException):
+    plan = plan_overlay_deployment(pack.export(), pack.root)
+    before = pack.snapshot()
+    written: list[str] = []
+
+    def fail(target: str) -> None:
+        if len(written) == 2:
+            raise error
+        written.append(target)
+
+    expected = OverlayDeployError if isinstance(error, OSError) else type(error)
+    with pytest.raises(expected):
+        apply_overlay_deployment(plan, pack.tmp / "backups", on_file=fail)
+    assert len(written) == 2
+    assert pack.snapshot() == before
+
+
+def test_killed_deployment_can_be_rolled_back_or_continued(
+    pack: _Pack, monkeypatch: pytest.MonkeyPatch
+):
+    """強制結束時沒有機會自動回復：日誌仍可回復，重新部署也能接續。"""
+    overlay = pack.export()
+    before = pack.snapshot()
+    monkeypatch.setattr(
+        overlay_deploy, "_recover_failed_deployment", lambda *_args: "killed"
+    )
+
+    def die(target: str) -> None:
+        if target == _LANG:
+            raise OSError("killed")
+
+    def kill() -> None:
+        with pytest.raises(OverlayDeployError):
+            apply_overlay_deployment(
+                plan_overlay_deployment(overlay, pack.root),
+                pack.tmp / "backups",
+                on_file=die,
+            )
+
+    kill()
+    assert pack.snapshot() != before
+    (backup,) = (pack.tmp / "backups").iterdir()
+    rollback_overlay_deployment(backup, pack.root)
+    assert pack.snapshot() == before
+
+    kill()
+    plan = plan_overlay_deployment(overlay, pack.root)
+    apply_overlay_deployment(plan, pack.tmp / "backups")
+    assert plan_overlay_deployment(overlay, pack.root).pending == ()
+
+
+def test_pack_changed_after_export_is_a_conflict(pack: _Pack):
+    overlay = pack.export()
+    pack.write(_LANG, {"demo.new": "輸出後才改"})
+    before = pack.snapshot()
+
+    plan = plan_overlay_deployment(overlay, pack.root)
+    assert plan.conflicts == (_LANG,)
+    with pytest.raises(OverlayDeployError, match="重新輸出"):
+        apply_overlay_deployment(plan, pack.tmp / "backups")
+    assert pack.snapshot() == before
+
+
+@pytest.mark.parametrize("damage", ["missing", "extra", "changed", "no_marker"])
+def test_incomplete_overlay_is_rejected(pack: _Pack, damage: str):
+    overlay = pack.export()
+    target = overlay / _LANG
+    if damage == "missing":
+        target.unlink()
+    elif damage == "extra":
+        (overlay / "kubejs" / "extra.js").write_text("", encoding="utf-8")
+    elif damage == "changed":
+        target.write_text("{}", encoding="utf-8")
+    else:
+        (overlay / ".minecraft-translate-overlay.json").unlink()
+
+    with pytest.raises(OverlayDeployError):
+        plan_overlay_deployment(overlay, pack.root)
+
+
+def test_missing_resource_pack_never_falls_back(pack: _Pack):
+    overlay = pack.export()
+    with pytest.raises(OverlayDeployError, match="找不到指定的資源包"):
+        plan_overlay_deployment(overlay, pack.root, resource_pack=pack.tmp / "pack.zip")
+
+
+def test_locked_database_keeps_the_previous_output(pack: _Pack, tmp_path: Path):
+    """資料庫讀不到時整個輸出失敗，不會用殘缺內容取代上一份。"""
+    import sqlite3
+
+    output = tmp_path / "overlay"
+    export_pack_overlay(pack.db, pack.root, _VERSION, output)
+    before = {p: p.read_bytes() for p in output.rglob("*") if p.is_file()}
+    pack.db._conn.execute("PRAGMA busy_timeout = 50")
+    pack.db._conn.execute("PRAGMA journal_mode = DELETE")
+    locker = sqlite3.connect(tmp_path / "translation.db")
+    try:
+        locker.execute("BEGIN EXCLUSIVE")
+        with pytest.raises((sqlite3.OperationalError, PackOutputError)):
+            export_pack_overlay(pack.db, pack.root, _VERSION, output)
+    finally:
+        locker.close()
+
+    assert {p: p.read_bytes() for p in output.rglob("*") if p.is_file()} == before
+
+
+def test_command_line_previews_applies_and_rolls_back(pack: _Pack, capsys):
+    overlay, root = str(pack.export()), str(pack.root)
+    before = pack.snapshot()
+    assert deploy_overlay.main(["preview", overlay, root]) == 0
+    assert _LANG in capsys.readouterr().out
+    backups = str(pack.tmp / "backups")
+    assert deploy_overlay.main(["apply", overlay, root, "--backup", backups]) == 0
+    backup = json.loads(capsys.readouterr().out)["backup"]
+    assert pack.lang()["demo.a"] == "甲"
+    assert deploy_overlay.main(["rollback", backup, root]) == 0
+    assert pack.snapshot() == before
+    assert deploy_overlay.main(["preview", str(pack.tmp / "none"), root]) == 2

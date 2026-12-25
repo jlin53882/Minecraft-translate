@@ -45,6 +45,12 @@ from translation_tool.plugins.kubejs.kubejs_tooltip_extract import (
     parse_client_lang_add,
     split_js_args,
 )
+from translation_tool.translation_db.managed_kubejs import (
+    MANAGED_DIR,
+    ManagedKubejsError,
+    load_managed_files,
+    restore_managed_files,
+)
 from translation_tool.translation_db.models import (
     EntryOrigin,
     ScanItem,
@@ -183,6 +189,8 @@ class PackScanResult:
     adopted_existing: bool = False
     # 使用者關閉「讀取 zh_cn」：發現與讀取語系時就排除 zh_cn，不解析、不回報其問題
     skip_zh_cn: bool = False
+    # 本工具先前部署的檔案還原後的來源內容；讀取時取代模組包現有的檔案
+    restored_sources: dict[Path, bytes] = field(default_factory=dict, repr=False)
     items: list[ScanItem] = field(default_factory=list)
     # 目前掃描確認為空白的 KubeJS lang 事件；若舊版掃描曾建立 origin，
     # 匯入時只移除該精確來源，不刪除條目或其他來源。
@@ -561,7 +569,9 @@ def _iter_files(root: Path, suffixes: tuple[str, ...], result: PackScanResult):
 def _read_text(path: Path, result: PackScanResult) -> tuple[str, str] | None:
     started = time.perf_counter()
     try:
-        raw = path.read_bytes()
+        raw = result.restored_sources.get(path)
+        if raw is None:
+            raw = path.read_bytes()
         return raw.decode("utf-8-sig"), hashlib.sha256(raw).hexdigest()
     except (OSError, UnicodeDecodeError) as exc:
         result.issues.append(
@@ -576,7 +586,34 @@ def _relative(path: Path, root: Path) -> str:
     return path.relative_to(root).as_posix()
 
 
+def _restore_deployed_kubejs(root: Path, result: PackScanResult) -> bool:
+    """先把本工具部署過的內容還原成來源，避免把自己的譯文當成模組包原文或自帶繁中。
+
+    回傳 False 代表紀錄損壞、分不出來源與譯文，不可掃描。
+    """
+    try:
+        restored = restore_managed_files(root, load_managed_files(root))
+    except (OSError, ManagedKubejsError) as exc:
+        result.issues.append(
+            _issue(
+                root / MANAGED_DIR,
+                "managed_record_invalid",
+                str(exc),
+                status="parse_failed",
+            )
+        )
+        return False
+    for relative, source in restored.items():
+        # 本工具新建的語系檔在來源中不存在，以沒有任何鍵的內容代表
+        result.restored_sources[root / relative] = (
+            b"{}" if source.content is None else source.content
+        )
+    return True
+
+
 def _scan_kubejs(root: Path, version: str, scope: str, result: PackScanResult) -> None:
+    if not _restore_deployed_kubejs(root, result):
+        return
     for path in _iter_files(root, (".js",), result):
         started = time.perf_counter()
         try:
