@@ -50,6 +50,7 @@ from translation_tool.translation_db.mod_provided import (
     mod_translations,
     provided_lang_values,
     provides_translation,
+    resource_pack_hash,
 )
 from translation_tool.translation_db.models import EffectivePackTranslation
 from translation_tool.translation_db.pack_sources import (
@@ -158,6 +159,8 @@ class PackOutputReport:
     mod_provided_skipped: int = 0  # 外語來源且模組已有繁中，不寫入 overlay 的鍵
     # 資料庫有模組譯文，但資源包與模組 jar 都沒有該鍵，改由 overlay 寫入模組譯文的鍵
     mod_provided_unconfirmed: int = 0
+    # 略過的鍵所依賴的資源包：檔名 → 內容雜湊；部署時必須是同一份
+    required_resource_packs: dict[str, str] = field(default_factory=dict)
     mod_provided_retained: int = 0  # 其中仍在來源模組包既有 zh_tw 裡的鍵
     # 讀不到、無法確認是否仍有這些鍵的既有 zh_tw（只列不寫入的目標檔）
     mod_provided_unchecked: list[str] = field(default_factory=list)
@@ -204,6 +207,7 @@ class PackOutputReport:
             "entries_rescan_verified": self.entries_rescan_verified,
             "mod_provided_skipped": self.mod_provided_skipped,
             "mod_provided_unconfirmed": self.mod_provided_unconfirmed,
+            "required_resource_packs": dict(self.required_resource_packs),
             "mod_provided_retained": self.mod_provided_retained,
             "mod_provided_unchecked": list(self.mod_provided_unchecked),
             "manual_kept": list(self.manual_kept),
@@ -442,7 +446,7 @@ def _export_from_view(
             report.entries_applied = len(plans)
             return report
         raise_if_cancelled()
-        _write_output_ownership_marker(stage, pack, scope, report, resource_pack)
+        _write_output_ownership_marker(stage, pack, scope, report)
         _note(progress, f"📤 發布到輸出目錄：{output}")
         _publish_stage(stage, output, root, scope)
         return report
@@ -881,6 +885,36 @@ def _make_plan(
     return plans
 
 
+def _confirm_provided_keys(
+    pack: _PackView,
+    matched: dict[tuple[str, str], ModTranslation],
+    report: PackOutputReport,
+    resource_pack: Path | None,
+) -> set[tuple[str, str]]:
+    """回傳遊戲確實會從資源包或模組 jar 載入譯文的鍵，並記錄它們依賴哪些資源包。"""
+    try:
+        provided = provided_lang_values(
+            pack.root,
+            {_kubejs_namespace(target) for target, _key in matched},
+            resource_pack,
+        )
+    except (OSError, ValueError) as exc:
+        raise PackOutputError(f"無法讀取要一起部署的資源包：{exc}") from exc
+    dropped: set[tuple[str, str]] = set()
+    relied: set[Path] = set()
+    for (target, key), translation in matched.items():
+        value = provided.get((_kubejs_namespace(target), key))
+        if value is None or not provides_translation(value.text, translation):
+            continue
+        dropped.add((target, key))
+        if value.resource_pack is not None:
+            relied.add(value.resource_pack)
+    report.required_resource_packs = {
+        path.name: resource_pack_hash(path) for path in sorted(relied)
+    }
+    return dropped
+
+
 def _drop_mod_provided(
     db: TranslationDB,
     pack: _PackView,
@@ -920,21 +954,7 @@ def _drop_mod_provided(
     }
     if not matched:
         return plans
-    try:
-        provided = provided_lang_values(
-            pack.root,
-            {_kubejs_namespace(target) for target, _key in matched},
-            resource_pack,
-        )
-    except (OSError, ValueError) as exc:
-        raise PackOutputError(f"無法讀取要一起部署的資源包：{exc}") from exc
-    dropped = {
-        (target, key)
-        for (target, key), translation in matched.items()
-        if provides_translation(
-            provided.get((_kubejs_namespace(target), key)), translation
-        )
-    }
+    dropped = _confirm_provided_keys(pack, matched, report, resource_pack)
     kept: list[_PlannedTranslation] = []
     unconfirmed: set[tuple[str, str]] = set()
     for plan in plans:
@@ -1961,12 +1981,11 @@ def _write_output_ownership_marker(
     pack: _PackView,
     scope: str,
     report: PackOutputReport,
-    resource_pack: Path | None,
 ) -> None:
     """在成功發布的快照中記錄輸出目錄的管理身分，以及是否為部分輸出與略過原因。
 
     ``files`` 逐檔記錄輸出內容與輸出當時模組包現有內容的雜湊，部署前用來確認
-    輸出完整、而且模組包在這之後沒有被改過。``resource_pack`` 記錄略過的鍵所依賴的
+    輸出完整、而且模組包在這之後沒有被改過。``resource_packs`` 記錄略過的鍵所依賴的
     資源包，部署時必須是同一份。
     """
     marker = stage / OUTPUT_OWNERSHIP_MARKER
@@ -1978,11 +1997,7 @@ def _write_output_ownership_marker(
                 "pack_scope": scope,
                 "status": report.status,
                 "files": _output_file_hashes(stage, pack),
-                "resource_pack": (
-                    {"name": resource_pack.name, "sha256": _sha256(resource_pack)}
-                    if resource_pack is not None and report.mod_provided_skipped
-                    else None
-                ),
+                "resource_packs": report.required_resource_packs,
                 "manual_kept": report.manual_kept,
                 "skipped_groups": [group.as_dict() for group in report.skipped_groups],
                 "untranslated_fields": report.untranslated_fields,

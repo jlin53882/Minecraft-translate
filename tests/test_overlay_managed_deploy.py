@@ -507,13 +507,70 @@ def test_overlay_requires_the_resource_pack_it_relied_on(pack: _Pack):
     with zipfile.ZipFile(other, "w") as target:
         target.writestr("pack.mcmeta", "{}")
 
-    with pytest.raises(OverlayDeployError, match="必須一起部署"):
+    with pytest.raises(OverlayDeployError, match="必須一起部署同一份"):
         plan_overlay_deployment(overlay, pack.root)
-    with pytest.raises(OverlayDeployError, match="不是同一份"):
+    with pytest.raises(OverlayDeployError, match="必須一起部署同一份"):
         plan_overlay_deployment(overlay, pack.root, resource_pack=other)
     plan = plan_overlay_deployment(overlay, pack.root, resource_pack=archive)
-    assert plan.inactive_resource_pack == "pack.zip"
+    assert plan.inactive_resource_packs == ("pack.zip",)
     apply_overlay_deployment(plan, pack.tmp / "backups")
 
     pack.write("options.txt", 'resourcePacks:["vanilla","file/pack.zip"]\n')
-    assert not plan_overlay_deployment(overlay, pack.root).inactive_resource_pack
+    assert not plan_overlay_deployment(overlay, pack.root).inactive_resource_packs
+
+
+def _lang_pack(path: Path, value: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(path, "w") as target:
+        target.writestr("assets/jm/lang/zh_tw.json", json.dumps({"jm.west": value}))
+    return path
+
+
+def _pack_with_foreign_key(pack: _Pack) -> None:
+    pack.write("kubejs/assets/jm/lang/pt_br.json", {"jm.west": "O"})
+    pack.scan()
+    pack.db.ingest(_VERSION, [ScanItem(KIND_LANG, "jm", "jm.west", "W", zh_tw="西")])
+    pack.translate({"O": "的"})
+
+
+def test_enabled_pack_relied_on_must_stay_the_same(pack: _Pack):
+    _pack_with_foreign_key(pack)
+    enabled = _lang_pack(pack.root / "resourcepacks/used.zip", "西")
+    pack.write("options.txt", 'resourcePacks:["file/used.zip"]\n')
+    overlay = pack.export()
+    plan = plan_overlay_deployment(overlay, pack.root)
+    assert (pack.report.mod_provided_skipped, plan.inactive_resource_packs) == (1, ())
+
+    enabled.unlink()
+    with pytest.raises(OverlayDeployError, match="used.zip"):
+        apply_overlay_deployment(plan, pack.tmp / "backups")
+    with pytest.raises(OverlayDeployError, match="used.zip"):
+        plan_overlay_deployment(overlay, pack.root)
+
+
+@pytest.mark.parametrize("override", ["West", ""])
+def test_higher_pack_without_translation_keeps_the_key_in_the_overlay(
+    pack: _Pack, override: str
+):
+    """上層資源包把鍵蓋成英文或空字串時，下層與 jar 的繁中不會顯示。"""
+    _pack_with_foreign_key(pack)
+    archive = _lang_pack(pack.root / "resourcepacks/pack.zip", "西")
+    _lang_pack(pack.root / "resourcepacks/top.zip", override)
+    pack.write("options.txt", 'resourcePacks:["file/pack.zip","file/top.zip"]\n')
+
+    for options in ({}, {"resource_pack": archive}):
+        overlay = pack.export(**options)
+        values = json.loads(
+            (overlay / "kubejs/assets/jm/lang/zh_tw.json").read_text(encoding="utf-8")
+        )
+        assert values == {"jm.west": "西"}
+
+
+def test_file_unchanged_at_preview_is_checked_again(pack: _Pack):
+    pack.deploy()
+    plan = plan_overlay_deployment(pack.export(), pack.root)
+    assert _LANG in plan.as_dict()["same"]
+    pack.write(_LANG, {"demo.author": "預覽後的手改"})
+
+    with pytest.raises(OverlayDeployError, match="預覽之後檔案又被改過"):
+        apply_overlay_deployment(plan, pack.tmp / "backups")

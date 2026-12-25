@@ -97,7 +97,8 @@ KubeJS 語系 JSON 的原文來自英文與中文以外的語系（例如整合�
 - 資源包或 `mods/` 的 jar 真的含有該鍵的繁中：overlay 不寫入，鍵數記在 `mod_provided_skipped`。
 - 沒有任何檔案提供：overlay 寫入模組條目的譯文，鍵數記在 `mod_provided_unconfirmed`，避免玩家看到英文。
 
-資源包以 `export_pack_overlay(resource_pack=…)` 指定的為準；未指定時看 `options.txt` 啟用的資源包。jar 內嵌的 jar 不展開。
+資源包以 `export_pack_overlay(resource_pack=…)` 指定的為準；未指定時看 `options.txt` 啟用的資源包，
+並依載入順序由較高優先序的資源包決定。jar 內嵌的 jar 不展開。
 模組條目沒有譯文（或譯文只是照抄英文）、模組沒有該鍵、原文是 `en_us`／`zh_cn`／`zh_tw`，以及 `ClientEvents.lang`
 腳本來源都照常輸出。來源檔驗證涵蓋全部計畫（含被略過的鍵），任一來源過期就不發布。
 
@@ -126,7 +127,7 @@ python tools/deploy_overlay.py rollback <備份資料夾/deploy-…> <模組包>
 ```
 
 - 部署前核對 overlay 與輸出時完全相同、模組包從輸出開始後沒有被改過；指定的資源包不存在就停止。
-- 輸出時以 `resource_pack` 指定的資源包必須一起部署，或模組包裡已有同一份；尚未在 `options.txt` 啟用時會提示，
+- 略過的鍵所依賴的資源包必須一起部署，或模組包裡已有同一份；尚未在 `options.txt` 啟用時會提示，
   要由使用者在遊戲內啟用，工具不改 `options.txt`。
 - 先備份原檔再逐檔原子替換，替換前再核對一次現值；途中失敗會自動回復（期間被其他程式改過的檔案保留現狀），程式被強制結束時用備份資料夾回復。
 - 回復只處理該次部署動過的檔案；之後又被改過的檔案列為衝突，預設不動任何檔案。
