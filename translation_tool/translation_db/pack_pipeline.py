@@ -554,9 +554,10 @@ def _sync_database(
         )
         return stats
     stats = db.ingest(options.version, items)
-    db.record_source_references(
-        options.version, result.references, pack_scope=result.pack_scope
-    )
+    if not result.kubejs_unscanned:
+        db.record_source_references(
+            options.version, result.references, pack_scope=result.pack_scope
+        )
     if result.issues:
         db.record_content_issues(
             options.version, run_id, result.issues, origin="pipeline"

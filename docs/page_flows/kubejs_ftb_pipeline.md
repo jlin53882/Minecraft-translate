@@ -35,6 +35,7 @@ flowchart LR
 ```text
 <overlay>/kubejs/assets/<namespace>/lang/zh_tw.json
 <overlay>/kubejs/client_scripts/<relative>.js
+<overlay>/kubejs/.minecraft-translate/
 <overlay>/config/ftbquests/quests/<relative>.snbt
 <overlay>/config/ftbquests/quests/lang/<target-locale>.snbt
 ```
@@ -83,7 +84,7 @@ selector、檔案格式與重掃驗證後才發布。
   `source_unreadable`（掃描時讀不到；選擇來源語系的同一範圍內有檔案或資料夾讀不到時，不輸出以英文以外語系為原文的內容）、`conflict`（內容衝突）、
   `unsupported`（格式不支援）、`verify_failed`（寫入後重讀驗證未通過）。每組都列出來源、譯文筆數、原因、下一步，
   以及其中有幾筆已由其他檔案輸出（例如任務語系檔合併成單一檔案）。
-- 來源檔裡的 Component JSON 任務欄位維持原文並逐筆列出，同檔的其他文字照常翻譯。
+- 來源檔裡的 Component JSON 任務欄位、語系 JSON 裡格式不符的鍵維持原文並逐筆列出，同檔的其他文字照常翻譯。
 - 沒有任何內容可發布時視為失敗，不建立輸出目錄；逐檔原因仍寫進 `reports/format_issues.json`。
 - 狀態為 `partial` 時，畫面狀態顯示「部分輸出」，摘要、manifest 與輸出目錄內的標記檔都會寫明不是完整翻譯。
 - LM 翻譯失敗或整個來源目錄不存在時，仍然停止發布。
@@ -91,17 +92,91 @@ selector、檔案格式與重掃驗證後才發布。
 ## 模組已有繁中的鍵不覆蓋
 
 KubeJS 語系 JSON 的原文來自英文與中文以外的語系（例如整合包只放 `pt_br.json`），而同一遊戲版本的模組條目
-（`kind='lang'`、同命名空間與鍵值）已有繁中譯文時，overlay 不寫入該鍵，交給模組自帶的繁中或資源包
-（`translation_tool/translation_db/mod_provided.py`）。模組條目沒有譯文（或譯文只是照抄英文）、模組沒有該鍵、
-原文是 `en_us`／`zh_cn`／`zh_tw`，以及 `ClientEvents.lang` 腳本來源都照常輸出。
+（`kind='lang'`、同命名空間與鍵值）已有繁中譯文時，由模組決定譯文（`translation_tool/translation_db/mod_provided.py`）：
 
-判斷依據是 ModDB 內容，所以搭配 overlay 使用的資源包要含這些模組譯文。略過鍵數記在輸出報告的
-`mod_provided_skipped`。來源檔驗證涵蓋全部計畫（含被略過的鍵），任一來源過期就不發布。
+- 資源包或 `mods/` 的 jar 真的含有該鍵的繁中：overlay 不寫入，鍵數記在 `mod_provided_skipped`。
+- 沒有任何檔案提供：overlay 寫入模組條目的譯文，鍵數記在 `mod_provided_unconfirmed`，避免玩家看到英文。
 
-本工具不刪除來源模組包既有的 `zh_tw.json`：其中仍帶著這些鍵的數量記在 `mod_provided_retained`，畫面日誌會提示。
-有其他鍵要寫入的目標檔以既有 `zh_tw.json` 為基底（這些鍵沿用進輸出）；整個目標檔都沒有要寫入的鍵時不輸出該檔，
-模組包裡的舊檔維持原狀。兩種情況舊值在遊戲中都會覆蓋模組繁中；若那是先前部署的輸出，要先從模組包刪除再重新產出。
-不輸出的目標檔其舊 `zh_tw.json` 讀不到時不阻擋發布，路徑記在 `mod_provided_unchecked`，日誌提示要自行檢查。
+資源包以 `export_pack_overlay(resource_pack=…)` 指定的為準；未指定時看 `options.txt` 啟用的資源包，
+並依載入順序由較高優先序的資源包決定。優先序低於指定資源包者不列入，只有它們提供的鍵會寫進 overlay。jar 內嵌的 jar 不展開。
+模組條目沒有譯文（或譯文只是照抄英文）、模組沒有該鍵、原文是 `en_us`／`zh_cn`／`zh_tw`，以及 `ClientEvents.lang`
+腳本來源都照常輸出。來源檔驗證涵蓋全部計畫（含被略過的鍵），任一來源過期就不發布。
+
+## 部署紀錄：舊譯文不回流
+
+overlay 的 `kubejs/.minecraft-translate/` 記錄本工具寫入的每個鍵與腳本，並保存寫入前的原始內容
+（`translation_tool/translation_db/managed_kubejs.py`）。它要跟 `kubejs/` 一起部署。之後掃描與輸出都先把已部署的內容還原成來源：
+
+- 值和紀錄相同：本工具寫入的舊譯文，還原成原始值；原始檔沒有該鍵就移除。
+- 本工具寫過、但現值和紀錄不同的鍵：手動修改，保留現值並列在 `manual_kept`；改回作者原值也算。
+  要改用資料庫譯文時，先從 `zh_tw.json` 刪除該鍵再輸出。
+- 腳本以整檔判斷：和部署時相同才從原始檔重新產生。只要不同就保留不覆蓋，列在 `manual_kept`，
+  包含完整換回原文、改排版、刪減、清空與模組包更新成新版；掃描仍讀原始檔，不把譯文當成原文。
+- `manual_kept` 依檔案現況列出，不論本次有沒有該檔的候選譯文。部署後被刪除的檔案列在 `managed_deleted`：
+  腳本不會重新建立，紀錄保留；語系檔整個刪除等於刪除所有鍵，仍有譯文時會重新產生並出現在預覽的 `add`。
+- 先前部署過、本次沒有候選或整組略過的檔案維持現狀，列在 `managed_untouched`。
+
+要讓手動修改過的腳本重新接受譯文，先把它換回原文，再明確指定該檔：
+
+```text
+python tools/deploy_overlay.py status  <模組包>
+python tools/deploy_overlay.py reapply <模組包> --script client_scripts/x.js
+python tools/deploy_overlay.py reapply <模組包> --script client_scripts/x.js --plan-id <預覽的 plan_id> --backup <備份資料夾>
+```
+
+- `status` 只列出手動修改與被刪除的檔案，不需要先輸出 overlay。
+- `reapply` 在部署紀錄記下使用者的同意（先備份，可用 `rollback` 回復），腳本內容不變；之後照常輸出與部署才會寫入譯文。
+- 同意只適用該實例資料夾裡、確認當下的那一版內容，成功套用一次就失效。之後再改檔、刪檔，或把實例複製到別處，
+  都恢復手動修改的保護；輸出時發現內容已不同就移除同意，之後換回原文也要重新確認。還沒有譯文時同意會留著。
+- 內容不是紀錄裡的原文時拒絕：分不出是手動修改還是模組包的新版，不可拿舊原文覆蓋。訊息會指出原文的保存位置。
+  要以模組包的新版腳本為來源時，從 `manifest.json` 刪除該檔的項目再重新掃描。
+
+紀錄損壞、缺少清單，或上次部署沒有完成（`deploying.json` 還在）時，掃描與輸出都會停止，不把舊譯文當成來源。
+
+沒有紀錄的模組包不清理任何內容：既有 `zh_tw.json` 裡仍帶著模組已提供的鍵時，數量記在 `mod_provided_retained`，
+讀不到的檔案記在 `mod_provided_unchecked`，畫面日誌會提示。FTB Quests 檔案不在紀錄範圍，仍以既有 `zh_tw` 為基底。
+
+## 部署與回復
+
+`tools/deploy_overlay.py`（`translation_tool/translation_db/overlay_deploy.py`）提供預覽、部署與回復；部署前先關閉遊戲。
+
+```text
+python tools/deploy_overlay.py preview  <overlay> <模組包> [--resource-pack ZIP] [--replace-pack 檔名]
+python tools/deploy_overlay.py apply    <overlay> <模組包> --plan-id <預覽的 plan_id> --backup <備份資料夾> [--resource-pack ZIP] [--replace-pack 檔名]
+python tools/deploy_overlay.py rollback <備份資料夾/deploy-…> <模組包> [--skip-conflicts]
+```
+
+- 只部署 `kubejs/` 與指定的資源包。任務檔沒有部署紀錄，部署後會被重新掃描成原文，所以含任務檔的 overlay 一律拒絕。
+- 部署前核對 overlay 與輸出時完全相同、模組包從輸出開始後沒有被改過；指定的資源包不存在就停止。
+- 模組已有繁中而略過的鍵，部署時的模組、資源包與順序必須提供和輸出時相同的內容，否則停止。
+- 譯文依據的來源檔（例如 `en_us.json`）在輸出後被改過時列為衝突，要重新掃描與輸出。
+- 預覽可以列出風險，能不能套用看 `can_apply` 與 `refusals`。`apply` 要帶預覽的 `plan_id`；預覽之後 overlay、來源檔、
+  模組包檔案、部署紀錄、模組、資源包內容、啟用狀態或順序有任何改變，識別就不同，要重新預覽。
+  先前部署過的檔案一律比對內容與是否存在，包含手動修改過、本次沒有候選譯文的腳本；存在卻讀不到時停止。
+- 一起部署的資源包尚未在 `options.txt` 啟用時會提示，要由使用者在遊戲內啟用，工具不改 `options.txt`。
+  它和已啟用的資源包有任何鍵文字不同時一律停止（列在 `inactive_conflicts`），`--replace-pack` 也不能略過：
+  同意取代不代表已啟用。已啟用但排在下層時，被上層蓋住的鍵列在 `hidden_by_higher_packs`，維持使用者的順序。
+- `options.txt` 存在卻讀不出啟用清單，或已啟用的資源包有讀不到的語系檔時，停止部署。
+- 部署會取代已啟用資源包現在採用的文字時，預覽在 `replaced_pack_texts` 依資源包逐鍵列出；`resourcepacks/`
+  已有同名但內容不同的檔案時（不論是否啟用），`replaced_pack_file` 列出兩邊的雜湊、繁中鍵的增刪改與新舊值，
+  以及新增、變更、移除的其他檔案。兩者都要以 `--replace-pack 檔名` 逐包同意才會寫入。工具分不出那是準備停用的
+  舊翻譯包，還是刻意保留的自訂包；要保留自訂包的個別文字時，部署後在
+  `kubejs/assets/<命名空間>/lang/zh_tw.json` 改回，之後的輸出會當成手動修改保留。
+- 同意取代不代表可以停用舊資源包。`retirement` 逐包列出「部署後再停用該包」會改變的每個鍵（鍵取自舊包本身，
+  不限資料庫或新包有的鍵）、停用前後的文字、回退來源與風險類型，`retirement_combined` 列出全部一起停用才會出現的差異。
+  風險分成不同的中文、繁中語言檔保留的非中文文字、回到英文、沒有任何來源，以及沒有檢查（原版、內嵌 jar、讀不到的來源）；
+  `other_namespaces` 標出其他命名空間裡同名而文字不同的鍵，實際採用哪個要進遊戲確認。工具不建議、也不執行停用。
+- 先備份原檔再逐檔原子替換，替換前再核對一次現值；途中失敗會自動回復（期間被其他程式改過的檔案保留現狀），程式被強制結束時用備份資料夾回復。
+- 部署途中模組包內有 `kubejs/.minecraft-translate/deploying.json`；程式被強制結束而留下它時，用其中記錄的備份回復，
+  或重新套用同一份 overlay。
+- 寫入完成後再核對一次：寫入的檔案或沒有寫入的受管檔案在途中改變時，部署回復並拒絕，改變後的內容保留。
+- 暫存檔名帶有該次部署的標籤；程式被強制結束後，接續或回復時只清理帶有該標籤的檔案。
+- 回復途中同樣留有這個標記，部署紀錄最後才還原；回復被中止時，以同一份備份再執行一次即可完成（備份資料夾移動過也可以）。
+  回復後的紀錄由備份算出並原子替換，紀錄與它引用的原始檔核對無誤後才移除標記；缺少備份內容時，動手前就停止。
+  標記還在時，缺少或壞掉的紀錄視為半成品重建，原內容另存到備份資料夾；沒有標記時不猜測，列為衝突並停止。
+- 回復只處理該次部署動過的檔案；之後又被改過的檔案列為衝突，預設不動任何檔案。以 `--skip-conflicts` 保留那些檔案時，
+  部署紀錄也保留它們的項目，其中的譯文之後不會被當成原文。紀錄本身在部署後又被其他動作改過時，整組紀錄與原始檔都保留。
+- 部署不刪除檔案；不再提供的舊譯文由還原後的內容取代。
 
 ## 翻譯與責任邊界
 

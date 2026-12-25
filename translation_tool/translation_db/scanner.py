@@ -1537,8 +1537,8 @@ def _ingest_pack_result(
         stats.en_changed,
     )
     references_started = time.perf_counter()
-    # 譯文補進既有模組包時，引用索引是原模組包的完整快照，不能被這次的內容取代
-    if not result.adopted_existing:
+    # 引用索引是完整快照：譯文補進既有模組包，或這次沒有掃描 KubeJS 時，不能用這次的內容取代
+    if not result.adopted_existing and not result.kubejs_unscanned:
         db.record_source_references(
             version,
             result.references,

@@ -34,9 +34,25 @@ from translation_tool.plugins.ftbquests.ftbquests_snbt_inject import (
 )
 from translation_tool.plugins.kubejs.kubejs_tooltip_inject import inject
 from translation_tool.translation_db.content_identity import content_mod_value
+from translation_tool.translation_db.managed_kubejs import (
+    MANAGED_DIR,
+    ManagedFile,
+    ManagedKubejsError,
+    RestoredFile,
+    content_hash,
+    load_managed_files,
+    managed_status,
+    restore_managed_files,
+    value_hash,
+    write_managed_files,
+)
 from translation_tool.translation_db.mod_provided import (
+    ModTranslation,
     is_foreign_source,
-    mod_translated_keys,
+    mod_translations,
+    provided_digest,
+    provided_lang_values,
+    provides_translation,
 )
 from translation_tool.translation_db.models import EffectivePackTranslation
 from translation_tool.translation_db.pack_sources import (
@@ -54,8 +70,11 @@ from translation_tool.translation_db.schema import (
 )
 from translation_tool.utils.cancellation import raise_if_cancelled
 
-_OUTPUT_OWNERSHIP_MARKER = ".minecraft-translate-overlay.json"
+OUTPUT_OWNERSHIP_MARKER = ".minecraft-translate-overlay.json"
 _OUTPUT_OWNERSHIP_SCHEMA = "minecraft_translate.pack_overlay.v1"
+# 標記檔中「輸出當時模組包沒有這個檔案」的基準值
+BASE_MISSING = ""
+_OVERLAY_SUFFIXES = frozenset({".json", ".js", ".snbt"})
 _QUEST_FIELD = re.compile(r"(?:^|\.)(title|subtitle|description(?:\[\d+\])?)$")
 _QUEST_ID = re.compile(r"\|id:(.+)$")
 _KUBEJS_LANG_SELECTOR = re.compile(
@@ -140,9 +159,23 @@ class PackOutputReport:
     entries_reparsed: int = 0
     entries_rescan_verified: int = 0
     mod_provided_skipped: int = 0  # 外語來源且模組已有繁中，不寫入 overlay 的鍵
+    # 資料庫有模組譯文，但資源包與模組 jar 都沒有該鍵，改由 overlay 寫入模組譯文的鍵
+    mod_provided_unconfirmed: int = 0
+    # 略過的鍵所屬命名空間，以及遊戲會載入的繁中內容雜湊；部署時必須相同
+    provided_namespaces: list[str] = field(default_factory=list)
+    provided_sha256: str = ""
+    # 輸出判斷依據的來源檔，包含最後略過的鍵（相對模組包根目錄）→ 輸出開始時的雜湊；部署時必須相同
+    source_sha256: dict[str, str] = field(default_factory=dict, repr=False)
     mod_provided_retained: int = 0  # 其中仍在來源模組包既有 zh_tw 裡的鍵
     # 讀不到、無法確認是否仍有這些鍵的既有 zh_tw（只列不寫入的目標檔）
     mod_provided_unchecked: list[str] = field(default_factory=list)
+    # 部署後被手動修改、保留模組包現況的腳本與鍵（``檔案:鍵``），不論本次有沒有候選譯文
+    manual_kept: list[str] = field(default_factory=list)
+    managed_removed: int = 0  # 先前由本工具寫入、本次不再提供而移除的鍵
+    # 先前部署過、但本次沒有候選或整組略過的檔案；維持模組包現狀
+    managed_untouched: list[str] = field(default_factory=list)
+    # 先前部署過、之後被使用者刪除的檔案
+    managed_deleted: list[str] = field(default_factory=list)
     unsupported: list[str] = field(default_factory=list)
     conflicts: list[str] = field(default_factory=list)
     stale_sources: list[str] = field(default_factory=list)
@@ -180,8 +213,15 @@ class PackOutputReport:
             "entries_reparsed": self.entries_reparsed,
             "entries_rescan_verified": self.entries_rescan_verified,
             "mod_provided_skipped": self.mod_provided_skipped,
+            "mod_provided_unconfirmed": self.mod_provided_unconfirmed,
+            "provided_namespaces": list(self.provided_namespaces),
+            "provided_sha256": self.provided_sha256,
             "mod_provided_retained": self.mod_provided_retained,
             "mod_provided_unchecked": list(self.mod_provided_unchecked),
+            "manual_kept": list(self.manual_kept),
+            "managed_removed": self.managed_removed,
+            "managed_untouched": list(self.managed_untouched),
+            "managed_deleted": list(self.managed_deleted),
             "unsupported": list(self.unsupported),
             "conflicts": list(self.conflicts),
             "stale_sources": list(self.stale_sources),
@@ -200,6 +240,67 @@ class _PlannedTranslation:
     value: str
 
 
+@dataclass(frozen=True)
+class _PackView:
+    """模組包來源；本工具部署過的 KubeJS 檔案改讀還原後的內容，其餘直接讀模組包。"""
+
+    root: Path
+    restored_root: Path
+    managed: dict[str, ManagedFile]
+    restored: dict[str, RestoredFile]
+    baseline: dict[str, str]
+
+    @classmethod
+    def open(cls, root: Path, restored_root: Path) -> _PackView:
+        kubejs = root / "kubejs"
+        # 先記下雜湊再讀內容：之後才發生的修改會和基準不同，部署時列為衝突
+        baseline = _baseline_hashes(root)
+        try:
+            managed = load_managed_files(kubejs)
+            restored = restore_managed_files(kubejs, managed)
+        except ManagedKubejsError as exc:
+            raise PackOutputError(str(exc)) from exc
+        for relative, source in restored.items():
+            if source.content is not None:
+                path = restored_root / "kubejs" / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(source.content)
+        return cls(root, restored_root, managed, restored, baseline)
+
+    def base_hash(self, relative: str) -> str:
+        """輸出開始時模組包裡該檔案的雜湊；當時不存在就是 ``BASE_MISSING``。"""
+        return self.baseline.get(os.path.normcase(relative), BASE_MISSING)
+
+    def kubejs_file(self, relative: str) -> Path:
+        """來源檔位置；由本工具新建的檔案在來源中不存在，回傳的路徑也不存在。"""
+        path = safe_pack_path(self.root / "kubejs", relative)
+        if _safe_relative(relative) in self.restored:
+            return self.restored_root / "kubejs" / _safe_relative(relative)
+        return path
+
+    def shown(self, source: Path) -> Path:
+        """報告用的路徑：還原後的暫存檔顯示成模組包裡的位置。"""
+        return self.root / source.relative_to(self.base_of(source))
+
+    def base_of(self, source: Path) -> Path:
+        return (
+            self.restored_root
+            if source.is_relative_to(self.restored_root)
+            else self.root
+        )
+
+
+def _baseline_hashes(root: Path) -> dict[str, str]:
+    """overlay 可能取代的檔案（語系、腳本、任務與部署紀錄）目前的雜湊。"""
+    return {
+        os.path.normcase(path.relative_to(root).as_posix()): _sha256(path)
+        for folder in (root / "kubejs", root / "config" / "ftbquests")
+        for path in folder.rglob("*")
+        if path.is_file()
+        and (path.suffix.lower() in _OVERLAY_SUFFIXES or MANAGED_DIR in path.parts)
+    }
+
+
 def export_pack_overlay(
     db: TranslationDB,
     pack_root: str | Path,
@@ -212,8 +313,12 @@ def export_pack_overlay(
     progress: Callable[[str], None] | None = None,
     allow_partial: bool = False,
     source_issues: Iterable[dict[str, str]] = (),
+    resource_pack: str | Path | None = None,
 ) -> PackOutputReport:
     """輸出生效譯文 overlay，不修改來源模組包或資料庫。
+
+    ``resource_pack`` 是要與 overlay 一起部署的資源包 ZIP，用來確認模組譯文確實由它提供；
+    未指定時改看模組包目前啟用的資源包（見 ``mod_provided``）。
 
     ``dry_run`` 會完整執行規劃、來源驗證、寫入與重掃描驗證，但只寫進系統暫存目錄、
     不發布到 ``output_root``；預覽通過代表正式輸出會走同一條驗證路徑。
@@ -223,6 +328,8 @@ def export_pack_overlay(
 
     * ``kubejs/``：腳本 patch 與 KubeJS assets lang。
     * ``config/ftbquests/quests/``：FTB Quests SNBT overlay。
+    * ``kubejs/.minecraft-translate/``：本工具寫入內容的紀錄（見 ``managed_kubejs``），
+      要跟 ``kubejs/`` 一起部署，下次輸出才分得出舊譯文與來源內容。
 
     Resource Pack 打包器不會自動收集這些目錄；呼叫端必須依部署類型另行
     包裝，避免把 Config／腳本內容偽裝成 Resource Pack。
@@ -236,6 +343,39 @@ def export_pack_overlay(
     output = Path(output_root).expanduser().resolve()
     if not root.is_dir():
         raise PackOutputError(f"模組包根目錄不存在：{root}")
+    if resource_pack and not Path(resource_pack).is_file():
+        raise PackOutputError(f"找不到要一起部署的資源包 ZIP：{resource_pack}")
+    with tempfile.TemporaryDirectory(prefix="pack-output-source-") as temp:
+        return _export_from_view(
+            db,
+            _PackView.open(root, Path(temp).resolve()),
+            version,
+            output,
+            pack_scope=pack_scope,
+            dry_run=dry_run,
+            allowed_kinds=allowed_kinds,
+            progress=progress,
+            allow_partial=allow_partial,
+            source_issues=source_issues,
+            resource_pack=Path(resource_pack) if resource_pack else None,
+        )
+
+
+def _export_from_view(
+    db: TranslationDB,
+    pack: _PackView,
+    version: str,
+    output: Path,
+    *,
+    pack_scope: str | None,
+    dry_run: bool,
+    allowed_kinds: frozenset[str] | set[str] | None,
+    progress: Callable[[str], None] | None,
+    allow_partial: bool,
+    source_issues: Iterable[dict[str, str]],
+    resource_pack: Path | None,
+) -> PackOutputReport:
+    root = pack.root
     scope = pack_scope or pack_scope_for_root(root)
     if allow_partial:
         # 是否改發布到 ``-partial`` 要規劃後才知道；管理身分在決定發布位置時才檢查
@@ -243,6 +383,7 @@ def export_pack_overlay(
     else:
         _validate_output_destination(root, output, scope)
     report = PackOutputReport(str(scope), str(output), bool(dry_run))
+    _record_manual_state(pack, report, progress)
     items = db.effective_pack_translations(version, scope)
     if allowed_kinds is not None:
         selected_kinds = frozenset(allowed_kinds)
@@ -254,20 +395,30 @@ def export_pack_overlay(
     report.entries_considered = len(items)
     _note(progress, f"📋 overlay 規劃：候選 {len(items):,} 筆")
     if allow_partial:
-        plans = _plan_publishable_groups(root, items, report, source_issues)
+        plans = _plan_publishable_groups(pack, items, report, source_issues)
     else:
-        plans = _make_plan(root, items, report)
+        plans = _make_plan(pack, items, report)
         _note(progress, f"🔍 驗證來源檔：計畫 {len(plans):,} 筆")
-        _validate_sources(root, plans, report)
+        _validate_sources(pack, plans, report)
         if not report.ok:
             raise PackOutputError(_format_report_error(report))
     _note(progress, f"✅ 來源檔驗證通過：{report.source_files_checked:,} 個檔案")
+    report.source_sha256 = _planned_source_hashes(pack, plans)
     # 先驗證全部來源再排除：被排除的計畫所引用的來源過期時，同樣不可發布。
     plans = _drop_mod_provided(
-        db, root, version, plans, report, progress, allow_partial=allow_partial
+        db,
+        pack,
+        version,
+        plans,
+        report,
+        progress,
+        allow_partial=allow_partial,
+        resource_pack=resource_pack,
     )
+    plans = _drop_manual_edits(pack, plans)
     if allow_partial:
-        plans = _isolate_failing_groups(root, version, plans, report, progress)
+        plans = _drop_invalid_lang_keys(plans, report)
+        plans = _isolate_failing_groups(pack, version, plans, report, progress)
         output = _resolve_partial_destination(root, output, scope, plans, report)
         if report.skipped_groups or report.untranslated_fields:
             _note(progress, _partial_summary(report))
@@ -281,13 +432,13 @@ def export_pack_overlay(
         )
     try:
         _note(progress, "✍️ 寫入暫存輸出")
-        report.entries_applied = _write_plan(root, stage, plans, report)
+        report.entries_applied = _write_plan(pack, stage, plans, report)
         if not report.ok:
             raise PackOutputError(_format_report_error(report))
         raise_if_cancelled()
         _note(progress, "🔁 重掃描驗證輸出內容")
         _verify_stage_with_rescan(
-            root, stage, version, plans, report, allow_partial=allow_partial
+            pack, stage, version, plans, report, allow_partial=allow_partial
         )
         if not report.ok:
             raise PackOutputError(_format_report_error(report))
@@ -295,14 +446,18 @@ def export_pack_overlay(
             progress,
             f"✅ 重掃描驗證通過：{report.entries_rescan_verified:,} 筆",
         )
-        report.files_written = sum(1 for path in stage.rglob("*") if path.is_file())
+        _restage_managed_files(pack, stage, items, plans, report, progress)
+        report.files_written = sum(
+            path.is_file() and MANAGED_DIR not in path.parts
+            for path in stage.rglob("*")
+        )
         if report.status == "empty":
             raise PackOutputError(_format_all_skipped(report), report)
         if dry_run:
             report.entries_applied = len(plans)
             return report
         raise_if_cancelled()
-        _write_output_ownership_marker(stage, root, scope, report)
+        _write_output_ownership_marker(stage, pack, scope, report)
         _note(progress, f"📤 發布到輸出目錄：{output}")
         _publish_stage(stage, output, root, scope)
         return report
@@ -338,7 +493,7 @@ def _output_group(item: EffectivePackTranslation) -> str:
 
 
 def _plan_publishable_groups(
-    pack_root: Path,
+    pack: _PackView,
     items: list[EffectivePackTranslation],
     report: PackOutputReport,
     source_issues: Iterable[dict[str, str]],
@@ -349,12 +504,12 @@ def _plan_publishable_groups(
     for issue in source_issues:
         if issue.get("reason") in _RECOVERED_ISSUES:
             continue
-        text = _untranslated_text(issue, pack_root)
+        text = _untranslated_text(issue, pack.root)
         if not source_is_unreadable(issue):
             _record_untranslated(report, text)
             continue
-        found = _unreadable_target(pack_root, issue)
-        source = _issue_source(issue, pack_root)
+        found = _unreadable_target(pack.root, issue)
+        source = _issue_source(issue, pack.root)
         unreadable_files[text] = (source, found[0] if found else source)
         if found is not None:
             target, locale = found
@@ -378,8 +533,8 @@ def _plan_publishable_groups(
             _unreadable_reasons(target, group_items, unreadable)
         )
         try:
-            plans = _make_plan(pack_root, group_items, probe)
-            _validate_sources(pack_root, plans, probe)
+            plans = _make_plan(pack, group_items, probe)
+            _validate_sources(pack, plans, probe)
         except PackOutputError as exc:
             # 來源路徑不安全（symlink、junction、越界）：只略過這一組
             probe.stale_sources.append(str(exc))
@@ -394,7 +549,7 @@ def _plan_publishable_groups(
     published = {_text_identity(plan.item) for plan in kept}
     for target, group_items, probe in skipped:
         report.skipped_groups.append(
-            _skipped_group(pack_root, target, group_items, probe, published)
+            _skipped_group(pack, target, group_items, probe, published)
         )
     targets = {_output_group(plan.item).casefold() for plan in kept}
     _report_unreadable_files(report, unreadable_files, targets)
@@ -522,7 +677,7 @@ def _text_identity(item: EffectivePackTranslation) -> tuple[str, str, str, str]:
 
 
 def _skipped_group(
-    pack_root: Path,
+    pack: _PackView,
     target: str,
     items: list[EffectivePackTranslation],
     probe: PackOutputReport,
@@ -539,7 +694,7 @@ def _skipped_group(
     elif probe.conflicts:
         category = SKIP_CONFLICT
     elif probe.stale_sources:
-        missing = any(_source_is_missing(pack_root, item) for item in items)
+        missing = any(_source_is_missing(pack, item) for item in items)
         category = SKIP_SOURCE_MISSING if missing else SKIP_SOURCE_CHANGED
     else:
         category = SKIP_VERIFY_FAILED
@@ -561,15 +716,15 @@ def _skipped_group(
     )
 
 
-def _source_is_missing(pack_root: Path, item: EffectivePackTranslation) -> bool:
+def _source_is_missing(pack: _PackView, item: EffectivePackTranslation) -> bool:
     try:
-        return not _source_path(pack_root, item).is_file()
+        return not _source_path(pack, item).is_file()
     except PackOutputError:
         return False  # 路徑不安全，不是檔案不存在
 
 
 def _isolate_failing_groups(
-    pack_root: Path,
+    pack: _PackView,
     version: str,
     plans: list[_PlannedTranslation],
     report: PackOutputReport,
@@ -579,7 +734,7 @@ def _isolate_failing_groups(
     if not plans:
         _update_superseded(report, plans)
         return plans
-    whole = _trial_stage(pack_root, version, plans, report)
+    whole = _trial_stage(pack, version, plans, report)
     if whole.ok:
         for text in whole.untranslated_fields:
             _record_untranslated(report, text)
@@ -593,7 +748,7 @@ def _isolate_failing_groups(
     failed: list[tuple[list[_PlannedTranslation], PackOutputReport]] = []
     for group in groups.values():
         raise_if_cancelled()
-        probe = _trial_stage(pack_root, version, group, report)
+        probe = _trial_stage(pack, version, group, report)
         if probe.ok:
             kept.extend(group)
             for text in probe.untranslated_fields:
@@ -605,7 +760,7 @@ def _isolate_failing_groups(
     for group, probe in failed:
         items = [plan.item for plan in group]
         report.skipped_groups.append(
-            _skipped_group(pack_root, _output_group(items[0]), items, probe, published)
+            _skipped_group(pack, _output_group(items[0]), items, probe, published)
         )
     return kept
 
@@ -625,7 +780,7 @@ def _update_superseded(
 
 
 def _trial_stage(
-    pack_root: Path,
+    pack: _PackView,
     version: str,
     plans: list[_PlannedTranslation],
     report: PackOutputReport,
@@ -635,10 +790,10 @@ def _trial_stage(
     with tempfile.TemporaryDirectory(prefix="pack-output-trial-") as temp:
         stage = Path(temp)
         try:
-            _write_plan(pack_root, stage, plans, probe)
+            _write_plan(pack, stage, plans, probe)
             if probe.ok:
                 _verify_stage_with_rescan(
-                    pack_root, stage, version, plans, probe, allow_partial=True
+                    pack, stage, version, plans, probe, allow_partial=True
                 )
         except (PackOutputError, OSError, UnicodeError, ValueError) as exc:
             probe.unapplied.append(f"寫入失敗：{exc}")
@@ -703,7 +858,7 @@ def _format_all_skipped(report: PackOutputReport) -> str:
 
 
 def _make_plan(
-    pack_root: Path,
+    pack: _PackView,
     items: list[EffectivePackTranslation],
     report: PackOutputReport,
 ) -> list[_PlannedTranslation]:
@@ -741,19 +896,51 @@ def _make_plan(
     return plans
 
 
+def _confirm_provided_keys(
+    pack: _PackView,
+    matched: dict[tuple[str, str], ModTranslation],
+    report: PackOutputReport,
+    resource_pack: Path | None,
+) -> set[tuple[str, str]]:
+    """回傳遊戲確實會從資源包或模組 jar 載入譯文的鍵，並記錄它們所依賴的內容。"""
+    try:
+        provided = provided_lang_values(
+            pack.root,
+            {_kubejs_namespace(target) for target, _key in matched},
+            resource_pack,
+        )
+    except (OSError, ValueError) as exc:
+        raise PackOutputError(f"無法讀取要一起部署的資源包：{exc}") from exc
+    dropped = {
+        (target, key)
+        for (target, key), translation in matched.items()
+        if provides_translation(
+            provided.get((_kubejs_namespace(target), key)), translation
+        )
+    }
+    namespaces = {_kubejs_namespace(target) for target, _key in dropped}
+    report.provided_namespaces = sorted(namespaces)
+    report.provided_sha256 = provided_digest(provided, namespaces)
+    return dropped
+
+
 def _drop_mod_provided(
     db: TranslationDB,
-    pack_root: Path,
+    pack: _PackView,
     version: str,
     plans: list[_PlannedTranslation],
     report: PackOutputReport,
     progress: Callable[[str], None] | None,
     *,
     allow_partial: bool = False,
+    resource_pack: Path | None = None,
 ) -> list[_PlannedTranslation]:
-    """拿掉外語來源、而模組本身已有繁中的 KubeJS 語系 JSON 計畫（見 ``mod_provided``）。
+    """處理外語來源、而模組本身已有繁中的 KubeJS 語系 JSON 計畫（見 ``mod_provided``）。
 
-    只決定本工具要不要寫入某個鍵；來源模組包既有的 ``zh_tw.json`` 內容不刪除，
+    確認資源包或模組 jar 真的提供該鍵的譯文才拿掉；資料庫有譯文但沒有檔案提供時，
+    拿掉會讓玩家看到英文，所以改寫入模組譯文。
+
+    只決定本工具要不要寫入某個鍵；沒有部署紀錄的既有 ``zh_tw.json`` 內容不刪除，
     所以沿用進輸出的鍵另外計數並提示。
     """
     candidates = [
@@ -764,34 +951,53 @@ def _drop_mod_provided(
     ]
     if not candidates:
         return plans
-    provided = mod_translated_keys(
+    translations = mod_translations(
         db, version, (_namespace(plan.item) for plan in candidates)
     )
-    skipped = [
-        plan
+    # 目標鍵 → 模組譯文；同一個目標鍵可能還有其他來源（例如模組包自己的 zh_cn）產生的計畫，
+    # 後面一併套用同一個結論。
+    matched = {
+        (plan.target, plan.item.key): translation
         for plan in candidates
-        if (_namespace(plan.item), plan.item.key) in provided
-    ]
-    if not skipped:
+        if (translation := translations.get((_namespace(plan.item), plan.item.key)))
+    }
+    if not matched:
         return plans
-    dropped = {(plan.target, plan.item.key) for plan in skipped}
-    # 同一個目標鍵可能還有其他來源（例如模組包自己的 zh_cn）產生的計畫，一併拿掉。
-    kept = [
-        plan
-        for plan in plans
-        if not _is_kubejs_json_origin(plan.item.origin)
-        or (plan.target, plan.item.key) not in dropped
-    ]
+    dropped = _confirm_provided_keys(pack, matched, report, resource_pack)
+    kept: list[_PlannedTranslation] = []
+    unconfirmed: set[tuple[str, str]] = set()
+    for plan in plans:
+        target_key = (plan.target, plan.item.key)
+        translation = (
+            matched.get(target_key)
+            if _is_kubejs_json_origin(plan.item.origin)
+            else None
+        )
+        if translation is None:
+            kept.append(plan)
+        elif target_key not in dropped:
+            unconfirmed.add(target_key)
+            kept.append(_with_mod_translation(plan, translation))
     report.mod_provided_skipped = len(dropped)
+    report.mod_provided_unconfirmed = len(unconfirmed)
+    if unconfirmed:
+        _note(
+            progress,
+            f"ℹ️ {len(unconfirmed):,} 個鍵在資料庫有模組繁中，但資源包與模組 jar 都沒有提供，"
+            "改由 overlay 寫入",
+        )
+    if not dropped:
+        return kept
     _note(progress, f"⏭️ 模組已有繁中，不覆蓋：{len(dropped):,} 個鍵（外語來源）")
     # 部分輸出時，會寫入的檔案讀不到只影響該組，交給逐組試寫略過
     written = set() if allow_partial else {plan.target for plan in kept}
-    _count_retained(pack_root, dropped, written, report)
+    _count_retained(pack, dropped, written, report)
     if report.mod_provided_retained:
         _note(
             progress,
             f"⚠️ 來源模組包既有的 zh_tw.json 仍有其中 "
-            f"{report.mod_provided_retained:,} 個鍵，本工具不會刪除，遊戲內仍會覆蓋模組繁中；"
+            f"{report.mod_provided_retained:,} 個鍵，沒有部署紀錄可確認是本工具寫入的，"
+            "不會刪除，遊戲內仍會覆蓋模組繁中；"
             "若那些是先前部署的輸出，請先從模組包刪除再重新產出",
         )
     if report.mod_provided_unchecked:
@@ -804,8 +1010,237 @@ def _drop_mod_provided(
     return kept
 
 
+def _with_mod_translation(
+    plan: _PlannedTranslation, translation: ModTranslation
+) -> _PlannedTranslation:
+    """改用模組條目的原文與譯文；譯文通不過格式檢查時維持原計畫，避免拖累整個檔案。"""
+    english = translation.en_us or plan.item.en_us
+    if analyze_format_diagnostics(
+        english, translation.zh_tw, kind=plan.item.kind
+    ).has_issues:
+        return plan
+    item = replace(plan.item, en_us=english, zh_tw=translation.zh_tw)
+    return replace(plan, item=item, value=translation.zh_tw)
+
+
+def _kubejs_namespace(target: str) -> str:
+    """``assets/<namespace>/lang/zh_tw.json`` 的 namespace。"""
+    return target.split("/")[1]
+
+
+def _is_manual_edit(pack: _PackView, plan: _PlannedTranslation) -> bool:
+    """計畫要寫入的位置在部署後是否被手動修改過。"""
+    origin = plan.item.origin
+    if _is_kubejs_json_origin(origin):
+        source = pack.restored.get(plan.target)
+        return source is not None and _lang_key(plan.item.key) in source.manual_keys
+    if origin.source_kind != KIND_KUBEJS_SCRIPT and not _is_kubejs_js_origin(origin):
+        return False
+    source = pack.restored.get(_safe_relative(origin.source_path))
+    return source is not None and source.manual_file
+
+
+def _drop_manual_edits(
+    pack: _PackView, plans: list[_PlannedTranslation]
+) -> list[_PlannedTranslation]:
+    return [plan for plan in plans if not _is_manual_edit(pack, plan)]
+
+
+def _record_manual_state(
+    pack: _PackView,
+    report: PackOutputReport,
+    progress: Callable[[str], None] | None,
+) -> None:
+    """依檔案現況列出手動修改與被刪除的檔案，不受本次有沒有候選譯文影響。"""
+    status = managed_status(pack.managed, pack.restored)
+    report.manual_kept = list(status.manual)
+    report.managed_deleted = list(status.deleted)
+    if report.manual_kept:
+        _note(
+            progress,
+            f"✋ {len(report.manual_kept):,} 個鍵或腳本在部署後被手動修改，保留現況不覆蓋；"
+            "語系鍵要改用資料庫譯文時，先從 zh_tw.json 刪除該鍵再輸出；腳本要重新套用時，"
+            "使用 tools/deploy_overlay.py reapply；模組包更新的新版腳本要先從 "
+            f"kubejs/{MANAGED_DIR}/manifest.json 刪除該檔的項目："
+            + ", ".join(report.manual_kept[:5]),
+        )
+    if report.managed_deleted:
+        _note(
+            progress,
+            f"ℹ️ {len(report.managed_deleted):,} 個先前部署的檔案已從模組包刪除："
+            + ", ".join(report.managed_deleted[:5]),
+        )
+
+
+def _drop_invalid_lang_keys(
+    plans: list[_PlannedTranslation], report: PackOutputReport
+) -> list[_PlannedTranslation]:
+    """部分輸出時，語系 JSON 只略過格式不符的鍵。
+
+    整個檔案略過會讓先前部署的舊譯文全部留在模組包；語系檔各鍵獨立，排除單一鍵不影響其他鍵。
+    """
+    kept: list[_PlannedTranslation] = []
+    for plan in plans:
+        if _is_kubejs_json_origin(plan.item.origin):
+            diagnostics = analyze_format_diagnostics(
+                plan.item.en_us, plan.value, kind=plan.item.kind
+            )
+            if diagnostics.has_issues:
+                _record_untranslated(
+                    report,
+                    f"kubejs/{plan.target}:{_lang_key(plan.item.key)} "
+                    f"(格式驗證失敗：{'；'.join(diagnostics.summary_lines)})",
+                )
+                continue
+        kept.append(plan)
+    return kept
+
+
+def _planned_kubejs_values(
+    plans: list[_PlannedTranslation],
+) -> dict[str, dict[str, str] | None]:
+    """本次寫入的 KubeJS 檔案：語系檔是各鍵值的雜湊，腳本是 ``None``。"""
+    written: dict[str, dict[str, str] | None] = {}
+    for plan in plans:
+        origin = plan.item.origin
+        if _is_kubejs_json_origin(origin):
+            keys = written.setdefault(plan.target, {})
+            keys[_lang_key(plan.item.key)] = value_hash(plan.value)
+        elif origin.source_kind == KIND_KUBEJS_SCRIPT or _is_kubejs_js_origin(origin):
+            written[_safe_relative(origin.source_path)] = None
+    return written
+
+
+def _restage_managed_files(
+    pack: _PackView,
+    stage: Path,
+    items: list[EffectivePackTranslation],
+    plans: list[_PlannedTranslation],
+    report: PackOutputReport,
+    progress: Callable[[str], None] | None,
+) -> None:
+    """補上「先前部署過、本次不再有譯文」的還原檔，並寫出新的部署紀錄。
+
+    只處理本次確實考慮過、且沒有被略過的目標；其他檔案不寫進輸出，模組包維持現狀，
+    紀錄原樣保留，才不會因為這次少讀到資料就把既有中文清掉。
+    """
+    skipped = {group.target.casefold() for group in report.skipped_groups}
+    considered = {
+        group.removeprefix("kubejs/")
+        for group in {_output_group(item) for item in items}
+        if group.startswith("kubejs/") and group.casefold() not in skipped
+    }
+    written = _planned_kubejs_values(plans)
+    managed: dict[str, ManagedFile] = {}
+    for relative, entry in pack.managed.items():
+        restored = pack.restored.get(relative)
+        entry = _without_expired_consent(entry, restored)
+        if restored is None or restored.manual_file:
+            # 檔案已被刪除時也保留紀錄，之後被放回來時才認得出是本工具寫的內容
+            managed[relative] = entry
+            continue
+        if relative not in considered or (
+            restored.reapply_allowed and relative not in written
+        ):
+            # 已同意重新套用、但還沒有譯文的腳本：內容已是原文，紀錄留著才認得出之後的修改
+            managed[relative] = entry
+            report.managed_untouched.append(f"kubejs/{relative}")
+            continue
+        report.managed_removed += _count_removed_keys(
+            pack, relative, entry, written.get(relative) or {}
+        )
+        if relative not in written:
+            content = _stage_restored_file(stage / "kubejs" / relative, restored)
+            if restored.manual_keys:
+                managed[relative] = ManagedFile(
+                    content_hash(content),
+                    entry.original,
+                    _remembered_keys(entry, restored),
+                )
+    for relative, keys in written.items():
+        output = (stage / "kubejs" / relative).read_bytes()
+        original = _original_content(pack, relative, is_script=keys is None)
+        if keys is not None and relative in pack.restored:
+            remembered = _remembered_keys(
+                pack.managed[relative], pack.restored[relative]
+            )
+            keys = {**remembered, **keys}
+        managed[relative] = ManagedFile(content_hash(output), original, keys)
+    _note_managed_changes(report, progress)
+    if managed or pack.managed:
+        # 沒有剩餘項目時也要寫出空的紀錄，取代模組包裡的舊紀錄
+        write_managed_files(stage / "kubejs", managed)
+
+
+def _note_managed_changes(
+    report: PackOutputReport, progress: Callable[[str], None] | None
+) -> None:
+    if report.managed_removed:
+        _note(
+            progress,
+            f"🧹 移除先前部署、本次不再提供的舊譯文：{report.managed_removed:,} 個鍵",
+        )
+    if report.managed_untouched:
+        _note(
+            progress,
+            f"ℹ️ {len(report.managed_untouched):,} 個先前部署的檔案本次沒有可輸出的內容，"
+            "維持模組包現狀：" + ", ".join(report.managed_untouched[:5]),
+        )
+
+
+def _stage_restored_file(path: Path, restored: RestoredFile) -> bytes:
+    """把還原後的來源內容放進輸出；來源原本沒有的語系檔以空物件代表。"""
+    content = b"{}\n" if restored.content is None else restored.content
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(content)
+    return content
+
+
+def _without_expired_consent(
+    entry: ManagedFile, restored: RestoredFile | None
+) -> ManagedFile:
+    """檔案消失或已不是使用者同意的那一版：同意到此為止，之後換回去也要重新確認。"""
+    if restored is not None and restored.reapply_allowed:
+        return entry
+    return replace(entry, reapply=None)
+
+
+def _remembered_keys(entry: ManagedFile, restored: RestoredFile) -> dict[str, str]:
+    """手動修改的鍵沿用舊雜湊；少了它，換回原文的鍵下次會被當成沒有部署過。"""
+    keys = entry.keys or {}
+    return {key: keys[key] for key in restored.manual_keys if key in keys}
+
+
+def _count_removed_keys(
+    pack: _PackView, relative: str, entry: ManagedFile, written: dict[str, str]
+) -> int:
+    """模組包現有、由本工具寫入且本次不再寫入的鍵數（手動改過的不算）。"""
+    if entry.keys is None:
+        return 0
+    current = _read_json_object(pack.root / "kubejs" / relative)
+    return sum(
+        entry.keys.get(key) == value_hash(value) and key not in written
+        for key, value in current.items()
+    )
+
+
+def _original_content(
+    pack: _PackView, relative: str, *, is_script: bool
+) -> bytes | None:
+    """本工具第一次寫入前的來源內容。
+
+    語系檔的手動修改逐鍵辨識，不併入原始檔，下次才仍認得出來；腳本無法逐段辨識，
+    以這次實際使用的來源為準。
+    """
+    previous = pack.managed.get(relative)
+    if previous is not None and not is_script:
+        return previous.original
+    source = pack.kubejs_file(relative)
+    return source.read_bytes() if source.is_file() else None
+
+
 def _count_retained(
-    pack_root: Path,
+    pack: _PackView,
     dropped: set[tuple[str, str]],
     written: set[str],
     report: PackOutputReport,
@@ -821,7 +1256,7 @@ def _count_retained(
         keys_by_target[target].add(key)
     for target, keys in keys_by_target.items():
         try:
-            path = _safe_join(pack_root / "kubejs", target)
+            path = pack.kubejs_file(target)
             existing = _read_json_object(path) if path.is_file() else {}
         except (OSError, PackOutputError):
             if target in written:
@@ -915,7 +1350,7 @@ def _kubejs_lang_locale(selector: str) -> str | None:
 
 
 def _plan_sources(
-    pack_root: Path, plans: list[_PlannedTranslation]
+    pack: _PackView, plans: list[_PlannedTranslation]
 ) -> dict[Path, set[str]]:
     """每個來源檔只解析一次路徑，並收集計畫引用的來源 hash。
 
@@ -929,46 +1364,51 @@ def _plan_sources(
         key = (origin.source_kind, origin.source_path)
         source = resolved.get(key)
         if source is None:
-            source = resolved[key] = _source_path(pack_root, plan.item)
+            source = resolved[key] = _source_path(pack, plan.item)
         hashes[source].add(origin.source_hash)
     return hashes
 
 
 def _validate_sources(
-    pack_root: Path,
+    pack: _PackView,
     plans: list[_PlannedTranslation],
     report: PackOutputReport,
 ) -> None:
-    expected_by_source = _plan_sources(pack_root, plans)
+    expected_by_source = _plan_sources(pack, plans)
     for source in expected_by_source:
         report.source_files_checked += 1
         if not source.is_file():
-            report.stale_sources.append(str(source))
+            report.stale_sources.append(str(pack.shown(source)))
             continue
-        if not _source_path_is_safe(pack_root, source):
-            report.stale_sources.append(f"{source} (symbolic link 或 junction)")
+        if not _source_path_is_safe(pack.base_of(source), source):
+            report.stale_sources.append(
+                f"{pack.shown(source)} (symbolic link 或 junction)"
+            )
 
     for source, expected_hashes in expected_by_source.items():
         if not expected_hashes or "" in expected_hashes:
-            report.stale_sources.append(f"{source} (缺少來源 hash)")
+            report.stale_sources.append(f"{pack.shown(source)} (缺少來源 hash)")
             continue
         if len(expected_hashes) > 1:
             report.conflicts.append(
-                f"來源 hash 不一致：{source} ({len(expected_hashes)} 個版本)"
+                f"來源 hash 不一致：{pack.shown(source)} ({len(expected_hashes)} 個版本)"
             )
             continue
         if not source.is_file():
             # 來源不存在已在第一輪加入 stale；不要再次重複列出。
-            if str(source) not in report.stale_sources:
-                report.stale_sources.append(str(source))
+            if str(pack.shown(source)) not in report.stale_sources:
+                report.stale_sources.append(str(pack.shown(source)))
             continue
         expected = next(iter(expected_hashes))
-        if _sha256(source) != expected and str(source) not in report.stale_sources:
-            report.stale_sources.append(str(source))
+        if (
+            _sha256(source) != expected
+            and str(pack.shown(source)) not in report.stale_sources
+        ):
+            report.stale_sources.append(str(pack.shown(source)))
 
 
 def _write_plan(
-    pack_root: Path,
+    pack: _PackView,
     stage: Path,
     plans: list[_PlannedTranslation],
     report: PackOutputReport,
@@ -1004,22 +1444,27 @@ def _write_plan(
                 )
 
     applied = 0
-    if kubejs_maps:
+    # 部署過的腳本要從還原後的原始檔重新產生，與其他腳本分開注入
+    scripts_by_root: dict[Path, dict[str, dict[str, str]]] = defaultdict(dict)
+    for source_path, values in kubejs_maps.items():
+        base = pack.base_of(pack.kubejs_file(source_path))
+        scripts_by_root[base][source_path] = values
+    for base, scripts in scripts_by_root.items():
         with tempfile.TemporaryDirectory(prefix="pack-output-kubejs-") as temp:
             translated = Path(temp)
-            for source_path, values in kubejs_maps.items():
+            for source_path, values in scripts.items():
                 target = translated / Path(source_path).with_suffix(".json")
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text(
                     json.dumps(values, ensure_ascii=False), encoding="utf-8"
                 )
             result = inject(
-                str(pack_root / "kubejs"),
+                str(base / "kubejs"),
                 str(translated),
                 str(stage / "kubejs"),
             )
             applied_keys = set(result.get("applied_translation_keys", ()))
-            for source_path, values in kubejs_maps.items():
+            for source_path, values in scripts.items():
                 expected = set(values)
                 matched = expected & applied_keys
                 report.entries_verified += len(matched)
@@ -1029,11 +1474,11 @@ def _write_plan(
                         f"{source_path}:{key} (KubeJS selector 未命中)"
                     )
 
-    applied += _write_kubejs_lang_updates(pack_root, stage, lang_updates, report)
+    applied += _write_kubejs_lang_updates(pack, stage, lang_updates, report)
 
-    quests_root = pack_root / "config" / "ftbquests" / "quests"
+    quests_root = pack.root / "config" / "ftbquests" / "quests"
     for source_path, updates in quest_updates.items():
-        src = _safe_join(quests_root, source_path)
+        src = safe_pack_path(quests_root, source_path)
         dst = stage / "config" / "ftbquests" / "quests" / _safe_relative(source_path)
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, dst)
@@ -1053,7 +1498,7 @@ def _write_plan(
     # 後處理的來源會把先前已寫入的譯文整個蓋掉。
     prepared_targets: set[str] = set()
     for source_path, updates in ftb_lang_updates.items():
-        src = _safe_join(quests_root, source_path)
+        src = safe_pack_path(quests_root, source_path)
         target_path = _ftb_lang_target(source_path)
         dst = stage / "config" / "ftbquests" / "quests" / target_path
         dst.parent.mkdir(parents=True, exist_ok=True)
@@ -1077,7 +1522,7 @@ def _write_plan(
 
 
 def _write_kubejs_lang_updates(
-    pack_root: Path,
+    pack: _PackView,
     stage: Path,
     lang_updates: dict[str, dict[str, str]],
     report: PackOutputReport,
@@ -1087,7 +1532,7 @@ def _write_kubejs_lang_updates(
     for relative_target, values in lang_updates.items():
         destination = stage / "kubejs" / relative_target
         destination.parent.mkdir(parents=True, exist_ok=True)
-        existing_target = _safe_join(pack_root / "kubejs", relative_target)
+        existing_target = pack.kubejs_file(relative_target)
         merged_values: dict[str, Any] = {}
         if existing_target.exists():
             if not existing_target.is_file():
@@ -1103,16 +1548,16 @@ def _write_kubejs_lang_updates(
     return applied
 
 
-def _source_path(pack_root: Path, item: EffectivePackTranslation) -> Path:
+def _source_path(pack: _PackView, item: EffectivePackTranslation) -> Path:
     origin = item.origin
     if (
         origin.source_kind == KIND_FTB_QUESTS
         or origin.source_kind == KIND_FTB_QUEST_LANG
     ):
-        return _safe_join(
-            pack_root / "config" / "ftbquests" / "quests", origin.source_path
+        return safe_pack_path(
+            pack.root / "config" / "ftbquests" / "quests", origin.source_path
         )
-    return _safe_join(pack_root / "kubejs", origin.source_path)
+    return pack.kubejs_file(origin.source_path)
 
 
 def _safe_relative(value: str) -> str:
@@ -1130,7 +1575,8 @@ def _safe_relative(value: str) -> str:
     return path.as_posix()
 
 
-def _safe_join(root: Path, value: str) -> Path:
+def safe_pack_path(root: Path, value: str) -> Path:
+    """把相對路徑接到根目錄；越界、非法路徑或經過連結時拒絕。"""
     relative = Path(_safe_relative(value))
     _reject_reparse_components(root, relative)
     resolved = (root / relative).resolve()
@@ -1179,7 +1625,7 @@ def _source_path_is_safe(pack_root: Path, source: Path) -> bool:
 
 
 def _verify_stage_with_rescan(
-    pack_root: Path,
+    pack: _PackView,
     stage: Path,
     version: str,
     plans: list[_PlannedTranslation],
@@ -1199,7 +1645,7 @@ def _verify_stage_with_rescan(
         return
     with tempfile.TemporaryDirectory(prefix="pack-output-rescan-") as temp:
         verification_root = Path(temp)
-        _copy_plan_sources(pack_root, verification_root, plans)
+        _copy_plan_sources(pack, verification_root, plans)
         source_issues = (
             _untranslated_issue_ids(scan_pack_sources(verification_root, version))
             if allow_partial
@@ -1243,10 +1689,10 @@ def _untranslated_issue_ids(
 
 
 def _copy_plan_sources(
-    pack_root: Path, verification_root: Path, plans: list[_PlannedTranslation]
+    pack: _PackView, verification_root: Path, plans: list[_PlannedTranslation]
 ) -> None:
-    for source in _plan_sources(pack_root, plans):
-        relative = source.relative_to(pack_root)
+    for source in _plan_sources(pack, plans):
+        relative = source.relative_to(pack.base_of(source))
         destination = verification_root / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, destination)
@@ -1254,7 +1700,7 @@ def _copy_plan_sources(
 
 def _copy_stage_files(stage: Path, verification_root: Path) -> None:
     for path in stage.rglob("*"):
-        if not path.is_file() or path.name == _OUTPUT_OWNERSHIP_MARKER:
+        if not path.is_file() or path.name == OUTPUT_OWNERSHIP_MARKER:
             continue
         relative = path.relative_to(stage)
         destination = verification_root / relative
@@ -1264,7 +1710,7 @@ def _copy_stage_files(stage: Path, verification_root: Path) -> None:
 
 def _validate_stage_files(stage: Path, report: PackOutputReport) -> None:
     for path in stage.rglob("*"):
-        if not path.is_file() or path.name == _OUTPUT_OWNERSHIP_MARKER:
+        if not path.is_file() or path.name == OUTPUT_OWNERSHIP_MARKER:
             continue
         try:
             if path.suffix.lower() == ".json":
@@ -1504,7 +1950,7 @@ def _ftb_lang_base(quests_root: Path, target_path: str, src: Path) -> Path:
     多個來源共用一個目標時，第一個處理的來源不一定是 en_us；若直接拿它當基底，
     它獨有而未翻譯的外語 key 會以原文寫進 zh_tw。
     """
-    existing = _safe_join(quests_root, target_path)
+    existing = safe_pack_path(quests_root, target_path)
     if existing.is_file():
         return existing
     parts = list(PurePosixPath(target_path).parts)
@@ -1515,7 +1961,7 @@ def _ftb_lang_base(quests_root: Path, target_path: str, src: Path) -> Path:
             parts[1] = "en_us" + Path(parts[1]).suffix
         else:
             return src
-        english = _safe_join(quests_root, "/".join(parts))
+        english = safe_pack_path(quests_root, "/".join(parts))
         if english.is_file():
             return english
     return src
@@ -1570,7 +2016,16 @@ def _validate_output_destination(root: Path, output: Path, scope: str) -> None:
     if not has_content:
         return
 
-    marker = output / _OUTPUT_OWNERSHIP_MARKER
+    metadata = read_overlay_marker(output)
+    if metadata.get("source_root") != str(root) or metadata.get("pack_scope") != scope:
+        raise PackOutputError(
+            f"輸出目錄 ownership marker 不屬於目前模組包，拒絕整體替換：{output}"
+        )
+
+
+def read_overlay_marker(output: Path) -> dict[str, Any]:
+    """讀取 overlay 根目錄的標記檔；不存在、無法解析或格式不符時拒絕。"""
+    marker = output / OUTPUT_OWNERSHIP_MARKER
     if marker.is_symlink() or not marker.is_file():
         raise PackOutputError(f"輸出目錄已有未受管內容，拒絕整體替換：{output}")
     try:
@@ -1579,28 +2034,41 @@ def _validate_output_destination(root: Path, output: Path, scope: str) -> None:
         raise PackOutputError(f"輸出目錄 ownership marker 無法解析：{marker}") from exc
     if not isinstance(metadata, dict):
         raise PackOutputError(f"輸出目錄 ownership marker 格式錯誤：{marker}")
-    if (
-        metadata.get("schema") != _OUTPUT_OWNERSHIP_SCHEMA
-        or metadata.get("source_root") != str(root)
-        or metadata.get("pack_scope") != scope
-    ):
+    if metadata.get("schema") != _OUTPUT_OWNERSHIP_SCHEMA:
         raise PackOutputError(
             f"輸出目錄 ownership marker 不屬於目前模組包，拒絕整體替換：{output}"
         )
+    return metadata
 
 
 def _write_output_ownership_marker(
-    stage: Path, root: Path, scope: str, report: PackOutputReport
+    stage: Path,
+    pack: _PackView,
+    scope: str,
+    report: PackOutputReport,
 ) -> None:
-    """在成功發布的快照中記錄輸出目錄的管理身分，以及是否為部分輸出與略過原因。"""
-    marker = stage / _OUTPUT_OWNERSHIP_MARKER
+    """在成功發布的快照中記錄輸出目錄的管理身分，以及是否為部分輸出與略過原因。
+
+    ``files`` 逐檔記錄輸出內容與輸出當時模組包現有內容的雜湊，部署前用來確認
+    輸出完整、而且模組包在這之後沒有被改過。``provided`` 記錄略過的鍵所依賴的
+    繁中內容，``sources`` 記錄譯文依據的來源檔，部署時都必須相同。
+    """
+    marker = stage / OUTPUT_OWNERSHIP_MARKER
     marker.write_text(
         json.dumps(
             {
                 "schema": _OUTPUT_OWNERSHIP_SCHEMA,
-                "source_root": str(root),
+                "source_root": str(pack.root),
                 "pack_scope": scope,
                 "status": report.status,
+                "files": _output_file_hashes(stage, pack),
+                "sources": report.source_sha256,
+                "provided": {
+                    "namespaces": report.provided_namespaces,
+                    "sha256": report.provided_sha256,
+                },
+                "manual_kept": report.manual_kept,
+                "managed_deleted": report.managed_deleted,
                 "skipped_groups": [group.as_dict() for group in report.skipped_groups],
                 "untranslated_fields": report.untranslated_fields,
             },
@@ -1610,6 +2078,30 @@ def _write_output_ownership_marker(
         + "\n",
         encoding="utf-8",
     )
+
+
+def _planned_source_hashes(
+    pack: _PackView, plans: list[_PlannedTranslation]
+) -> dict[str, str]:
+    """本次判斷依據的來源檔，在模組包現有內容的雜湊。"""
+    relatives = {
+        pack.shown(source).relative_to(pack.root).as_posix()
+        for source in _plan_sources(pack, plans)
+    }
+    return {relative: pack.base_hash(relative) for relative in sorted(relatives)}
+
+
+def _output_file_hashes(stage: Path, pack: _PackView) -> dict[str, dict[str, str]]:
+    files: dict[str, dict[str, str]] = {}
+    for path in sorted(stage.rglob("*")):
+        if not path.is_file():
+            continue
+        relative = path.relative_to(stage).as_posix()
+        files[relative] = {
+            "sha256": _sha256(path),
+            "base_sha256": pack.base_hash(relative),
+        }
+    return files
 
 
 def _publish_stage(
@@ -1645,10 +2137,14 @@ def _format_report_error(report: PackOutputReport) -> str:
 
 
 __all__ = [
+    "BASE_MISSING",
+    "OUTPUT_OWNERSHIP_MARKER",
     "PackOutputError",
     "PackOutputReport",
     "SkippedOutputGroup",
     "export_pack_overlay",
     "overlay_target_path",
+    "read_overlay_marker",
+    "safe_pack_path",
     "source_is_unreadable",
 ]

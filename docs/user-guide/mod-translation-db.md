@@ -327,7 +327,8 @@ SHA-256 驗證目前來源仍是掃描時的檔案；來源遺失、內容變動
 - FTB Quests 任務本體與任務語系輸出到獨立的 `config/ftbquests/quests/` overlay；
   語系目標會使用 `zh_tw`，任務 SNBT 則保留原始相對目錄結構。
 - 這些 overlay 不是 Resource Pack，不能直接塞進 `assets/` 或資源包 ZIP；部署時
-  必須依模組包的 config／kubejs 結構合併。Resource Pack 仍只處理它原本支援的
+  必須依模組包的 config／kubejs 結構合併，並包含 `kubejs/.minecraft-translate/`（下次輸出靠它分辨舊譯文與
+  手動修改）。預覽、部署與回復可用 `tools/deploy_overlay.py`，見 `docs/page_flows/kubejs_ftb_pipeline.md`。Resource Pack 仍只處理它原本支援的
   `pack.mcmeta`、`pack.png` 與 `assets/` 內容。
 - `entry_origin` 的來源路徑、selector、hash、格式 profile 與模組包 scope 是
   回寫契約的一部分；若同一份資料庫掃描多個實例，同名 key 也不會互相覆蓋。

@@ -23,10 +23,13 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def atomic_write_bytes(path: Path, data: bytes) -> None:
+def atomic_write_bytes(path: Path, data: bytes, *, tag: str = "") -> None:
+    """先寫同資料夾的暫存檔再替換；``tag`` 會放進暫存檔名，讓呼叫端認得出自己留下的檔案。"""
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary_name = tempfile.mkstemp(
-        prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
+        prefix=f".{path.name}.{tag}." if tag else f".{path.name}.",
+        suffix=".tmp",
+        dir=path.parent,
     )
     temporary = Path(temporary_name)
     try:
