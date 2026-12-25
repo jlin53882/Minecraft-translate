@@ -9,7 +9,7 @@ Mod 翻譯資料庫（SQLite）的資料表結構、來源代碼與連線設定�
 - ``translation``：掛在 entry 上的譯文，同一個 entry 可有多個來源，每個來源最多一筆。
 - ``effective``：每個 entry 依來源優先序選出的「生效譯文」，寫入時維護，讀取不必重算。
 - ``history``：手動更新、AI 舊譯文重翻與還原的異動紀錄；一般每個條目保留最近五筆，
-  尚未完成 JSON 對帳的智慧校對 marker 會暫時保留。
+  另外保留最近一次人工審核；尚未完成 JSON 對帳的智慧校對 marker 會暫時保留。
 - ``src_change``：掃描／翻譯時發現「鍵值相同但原文已變動」的紀錄（歷史，不影響查詢）。
 - ``entry_variant`` / ``variant_translation``：同一個條目的「其他原文」及其譯文，結構與
   ``entry`` / ``translation`` 同形；由 ``variants.py`` 獨佔讀寫（見 ADR 0007）。

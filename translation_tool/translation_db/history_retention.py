@@ -2,7 +2,8 @@
 
 條目編輯器只需要顯示精簡且可操作的稽核軌跡。把上限集中在這裡，
 可讓 schema migration 與一般寫入交易共用相同政策，呼叫端不必知道
-SQL 排名的細節。
+SQL 排名的細節。最近一次人工審核不佔這五筆：審核紀錄是「誰確認過這句」的
+唯一證據，不能被之後的寫入與還原擠掉。
 """
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ HISTORY_RETENTION_LIMIT = 5
 
 
 def prune_history_for_entries(conn: sqlite3.Connection, history_id_floor: int) -> int:
-    """只重新整理本次交易有變更條目的最新五筆歷史。
+    """只重新整理本次交易有變更條目的歷史（最新五筆，加上最近一次人工審核）。
 
     ``history_id_floor`` 是交易開始後立即取得的最大 history id。一般歷史
     寫入使用 SQLite 遞增的整數主鍵，因此大於此界線的記錄能精確找出
@@ -29,7 +30,7 @@ def prune_history_for_entries(conn: sqlite3.Connection, history_id_floor: int) -
 
 
 def prune_all_history(conn: sqlite3.Connection) -> int:
-    """在 migration 期間保留所有條目最新的五筆歷史。"""
+    """在 migration 期間保留所有條目最新的五筆歷史，加上最近一次人工審核。"""
     return _prune(conn, "", ())
 
 
@@ -43,11 +44,13 @@ def _prune(
         "SELECT id FROM ("
         "SELECT h.id, ROW_NUMBER() OVER ("
         "PARTITION BY h.entry_id ORDER BY h.id DESC"
-        ") AS row_number FROM history AS h "
+        ") AS row_number, h.action='review' AND h.id=MAX("
+        "CASE WHEN h.action='review' THEN h.id END"
+        ") OVER (PARTITION BY h.entry_id) AS last_review FROM history AS h "
         "WHERE NOT (h.action='smart_review_apply' "
         "AND COALESCE(h.projection_state, 'projected')='pending') "
         f"{scope_sql}"
-        ") ranked WHERE row_number > ?"
+        ") ranked WHERE row_number > ? AND NOT last_review"
         ")",
         (*scope_params, HISTORY_RETENTION_LIMIT),
     )
