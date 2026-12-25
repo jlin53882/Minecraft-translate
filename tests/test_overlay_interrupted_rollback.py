@@ -166,7 +166,8 @@ def test_interrupted_while_the_record_is_written(
 
 
 @pytest.mark.parametrize(
-    "stage", ["language", "originals", "before_record", "after_record", "marker"]
+    "stage",
+    ["language", "originals", "before_record", "after_record", "marker", "cleared"],
 )
 def test_interrupted_between_steps(
     case: _Case, monkeypatch: pytest.MonkeyPatch, stage: str
@@ -192,16 +193,17 @@ def test_interrupted_between_steps(
             hits.append(stage)
             raise KeyboardInterrupt
 
-    def writing(path: Path, content: bytes) -> None:
+    def writing(path: Path, content: bytes, **kwargs: str) -> None:
         stop(stage == "language" and path == root / LANG)
         stop(stage == "originals" and path.parent == originals)
         stop(stage == "before_record" and path == root / _MANIFEST)
-        write(path, content)
+        write(path, content, **kwargs)
         stop(stage == "after_record" and path == root / _MANIFEST)
 
     def removing(pack_root: Path, target: str) -> None:
         stop(stage == "marker" and target == _MARKER)
         remove(pack_root, target)
+        stop(stage == "cleared" and target == _MARKER)
 
     with monkeypatch.context() as patch:
         patch.setattr(overlay_deploy, "atomic_write_bytes", writing)
@@ -209,7 +211,10 @@ def test_interrupted_between_steps(
         with pytest.raises(KeyboardInterrupt):
             rollback_overlay_deployment(case.backup, root, skip_conflicts=True)
     assert hits == [stage]
-    case.finish()
+    if stage == "cleared":
+        case.check()  # 標記移除後才被中止：回復已經完成，再執行一次也不變
+    else:
+        case.finish()
 
 
 _CHILD = """
@@ -284,7 +289,9 @@ def test_half_written_record_of_an_unfinished_rollback_is_rebuilt(
     root = case.pack.root
     with monkeypatch.context() as patch:
         patch.setattr(
-            overlay_deploy, "_clear_marker", lambda *_a: (_ for _ in ()).throw(OSError)
+            overlay_deploy,
+            "_finish_rollback",
+            lambda *_a: (_ for _ in ()).throw(OSError),
         )
         with pytest.raises(OSError):
             rollback_overlay_deployment(case.backup, root, skip_conflicts=True)
@@ -367,13 +374,13 @@ def test_rollback_over_an_unfinished_deployment_never_loses_the_marker(
     mark = overlay_deploy._mark_deploying
     hits = []
 
-    def stop(root: Path, backup: Path) -> None:
+    def stop(root: Path, backup: Path, tag: str) -> None:
         if backup.name == first.name:
             hits.append(backup)
             if stage == "marked":
-                mark(root, backup)
+                mark(root, backup, tag)
             raise KeyboardInterrupt
-        mark(root, backup)
+        mark(root, backup, tag)
 
     with monkeypatch.context() as patch:
         patch.setattr(overlay_deploy, "_mark_deploying", stop)
@@ -386,6 +393,87 @@ def test_rollback_over_an_unfinished_deployment_never_loses_the_marker(
     assert pack.snapshot() == middle
     rollback_overlay_deployment(first, pack.root)
     assert pack.snapshot() == before
+    pack.db.close()
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_backup_without_deployed_records_can_be_finished(
+    case: _Case, monkeypatch: pytest.MonkeyPatch, *, interrupted: bool
+):
+    """備份沒有部署後的紀錄與暫存檔標籤：仍可保留手改檔案，中斷後也能接續。"""
+    path = case.backup / "journal.json"
+    journal = json.loads(path.read_text(encoding="utf-8"))
+    journal.pop("tag", None)
+    for entry in journal["files"]:
+        if "deployed" in entry:
+            (case.backup / entry.pop("deployed")).unlink()
+    path.write_text(json.dumps(journal), encoding="utf-8")
+    root = case.pack.root
+    if interrupted:
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                overlay_deploy,
+                "_finish_rollback",
+                lambda *_a: (_ for _ in ()).throw(KeyboardInterrupt),
+            )
+            with pytest.raises(KeyboardInterrupt):
+                rollback_overlay_deployment(case.backup, root, skip_conflicts=True)
+        case.finish()
+    else:
+        rollback_overlay_deployment(case.backup, root, skip_conflicts=True)
+        case.check()
+
+
+def test_files_that_look_like_temporary_ones_are_kept(tmp_path: Path):
+    """部署、回復與再次回復都不刪使用者的檔案，即使檔名和暫存檔相似。"""
+    pack = make_pack(tmp_path)
+    mine = [
+        f"{Path(target).parent.as_posix()}/.{Path(target).name}.{middle}.tmp"
+        for target in (SCRIPT, LANG)
+        for middle in ("notes", "abcd1234", "0123456789ab.abcd1234")
+    ]
+    for name in mine:
+        pack.write(name, "mine")
+    backup = pack.deploy()
+    pack.write(SCRIPT, pack.script() + "// 手改\n")
+    rollback_overlay_deployment(backup, pack.root, skip_conflicts=True)
+    rollback_overlay_deployment(backup, pack.root, skip_conflicts=True)
+    for name in mine:
+        assert (pack.root / name).read_text(encoding="utf-8") == "mine"
+    pack.db.close()
+
+
+def test_resumed_deployment_removes_what_the_killed_one_left(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """部署被終止時留下的暫存檔，由接續的部署清掉；相似的使用者檔案留著。"""
+    pack = make_pack(tmp_path)
+    overlay = pack.export()
+    write, hits = overlay_deploy.atomic_write_bytes, []
+
+    def killed(path: Path, content: bytes, *, tag: str = "") -> None:
+        if path == pack.root / LANG:
+            left = path.with_name(f".{path.name}.{tag}.abcd1234.tmp")
+            left.parent.mkdir(parents=True, exist_ok=True)
+            left.write_bytes(content)
+            hits.append(left)
+            raise KeyboardInterrupt
+        write(path, content, tag=tag)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(overlay_deploy, "atomic_write_bytes", killed)
+        patch.setattr(overlay_deploy, "_recover_failed_deployment", lambda *_a: "")
+        plan = plan_overlay_deployment(overlay, pack.root)
+        with pytest.raises(KeyboardInterrupt):
+            apply_overlay_deployment(plan, pack.tmp / "backups")
+    (left,) = hits
+    mine = left.with_name(".zh_tw.json.notes.tmp")
+    mine.write_text("mine", encoding="utf-8")
+    assert left.exists()
+    plan = plan_overlay_deployment(overlay, pack.root)
+    apply_overlay_deployment(plan, pack.tmp / "backups")
+    assert not left.exists()
+    assert mine.exists()
     pack.db.close()
 
 

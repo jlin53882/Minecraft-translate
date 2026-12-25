@@ -38,6 +38,7 @@ from translation_tool.translation_db.pack_output import PackOutputError
 from translation_tool.translation_db.pack_sources import scan_pack_sources
 
 _NEW_LANG = "assets/jm/lang/zh_tw.json"
+_MANIFEST = f"kubejs/{MANAGED_DIR}/manifest.json"
 
 
 @pytest.fixture
@@ -325,6 +326,69 @@ def test_script_without_candidates_changed_after_the_preview(
     assert pack.lang()["demo.a"] == "新甲"
 
 
+def test_script_without_candidates_changed_while_deploying(pack: OverlayPack):
+    """寫入途中才又改變：部署回復並拒絕，新內容保留。"""
+    _overlay, plan = _preview_with_an_edited_script(pack)
+    before = pack.snapshot()
+    edited = pack.script() + "// 寫入途中的修改\n"
+
+    with pytest.raises(OverlayDeployError, match="部署途中檔案又被改過"):
+        apply_overlay_deployment(
+            plan,
+            pack.tmp / "backups",
+            on_file=lambda _target: pack.write(SCRIPT, edited),
+        )
+    assert pack.snapshot() == {**before, SCRIPT: edited.encode("utf-8")}
+
+
+def test_consent_is_bound_to_the_previewed_content(
+    pack: OverlayPack, monkeypatch: pytest.MonkeyPatch
+):
+    """預覽期間腳本改變又改回：同意只能記到預覽顯示的那一版。"""
+    pack.deploy()
+    pack.write(SCRIPT, SCRIPT_TEXT)
+    edited = SCRIPT_TEXT + "// B\n"
+    build, hits = overlay_deploy.manifest_with_reapply, []
+
+    def changed_meanwhile(*args: object) -> bytes:
+        hits.append(args)
+        pack.write(SCRIPT, edited)
+        try:
+            return build(*args)
+        finally:
+            pack.write(SCRIPT, SCRIPT_TEXT)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(overlay_deploy, "manifest_with_reapply", changed_meanwhile)
+        _reapply(pack)
+    assert hits
+    pack.write(SCRIPT, edited)
+    pack.deploy()
+    assert pack.report.manual_kept == [SCRIPT]
+    assert pack.script() == edited
+
+
+@pytest.mark.parametrize("target", [SCRIPT, _MANIFEST])
+def test_reapply_checks_again_right_before_writing(
+    pack: OverlayPack, monkeypatch: pytest.MonkeyPatch, target: str
+):
+    pack.deploy()
+    pack.write(SCRIPT, SCRIPT_TEXT)
+    plan = plan_script_reapply(pack.root, [SCRIPT])
+    save = overlay_deploy._write_backup
+    changed = (pack.root / target).read_text(encoding="utf-8") + "\n"
+
+    def save_then_change(*args: object) -> str:
+        tag = save(*args)
+        pack.write(target, changed)
+        return tag
+
+    monkeypatch.setattr(overlay_deploy, "_write_backup", save_then_change)
+    with pytest.raises(OverlayDeployError, match="寫入前檔案又被改過"):
+        apply_script_reapply(plan, pack.tmp / "backups")
+    assert (pack.root / target).read_text(encoding="utf-8") == changed
+
+
 def test_unreadable_script_stops_export_and_deployment(
     pack: OverlayPack, monkeypatch: pytest.MonkeyPatch
 ):
@@ -513,10 +577,10 @@ def test_interrupted_rollback_can_be_finished(
         pack.write(SCRIPT, pack.script() + "// 我加的一行\n")
     write = overlay_deploy.atomic_write_bytes
 
-    def stop(path: Path, content: bytes) -> None:
+    def stop(path: Path, content: bytes, **kwargs: str) -> None:
         if path.name == "zh_tw.json":
             raise KeyboardInterrupt
-        write(path, content)
+        write(path, content, **kwargs)
 
     with monkeypatch.context() as patch:
         patch.setattr(overlay_deploy, "atomic_write_bytes", stop)

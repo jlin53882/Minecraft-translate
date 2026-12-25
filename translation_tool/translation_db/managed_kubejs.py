@@ -167,12 +167,16 @@ def _manifest_entries(manifest: bytes | None) -> dict[str, dict[str, Any]]:
     return {} if manifest is None else json.loads(manifest.decode("utf-8"))["files"]
 
 
-def manifest_with_reapply(kubejs_root: Path, relatives: Iterable[str]) -> bytes:
-    """現有紀錄加上「同意重新套用目前內容」；其他項目原樣保留，不寫入磁碟。"""
-    entries = _manifest_entries((kubejs_root / MANAGED_DIR / _MANIFEST).read_bytes())
-    for relative in relatives:
-        current = content_hash((kubejs_root / relative).read_bytes())
-        entries[relative]["reapply"] = _consent(kubejs_root, current)
+def manifest_with_reapply(
+    manifest: bytes, kubejs_root: Path, confirmed: Mapping[str, str]
+) -> bytes:
+    """紀錄加上「同意重新套用這一版內容」；其他項目原樣保留，不讀寫磁碟。
+
+    ``confirmed`` 是檔案與預覽時顯示的內容雜湊；不重新讀檔，以免同意記到另一版內容。
+    """
+    entries = _manifest_entries(manifest)
+    for relative, digest in confirmed.items():
+        entries[relative]["reapply"] = _consent(kubejs_root, digest)
     return _dump_manifest(entries)
 
 

@@ -14,6 +14,7 @@ from __future__ import annotations
 import glob
 import hashlib
 import json
+import re
 import uuid
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, field
@@ -30,6 +31,7 @@ from translation_tool.translation_db.managed_kubejs import (
     managed_status,
     manifest_keeping,
     manifest_with_reapply,
+    parse_managed_files,
     restore_managed_files,
     same_entries,
 )
@@ -480,11 +482,12 @@ def apply_overlay_deployment(
             "預覽之後資源包、啟用順序、模組、部署紀錄或先前部署的檔案又被改過，沒有寫入；請重新預覽"
         )
     changes = plan.pending
+    _remove_interrupted_leftovers(plan.pack_root)
     backup = _new_backup_folder(plan.pack_root, backup_root)
-    _write_backup(plan.pack_root, backup, changes)
+    tag = _write_backup(plan.pack_root, backup, changes)
     written: set[str] = set()
     try:
-        _mark_deploying(plan.pack_root, backup)
+        _mark_deploying(plan.pack_root, backup, tag)
         for change in changes:
             if on_file is not None:
                 on_file(change.target)
@@ -494,14 +497,26 @@ def apply_overlay_deployment(
             if _current_hash(plan.pack_root, change.target) != change.before:
                 raise OSError(f"模組包檔案在寫入途中被改過：{change.target}")
             written.add(change.target)
-            atomic_write_bytes(_target_path(plan.pack_root, change.target), content)
-        _clear_marker(plan.pack_root, [change.target for change in changes])
+            atomic_write_bytes(
+                _target_path(plan.pack_root, change.target), content, tag=tag
+            )
+        _check_deployed(plan)
+        _remove_file(plan.pack_root, _MARKER_TARGET)
     except BaseException as exc:
         state = _recover_failed_deployment(backup, plan.pack_root, written)
         if isinstance(exc, OSError):
             raise OverlayDeployError(f"部署失敗（{exc}）；{state}") from exc
         raise
     return backup
+
+
+def _check_deployed(plan: DeploymentPlan) -> None:
+    """結束前確認寫入的檔案正確，而且沒有寫入的受管檔案仍和預覽時相同。"""
+    expected = {_DEPLOYED_ROOT + name: digest for name, digest in plan.managed}
+    expected.update({change.target: change.after for change in plan.changes})
+    for target, digest in expected.items():
+        if _current_hash(plan.pack_root, target) != digest:
+            raise OSError(f"部署途中檔案又被改過：{target}")
 
 
 def _new_backup_folder(root: Path, backup_root: str | Path) -> Path:
@@ -511,9 +526,9 @@ def _new_backup_folder(root: Path, backup_root: str | Path) -> Path:
     return folder / f"deploy-{uuid.uuid4().hex[:12]}"
 
 
-def _mark_deploying(root: Path, backup: Path) -> None:
+def _mark_deploying(root: Path, backup: Path, tag: str) -> None:
     content = json.dumps({"backup": str(backup)}, ensure_ascii=False).encode("utf-8")
-    atomic_write_bytes(_target_path(root, _MARKER_TARGET), content)
+    atomic_write_bytes(_target_path(root, _MARKER_TARGET), content, tag=tag)
 
 
 def _marked_backup(root: Path) -> Path | None:
@@ -541,8 +556,12 @@ def _recover_failed_deployment(backup: Path, root: Path, written: set[str]) -> s
     return "模組包已回復到部署前"
 
 
-def _write_backup(root: Path, backup: Path, changes: tuple[FileChange, ...]) -> None:
-    """先存好所有原檔，最後才寫日誌；日誌存在就代表備份完整。"""
+def _write_backup(root: Path, backup: Path, changes: tuple[FileChange, ...]) -> str:
+    """先存好所有原檔，最後才寫日誌；日誌存在就代表備份完整。
+
+    回傳這次部署專用的暫存檔標籤；中止後只清理帶有這個標籤的暫存檔，不碰其他檔案。
+    """
+    tag = uuid.uuid4().hex[:12]
     files = []
     for index, change in enumerate(changes):
         saved = ""
@@ -575,6 +594,7 @@ def _write_backup(root: Path, backup: Path, changes: tuple[FileChange, ...]) -> 
         "schema": _JOURNAL_SCHEMA,
         "pack_root": str(root),
         "files": files,
+        "tag": tag,
         # 部署前就有另一次未完成的部署時，回復後要還原成那個狀態
         "interrupted": "" if interrupted is None else str(interrupted),
     }
@@ -582,6 +602,7 @@ def _write_backup(root: Path, backup: Path, changes: tuple[FileChange, ...]) -> 
         backup / _JOURNAL,
         json.dumps(journal, ensure_ascii=False, indent=1).encode("utf-8"),
     )
+    return tag
 
 
 def rollback_overlay_deployment(
@@ -627,10 +648,12 @@ def _roll_back(
         report.conflicts.append(_MANIFEST_TARGET)
     if report.conflicts and not skip_conflicts:
         return report
+    _remove_leftovers(root, journal)
     if foreign:
         # 紀錄在部署後被其他動作改過：整組保留，它引用的原始檔也不動
         _check_records(root)
     else:
+        _keep_deployed_records(folder, root, journal["files"])
         if not unfinished:
             kept = _still_recorded(root, folder, records, kept)
         merged = kept if state["records_deployed"] else []
@@ -640,8 +663,8 @@ def _roll_back(
         atomic_write_bytes(
             folder / _ROLLBACK_STATE, json.dumps(state, indent=1).encode("ascii")
         )
-        _mark_deploying(root, folder)
-        _restore_files(root, changes, report)
+        _mark_deploying(root, folder, journal["tag"])
+        _restore_files(root, changes, report, journal["tag"])
     if unfinished or changes:
         _finish_rollback(root, journal)
     return report
@@ -649,14 +672,12 @@ def _roll_back(
 
 def _finish_rollback(root: Path, journal: Mapping[str, Any]) -> None:
     """確認紀錄可用後才結束「部署中」狀態；部署前就有未完成的部署時，標記改回指向它。"""
-    targets = [entry["target"] for entry in journal["files"]]
     if journal["interrupted"]:
-        _remove_leftovers(root, targets)
-        _mark_deploying(root, Path(journal["interrupted"]))
+        _mark_deploying(root, Path(journal["interrupted"]), journal["tag"])
         return
     if (root / _MANIFEST_TARGET).is_file():
         _check_records(root)
-    _clear_marker(root, targets)
+    _remove_file(root, _MARKER_TARGET)
 
 
 def _still_recorded(
@@ -675,8 +696,25 @@ def _still_recorded(
     return [target for target in kept if target.removeprefix(_DEPLOYED_ROOT) in names]
 
 
+def _keep_deployed_records(
+    folder: Path, root: Path, files: list[dict[str, str]]
+) -> None:
+    """備份沒有部署後的紀錄時，從仍是那一份內容的模組包補進備份，回復中斷後才能接續。"""
+    for index, entry in enumerate(files):
+        if not entry["target"].startswith(_RECORD_ROOT) or "deployed" in entry:
+            continue
+        name = f"files/{index}-deployed"
+        path = _target_path(root, entry["target"])
+        if not (folder / name).is_file():
+            content = path.read_bytes() if path.is_file() else None
+            if content is None or content_hash(content) != entry["after"]:
+                continue
+            atomic_write_bytes(folder / name, content)
+        entry["deployed"] = name
+
+
 def _restore_files(
-    root: Path, changes: list[_RestoreStep], report: RollbackReport
+    root: Path, changes: list[_RestoreStep], report: RollbackReport, tag: str
 ) -> None:
     """依序寫入；檔案在比對之後又被改過就停止，不覆蓋。"""
     for target, current, content in changes:
@@ -686,7 +724,7 @@ def _restore_files(
             _remove_file(root, target)
             report.removed.append(target)
         else:
-            atomic_write_bytes(_target_path(root, target), content)
+            atomic_write_bytes(_target_path(root, target), content, tag=tag)
             report.restored.append(target)
     for target, _before, content in changes:
         expected = BASE_MISSING if content is None else content_hash(content)
@@ -834,18 +872,29 @@ def _check_records(root: Path) -> None:
         raise OverlayDeployError(str(exc)) from exc
 
 
-def _clear_marker(root: Path, targets: Collection[str]) -> None:
-    """移除「部署中」標記，以及程式被終止時留下的暫存檔。"""
-    _remove_leftovers(root, targets)
-    _remove_file(root, _MARKER_TARGET)
+def _remove_interrupted_leftovers(root: Path) -> None:
+    """接續未完成的部署前，清掉那一次留下的暫存檔。
+
+    它的日誌無法使用或檔案移除不了時留著：暫存檔不會被遊戲載入，不必因此停止部署。
+    """
+    interrupted = _marked_backup(root)
+    if interrupted is None:
+        return
+    try:
+        _remove_leftovers(root, _read_journal(interrupted, root))
+    except (OSError, OverlayDeployError):
+        return
 
 
-def _remove_leftovers(root: Path, targets: Collection[str]) -> None:
-    """清掉原子寫入在目標旁邊留下的暫存檔；只認這些目標的命名格式。"""
-    for target in (*targets, _MARKER_TARGET):
+def _remove_leftovers(root: Path, journal: Mapping[str, Any]) -> None:
+    """清掉程式被終止時留在目標旁邊的暫存檔；檔名帶有該次部署的標籤才是本工具建立的。"""
+    if not journal["tag"]:
+        return
+    for target in (*(e["target"] for e in journal["files"]), _MARKER_TARGET):
         path = _target_path(root, target)
-        for leftover in path.parent.glob(f".{glob.escape(path.name)}.*.tmp"):
-            leftover.unlink(missing_ok=True)
+        pattern = f".{glob.escape(path.name)}.{journal['tag']}.*.tmp"
+        for leftover in list(path.parent.glob(pattern)):
+            _remove_file(root, leftover.relative_to(root).as_posix())
 
 
 def _read_journal(folder: Path, root: Path) -> dict[str, Any]:
@@ -855,7 +904,15 @@ def _read_journal(folder: Path, root: Path) -> dict[str, Any]:
             raise ValueError("格式不符")
         if Path(journal["pack_root"]) != root:
             raise ValueError(f"屬於另一個模組包：{journal['pack_root']}")
-        return {"interrupted": "", **journal, "files": list(journal["files"])}
+        tag = journal.get("tag", "")
+        if not re.fullmatch(r"[0-9a-f]*", tag):
+            raise ValueError("暫存檔標籤不符")
+        return {
+            "interrupted": "",
+            **journal,
+            "tag": tag,
+            "files": list(journal["files"]),
+        }
     except (OSError, UnicodeError, ValueError, KeyError, TypeError) as exc:
         raise OverlayDeployError(f"備份日誌無法使用：{folder}（{exc}）") from exc
 
@@ -917,10 +974,15 @@ def plan_script_reapply(
     kubejs = root / "kubejs"
     if not scripts:
         raise OverlayDeployError("沒有指定要重新套用的腳本")
+    manifest = b""
     try:
         managed = load_managed_files(kubejs)
+        if managed:
+            # 檢查、預覽與要寫入的紀錄都來自同一次讀取
+            manifest = (root / _MANIFEST_TARGET).read_bytes()
+            managed = parse_managed_files(manifest, kubejs / MANAGED_DIR)
         restored = restore_managed_files(kubejs, managed)
-    except ManagedKubejsError as exc:
+    except (ManagedKubejsError, OSError, ValueError, KeyError, TypeError) as exc:
         raise OverlayDeployError(str(exc)) from exc
     found: dict[str, str] = {}
     for script in scripts:
@@ -928,10 +990,10 @@ def plan_script_reapply(
         entry = managed.get(relative)
         if entry is None or entry.keys is not None or entry.original is None:
             raise OverlayDeployError(f"不是本工具部署過的腳本：{script}")
-        current = _current_hash(root, _DEPLOYED_ROOT + relative)
-        original = content_hash(entry.original)
-        if current == BASE_MISSING:
+        if relative not in restored:
             raise OverlayDeployError(f"腳本已被刪除，不會重新建立：{script}")
+        current = restored[relative].current_sha256
+        original = content_hash(entry.original)
         if restored[relative].reapply_allowed:
             raise OverlayDeployError(f"已同意重新套用，照常輸出即可：{script}")
         if current == entry.sha256:
@@ -941,13 +1003,12 @@ def plan_script_reapply(
                 f"無法確認 {script} 是手動修改還是模組包的新版，沒有處理；要放棄修改時，"
                 f"先自行換回原文（kubejs/{MANAGED_DIR}/originals/{original}）再執行"
             )
-        found[_DEPLOYED_ROOT + relative] = current
-    names = [target.removeprefix(_DEPLOYED_ROOT) for target in found]
+        found[relative] = current
     return ScriptReapplyPlan(
         root,
-        found,
-        _current_hash(root, _MANIFEST_TARGET),
-        manifest_with_reapply(kubejs, names),
+        {_DEPLOYED_ROOT + relative: digest for relative, digest in found.items()},
+        content_hash(manifest),
+        manifest_with_reapply(manifest, kubejs, found),
     )
 
 
@@ -962,8 +1023,14 @@ def apply_script_reapply(plan: ScriptReapplyPlan, backup_root: str | Path) -> Pa
     change = FileChange(
         _MANIFEST_TARGET, source, plan.manifest_before, content_hash(plan.manifest)
     )
-    _write_backup(root, backup, (change,))
-    atomic_write_bytes(_target_path(root, _MANIFEST_TARGET), plan.manifest)
+    tag = _write_backup(root, backup, (change,))
+    for target, digest in {
+        **plan.scripts,
+        _MANIFEST_TARGET: plan.manifest_before,
+    }.items():
+        if _current_hash(root, target) != digest:
+            raise OverlayDeployError(f"寫入前檔案又被改過，沒有寫入：{target}")
+    atomic_write_bytes(_target_path(root, _MANIFEST_TARGET), plan.manifest, tag=tag)
     return backup
 
 
