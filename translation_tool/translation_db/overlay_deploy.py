@@ -1,4 +1,4 @@
-"""把已發布的 KubeJS／FTB Quests overlay 部署到模組包，並可完整回復。
+"""把已發布的 KubeJS overlay 部署到模組包，並可完整回復。
 
 流程固定為：預覽（只讀）→ 備份並寫入日誌 → 逐檔原子替換。任一步失敗就自動回復；
 程式被強制中止時，備份資料夾內的日誌仍足以回復。
@@ -33,7 +33,8 @@ from translation_tool.translation_db.pack_output import (
 
 _JOURNAL = "journal.json"
 _JOURNAL_SCHEMA = "minecraft_translate.overlay_deployment.v1"
-_ALLOWED_ROOTS = ("kubejs/", "config/ftbquests/quests/")
+_DEPLOYED_ROOT = "kubejs/"
+_QUEST_ROOT = "config/ftbquests/"
 
 
 class OverlayDeployError(RuntimeError):
@@ -128,7 +129,13 @@ def plan_overlay_deployment(
     changes: list[FileChange] = []
     conflicts: list[str] = []
     for target, hashes in marker["files"].items():
-        if not target.startswith(_ALLOWED_ROOTS):
+        if target.startswith(_QUEST_ROOT):
+            # 任務檔沒有部署紀錄，部署後再掃描會把譯文當成原文
+            raise OverlayDeployError(
+                "FTB 任務檔不支援以此方式部署，請只選 KubeJS 重新輸出；"
+                f"任務檔維持原樣：{target}"
+            )
+        if not target.startswith(_DEPLOYED_ROOT):
             raise OverlayDeployError(f"overlay 含有不允許的部署位置：{target}")
         change = _file_change(root, target, overlay_root / target, hashes["sha256"])
         changes.append(change)

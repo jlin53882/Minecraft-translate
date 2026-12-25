@@ -661,3 +661,40 @@ def test_damaged_record_keeps_the_stored_references(pack: _Pack, entrance: str):
 
     count = "SELECT COUNT(*) FROM source_reference WHERE source_path = 'a.js'"
     assert pack.db._conn.execute(count).fetchone()[0] == 1
+
+
+@pytest.mark.parametrize("edited_tip", ["我改的提示", "My own tip"])
+def test_edited_injected_line_is_a_manual_edit(pack: _Pack, edited_tip: str):
+    """唯一的譯文行被手改後，整個檔案沒有任何已知譯文行，仍不可當成新的原文。"""
+    pack.deploy()
+    edited = pack.script().replace("好提示", edited_tip)
+    pack.write(_SCRIPT, edited)
+    before = pack.database()
+    pack.scan()
+    assert pack.database() == before
+
+    pack.deploy()
+    assert (pack.script(), pack.report.manual_kept) == (edited, [_SCRIPT])
+
+
+def test_quest_files_are_never_deployed(pack: _Pack):
+    quest = "config/ftbquests/quests/chapters/a.snbt"
+    pack.write(quest, '{ quests: [{ id: "0000000000000001", title: "Start here" }] }')
+    pack.scan()
+    pack.translate({"Start here": "從這裡開始"})
+    overlay = pack.export()
+    assert (overlay / quest).is_file()
+
+    with pytest.raises(OverlayDeployError, match="只選 KubeJS"):
+        plan_overlay_deployment(overlay, pack.root)
+
+
+def test_changed_source_of_skipped_keys_is_a_conflict(pack: _Pack):
+    _pack_with_foreign_key(pack)
+    _lang_pack(pack.root / "mods/jm.jar", "西")
+    overlay = pack.export()
+    assert pack.report.mod_provided_skipped == 1
+
+    source = "kubejs/assets/jm/lang/pt_br.json"
+    pack.write(source, {"jm.west": "Oeste"})
+    assert plan_overlay_deployment(overlay, pack.root).conflicts == (source,)

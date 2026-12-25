@@ -1,4 +1,4 @@
-"""部署 KubeJS／FTB Quests overlay 到模組包，或回復上一次部署。
+"""部署 KubeJS overlay 到模組包，或回復上一次部署。
 
     python tools/deploy_overlay.py preview  <overlay> <模組包> [--resource-pack ZIP]
     python tools/deploy_overlay.py apply    <overlay> <模組包> --backup <備份資料夾> [--resource-pack ZIP]

@@ -40,8 +40,8 @@ from translation_tool.translation_db.managed_kubejs import (
     ManagedKubejsError,
     RestoredFile,
     content_hash,
-    injected_lines,
     load_managed_files,
+    managed_script,
     restore_managed_files,
     value_hash,
     write_managed_files,
@@ -164,7 +164,7 @@ class PackOutputReport:
     # 略過的鍵所屬命名空間，以及遊戲會載入的繁中內容雜湊；部署時必須相同
     provided_namespaces: list[str] = field(default_factory=list)
     provided_sha256: str = ""
-    # 已輸出譯文的來源檔（相對模組包根目錄）→ 輸出開始時的雜湊；部署時必須相同
+    # 輸出判斷依據的來源檔，包含最後略過的鍵（相對模組包根目錄）→ 輸出開始時的雜湊；部署時必須相同
     source_sha256: dict[str, str] = field(default_factory=dict, repr=False)
     mod_provided_retained: int = 0  # 其中仍在來源模組包既有 zh_tw 裡的鍵
     # 讀不到、無法確認是否仍有這些鍵的既有 zh_tw（只列不寫入的目標檔）
@@ -399,6 +399,7 @@ def _export_from_view(
         if not report.ok:
             raise PackOutputError(_format_report_error(report))
     _note(progress, f"✅ 來源檔驗證通過：{report.source_files_checked:,} 個檔案")
+    report.source_sha256 = _planned_source_hashes(pack, plans)
     # 先驗證全部來源再排除：被排除的計畫所引用的來源過期時，同樣不可發布。
     plans = _drop_mod_provided(
         db,
@@ -442,7 +443,6 @@ def _export_from_view(
             f"✅ 重掃描驗證通過：{report.entries_rescan_verified:,} 筆",
         )
         _restage_managed_files(pack, stage, items, plans, report, progress)
-        report.source_sha256 = _planned_source_hashes(pack, plans)
         report.files_written = sum(
             path.is_file() and MANAGED_DIR not in path.parts
             for path in stage.rglob("*")
@@ -1060,8 +1060,9 @@ def _drop_manual_edits(
         _note(
             progress,
             f"✋ {len(manual):,} 個鍵或腳本在部署後被手動修改，保留現況不覆蓋；"
-            "要改用資料庫譯文時，先從 zh_tw.json 刪除該鍵，或把腳本換回原文版再輸出："
-            + ", ".join(report.manual_kept[:5]),
+            "要改用資料庫譯文時，先從 zh_tw.json 刪除該鍵，或把腳本換回原文版再輸出；"
+            f"模組包更新的新版腳本要先從 kubejs/{MANAGED_DIR}/manifest.json 刪除該檔的項目："
+            "" + ", ".join(report.manual_kept[:5]),
         )
     return kept
 
@@ -1147,11 +1148,10 @@ def _restage_managed_files(
     for relative, keys in written.items():
         output = (stage / "kubejs" / relative).read_bytes()
         original = _original_content(pack, relative, is_script=keys is None)
-        managed[relative] = ManagedFile(
-            content_hash(output),
-            original,
-            keys,
-            injected_lines(output, original or b"") if keys is None else (),
+        managed[relative] = (
+            managed_script(output, original or b"")
+            if keys is None
+            else ManagedFile(content_hash(output), original, keys)
         )
     if report.managed_removed:
         _note(
@@ -2040,7 +2040,7 @@ def _write_output_ownership_marker(
 def _planned_source_hashes(
     pack: _PackView, plans: list[_PlannedTranslation]
 ) -> dict[str, str]:
-    """本次譯文依據的來源檔，在模組包現有內容的雜湊。"""
+    """本次判斷依據的來源檔，在模組包現有內容的雜湊。"""
     relatives = {
         pack.shown(source).relative_to(pack.root).as_posix()
         for source in _plan_sources(pack, plans)
