@@ -11,6 +11,7 @@ import pytest
 
 from app.services_impl.pipelines import merge_service
 from app.tasks.task_session import TaskSession
+from translation_tool.core import lm_translator
 from translation_tool.core.lang_merge_db import open_merge_db_fill
 from translation_tool.core.lm_translator_db import flush_write_back, open_directory_db
 from translation_tool.translation_db import (
@@ -283,3 +284,49 @@ def test_unwritten_translations_are_kept_until_the_database_is_free(
     assert context.buffer.pending_count == 0
     assert context.db._one("SELECT count(*) FROM entry WHERE key='k.b'")[0] == 1
     context.close()
+
+
+def test_all_cached_run_does_not_finish_while_write_back_is_blocked(
+    database: Path,
+    source: Path,
+    tmp_path: Path,
+    quick_wait,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """全部命中快取、不需要 AI 時，寫不回資料庫也不能回報完成並清除檢查點。"""
+    lang = source / "assets" / "demo" / "lang" / "en_us.json"
+    lang.write_text('{"k.b": "Lemon"}', encoding="utf-8")
+    cached = {"lang": {"k.b": {"src": "Lemon", "dst": "檸檬"}}}
+    monkeypatch.setattr(lm_translator, "validate_api_keys", lambda: None)
+    monkeypatch.setattr(lm_translator, "reload_translation_cache", lambda: None)
+    monkeypatch.setattr(
+        lm_translator, "get_cache_dict_ref", lambda kind: cached.get(kind, {})
+    )
+    checkpoint = tmp_path / "checkpoint.json"
+    checkpoint.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(lm_translator, "CHECKPOINT_FILE", str(checkpoint))
+
+    def run() -> list:
+        return list(
+            lm_translator.translate_directory_generator(
+                str(source),
+                str(tmp_path / "out"),
+                use_translation_db=True,
+                translation_db_version=VERSION,
+                translation_db_settings_snapshot=_settings(database),
+            )
+        )
+
+    lock = sqlite3.connect(database, isolation_level=None)
+    lock.execute("BEGIN IMMEDIATE")
+    try:
+        with pytest.raises(DatabaseUnavailableError, match="1 筆譯文沒有寫回"):
+            run()
+    finally:
+        lock.close()
+    assert checkpoint.exists()
+
+    run()
+    db = TranslationDB(database, create=False, readonly=True)
+    assert db._one("SELECT count(*) FROM entry WHERE key='k.b'")[0] == 1
+    db.close()

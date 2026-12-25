@@ -196,8 +196,9 @@ def flush_write_back(
                 time.sleep(db_settings.BUSY_RETRY_SEC)
                 continue
             raise DatabaseUnavailableError(
-                f"資料庫一直被占用，有 {waiting} 筆譯文沒有寫回；翻譯檔案已保存，"
-                "資料庫空出來後以相同設定重新執行，會從翻譯快取補寫",
+                f"資料庫一直被占用，有 {waiting} 筆譯文沒有寫回；翻譯檔案已保存在輸出資料夾。"
+                "資料庫空出來後以相同設定重新執行，已存入翻譯快取的會補寫；"
+                "關閉了快取儲存時，請把輸出資料夾打包，到「Mod 資料庫」頁以翻譯 ZIP 匯入",
                 DB_BUSY,
             ) from exc
     if done.written or done.filled_other or done.variant_written:

@@ -856,6 +856,8 @@ def _translate_directory_work(
     """Run the API/cache/checkpoint phase after directory items are prepared."""
     total = len(items_to_translate)
     if total == 0:
+        # 開頭遇到資料庫占用而保留的快取命中，要在清除檢查點之前寫完
+        flush_write_back(db_ctx, "快取命中：", final=True)
         clear_checkpoint()
         log_info("🎉 所有項目皆已從 Cache 恢復，無需翻譯。")
         update = {"progress": 1.0, "log": "🎉 所有項目皆已從 Cache 恢復，無需翻譯。"}
@@ -1027,6 +1029,7 @@ def translate_directory_generator(
             yield {"progress": 0.2}
 
         if DEFAULT_EXPORT_CACHE_ONLY and not items_to_translate and not dry_run:
+            flush_write_back(db_ctx, "快取命中：", final=True)
             clear_checkpoint()
             yield {"progress": 1.0}
             return
