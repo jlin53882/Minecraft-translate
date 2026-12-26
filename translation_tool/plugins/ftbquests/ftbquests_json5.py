@@ -64,13 +64,27 @@ def write_json5_lang(path: str | Path, root: Compound) -> None:
     )
 
 
+def fill_missing_json5_lang(path: str | Path, english: str | Path) -> None:
+    """把 ``path`` 缺少的鍵以英文補齊，並照英文檔的順序排列；既有內容優先，獨有的鍵排在最後。"""
+    existing = read_json5_lang(path)
+    template = read_json5_lang(english)
+    write_json5_lang(path, Compound({**template, **existing}))
+
+
+def _has_text(field: Any) -> bool:
+    if isinstance(field, str):
+        return bool(field.strip())
+    if isinstance(field, list):
+        return any(_has_text(part) for part in field)
+    return isinstance(field, dict) and (
+        _has_text(field.get("text")) or _has_text(field.get("extra"))
+    )
+
+
 def has_inline_text(value: Any) -> bool:
     """任務本體裡是否直接寫了標題或說明（而不是放在語系檔）。"""
     if isinstance(value, dict):
-        for name in _TEXT_FIELDS:
-            field = value.get(name)
-            lines = field if isinstance(field, list) else [field]
-            if any(isinstance(line, str) and line.strip() for line in lines):
-                return True
-        return any(has_inline_text(child) for child in value.values())
+        return any(_has_text(value.get(name)) for name in _TEXT_FIELDS) or any(
+            has_inline_text(child) for child in value.values()
+        )
     return isinstance(value, list) and any(has_inline_text(child) for child in value)

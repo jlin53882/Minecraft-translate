@@ -109,6 +109,19 @@ def test_output_is_a_new_language_file_with_the_same_structure(pack, db, tmp_pat
     assert (pack / LANG / "en_us/chapters/one.json5").read_text("utf-8") == ENGLISH
 
 
+def test_untranslated_keys_missing_from_the_existing_file_are_filled(
+    pack, db, tmp_path
+):
+    target = pack / LANG / "zh_tw/chapters/one.json5"
+    target.parent.mkdir(parents=True)
+    target.write_text('{ "quest.9.title": "其他" }', encoding="utf-8")
+    _translate(db, pack)
+    out = tmp_path / "out"
+    export_pack_overlay(db, pack, VERSION, out)
+
+    assert _output(out)["quest.1A.quest_subtitle"] == "Untranslated line"
+
+
 def test_existing_chinese_lines_are_kept_and_rescanned(pack, db, tmp_path):
     target = pack / LANG / "zh_tw/chapters/one.json5"
     target.parent.mkdir(parents=True)
@@ -123,6 +136,14 @@ def test_existing_chinese_lines_are_kept_and_rescanned(pack, db, tmp_path):
     assert written["quest.1A.quest_subtitle"] == "手寫的副標"
     assert written["quest.9.title"] == "其他"
     assert written["quest.1A.title"] == "第一步：{go}"
+    # 沒有翻譯的鍵以英文補齊，並照英文檔的順序
+    assert list(written) == [
+        "quest.1A.title",
+        "quest.1A.quest_desc",
+        "quest.1A.quest_subtitle",
+        "quest.1B.quest_desc",
+        "quest.9.title",
+    ]
 
     target.write_bytes((out / LANG / "zh_tw/chapters/one.json5").read_bytes())
     before = db.count_entries()
@@ -141,7 +162,12 @@ def test_damaged_language_files_are_reported_and_never_overwritten(pack, db, tmp
 
 @pytest.mark.parametrize(
     "content",
-    ['{ id: "1A", title: "Inline", }', "{ quests: [ { description: ['x'] } ] }"],
+    [
+        '{ id: "1A", title: "Inline", }',
+        "{ quests: [ { description: ['x'] } ] }",
+        '{ description: [ { text: "Quest text" } ] }',
+        '{ title: { text: "", extra: [ "more" ] } }',
+    ],
 )
 def test_text_inside_quest_files_is_reported_as_unsupported(pack, content):
     (pack / "config/ftbquests/quests/chapters/one.json5").write_text(

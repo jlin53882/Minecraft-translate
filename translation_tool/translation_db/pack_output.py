@@ -18,6 +18,7 @@ import tempfile
 import uuid
 from collections import defaultdict
 from collections.abc import Callable, Iterable
+from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple
@@ -29,6 +30,7 @@ from translation_tool.core.source_locale import (
 )
 from translation_tool.plugins.ftbquests.ftbquests_json5 import (
     JSON5_SUFFIX,
+    fill_missing_json5_lang,
     read_json5_lang,
 )
 from translation_tool.plugins.ftbquests.ftbquests_snbt_extractor import walk_snbt_file
@@ -1525,10 +1527,7 @@ def _write_plan(
         dst.parent.mkdir(parents=True, exist_ok=True)
         if target_path not in prepared_targets:
             prepared_targets.add(target_path)
-            # 既有 zh_tw 檔案可能含有沒有進入本次 ModDB 計畫的鍵；若一律
-            # 由 en_us 建立 stage，部署 overlay 時會靜默刪掉那些既有內容。
-            # 以目標語系檔作為基底，只覆蓋明確命中的 selector。
-            shutil.copy2(_ftb_lang_base(quests_root, target_path, src), dst)
+            _prepare_ftb_lang_target(quests_root, target_path, src, dst)
         _changed, _candidates, details = patch_lang_snbt_file(
             str(src), str(dst), updates, return_details=True
         )
@@ -1967,6 +1966,23 @@ def _ftb_lang_update_key(selector: str) -> str | None:
     return value
 
 
+def _prepare_ftb_lang_target(
+    quests_root: Path, target_path: str, src: Path, dst: Path
+) -> None:
+    """建立 zh_tw 目標檔的初始內容，之後只覆蓋明確命中的 selector。
+
+    既有 zh_tw 檔案可能含有沒有進入本次 ModDB 計畫的鍵；若一律由 en_us 建立 stage，
+    部署 overlay 時會靜默刪掉那些既有內容。
+    """
+    shutil.copy2(_ftb_lang_base(quests_root, target_path, src), dst)
+    english = _ftb_lang_english(quests_root, target_path)
+    if dst.suffix.lower() != JSON5_SUFFIX or english is None:
+        return
+    # 讀不出來的檔案不補：英文檔損壞由掃描回報，目標檔損壞由後面的寫入擋下
+    with suppress(ValueError):
+        fill_missing_json5_lang(dst, english)
+
+
 def _ftb_lang_base(quests_root: Path, target_path: str, src: Path) -> Path:
     """zh_tw 目標檔的基底：既有 zh_tw → 同位置的 en_us → 目前處理的來源。
 
@@ -1976,6 +1992,11 @@ def _ftb_lang_base(quests_root: Path, target_path: str, src: Path) -> Path:
     existing = safe_pack_path(quests_root, target_path)
     if existing.is_file():
         return existing
+    return _ftb_lang_english(quests_root, target_path) or src
+
+
+def _ftb_lang_english(quests_root: Path, target_path: str) -> Path | None:
+    """與 zh_tw 目標檔同位置的 en_us 檔；沒有時回傳 ``None``。"""
     parts = list(PurePosixPath(target_path).parts)
     if len(parts) >= 2 and parts[0].lower() == "lang":
         if parts[1].lower() == "zh_tw":
@@ -1983,11 +2004,11 @@ def _ftb_lang_base(quests_root: Path, target_path: str, src: Path) -> Path:
         elif Path(parts[1]).stem.lower() == "zh_tw":
             parts[1] = "en_us" + Path(parts[1]).suffix
         else:
-            return src
+            return None
         english = safe_pack_path(quests_root, "/".join(parts))
         if english.is_file():
             return english
-    return src
+    return None
 
 
 def _ftb_lang_target(source_path: str) -> str:
