@@ -584,7 +584,7 @@ def run_moddb_scan_service(
         ):
             return
         db = open_database(create=not options.dry_run)
-        if db is None and not options.dry_run:
+        if db is None and (not options.dry_run or database_problem()):
             settings = current_settings()
             _log_both(
                 session,

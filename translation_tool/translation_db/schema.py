@@ -21,7 +21,13 @@ from __future__ import annotations
 import logging
 import sqlite3
 import time
+from dataclasses import dataclass
 from pathlib import Path
+
+from translation_tool.translation_db.required_structure import (
+    CORE_TABLES,
+    missing_structure,
+)
 
 _LOG = logging.getLogger(__name__)
 
@@ -1496,6 +1502,7 @@ DB_BUSY = "busy"  # 被其他程式占用，暫時讀不到內容
 DB_DAMAGED = "damaged"  # SQLite 回報檔案內容損壞
 DB_UNREADABLE = "unreadable"  # 權限、磁碟等原因讀不到
 DB_NEWER = "newer"  # 本功能的資料庫，但 schema 版本比本程式新（不認識，不能碰）
+DB_INCOMPLETE = "incomplete"  # 本功能的資料庫，但缺少必要的資料表、欄位或版本
 
 _ENTRY_COLUMNS = {"id", "kind", "mc_version", "mod_id", "key", "en_us"}
 
@@ -1522,6 +1529,10 @@ _UNUSABLE_REASONS = {
     DB_BUSY: "資料庫正被其他程式或工作占用，請等它完成後再試",
     DB_DAMAGED: "資料庫檔案已損壞，請改用備份",
     DB_UNREADABLE: "讀不到資料庫檔案，請檢查檔案權限與磁碟空間",
+    DB_INCOMPLETE: (
+        "Mod 翻譯資料庫的結構不完整{detail}；為避免把既有譯文當成沒有資料，"
+        "不會使用或修改它，請用備份還原，或到設定頁改選正確的資料庫"
+    ),
 }
 
 
@@ -1539,44 +1550,107 @@ def sqlite_error_kind(exc: BaseException) -> str | None:
     return None if code is None else _SQLITE_ERROR_KINDS.get(code & 0xFF)
 
 
+@dataclass(frozen=True)
+class DatabaseCheck:
+    """既有檔案的檢查結果；``kind`` 是 ``DB_*`` 分類，``detail`` 列出結構缺少什麼。"""
+
+    kind: str
+    detail: str = ""
+
+    @property
+    def reason(self) -> str:
+        """不能使用的原因；可以使用時是空字串。"""
+        text = _UNUSABLE_REASONS.get(self.kind, "")
+        return text.replace("{detail}", f"（{self.detail}）" if self.detail else "")
+
+
 def unusable_database_reason(kind: str) -> str:
     """這種分類的資料庫不能使用的原因；可以使用時回傳空字串。"""
-    return _UNUSABLE_REASONS.get(kind, "")
+    return DatabaseCheck(kind).reason
 
 
 def classify_database(path: str | Path) -> str:
-    """判斷既有檔案是不是本功能的資料庫。
+    """:func:`inspect_database` 的分類。"""
+    return inspect_database(path).kind
+
+
+def inspect_database(path: str | Path) -> DatabaseCheck:
+    """判斷既有檔案是不是本功能的資料庫，以及結構是否完整。
 
     以**唯讀**連線檢查：不會建立資料表、不會改 journal mode，所以指到其他 SQLite 時不會污染它。
-    本功能的資料庫需同時具備：``meta`` 內有 ``schema_version``、``entry`` 資料表且欄位符合。
     """
     uri = f"{Path(path).resolve().as_uri()}?mode=ro"
     try:
         conn = sqlite3.connect(uri, uri=True)
     except sqlite3.Error as exc:
-        return sqlite_error_kind(exc) or DB_FOREIGN
+        return DatabaseCheck(sqlite_error_kind(exc) or DB_FOREIGN)
+    try:
+        return inspect_structure(conn)
+    except sqlite3.Error as exc:
+        # 不是 SQLite 檔案、meta 結構不同…… 視為其他用途；被占用或損壞要分開說明
+        return DatabaseCheck(sqlite_error_kind(exc) or DB_FOREIGN)
+    finally:
+        conn.close()
+
+
+def inspect_structure(conn: sqlite3.Connection) -> DatabaseCheck:
+    """檢查已開啟的連線（不可在交易中）；只讀取，不修改。SQLite 錯誤原樣丟出。
+
+    有 ``schema_version`` 與欄位符合的 ``entry``，或只缺一張核心資料表，就算本功能的資料庫；
+    接著依它記錄的版本檢查必要的資料表與欄位，舊版資料庫不會因為缺少新版才有的結構被擋下。
+    """
+    # 同一個讀取交易：其他程序正在升級時，版本與欄位也來自同一個時間點
+    conn.execute("BEGIN")
     try:
         names = {
             r[0]
             for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
         }
         if not names:
-            return DB_EMPTY
-        if not {"meta", "entry"} <= names:
-            return DB_FOREIGN
-        has_version = conn.execute(
-            "SELECT 1 FROM meta WHERE key='schema_version'"
+            return DatabaseCheck(DB_EMPTY)
+        mostly_ours = len(CORE_TABLES & names) >= len(CORE_TABLES) - 1
+        if not mostly_ours and not {"meta", "entry"} <= names:
+            return DatabaseCheck(DB_FOREIGN)
+        if "meta" not in names:
+            return DatabaseCheck(DB_INCOMPLETE, "缺少資料表 meta")
+        meta_columns = {r[1] for r in conn.execute("PRAGMA table_info(meta)")}
+        lost = [f"meta.{c}" for c in ("key", "value") if c not in meta_columns]
+        if lost:  # 讀不到版本，後面的檢查都無從做起
+            return (
+                DatabaseCheck(DB_INCOMPLETE, _missing_text(lost))
+                if mostly_ours
+                else DatabaseCheck(DB_FOREIGN)
+            )
+        row = conn.execute(
+            "SELECT value FROM meta WHERE key='schema_version'"
         ).fetchone()
         columns = {r[1] for r in conn.execute("PRAGMA table_info(entry)")}
-        if not (has_version and _ENTRY_COLUMNS <= columns):
-            return DB_FOREIGN
-        # 版本也在唯讀階段判定：太新的資料庫在第一次可寫連線（會改 journal mode）之前就拒絕
-        return DB_NEWER if stored_schema_version(conn) > SCHEMA_VERSION else DB_VALID
-    except sqlite3.Error as exc:
-        # 不是 SQLite 檔案、meta 結構不同…… 視為其他用途；被占用或損壞要分開說明
-        return sqlite_error_kind(exc) or DB_FOREIGN
+        if not mostly_ours and not (row and _ENTRY_COLUMNS <= columns):
+            return DatabaseCheck(DB_FOREIGN)
+        version = stored_schema_version(conn)
+        # 太新的資料庫在第一次可寫連線（會改 journal mode）之前就拒絕
+        if version > SCHEMA_VERSION:
+            return DatabaseCheck(DB_NEWER)
+        if version < 1:
+            # 不能當成舊版升級：升級會重設人工審核狀態
+            return DatabaseCheck(DB_INCOMPLETE, "meta 的 schema_version 遺失或無效")
+        missing = missing_structure(conn, version)
+        if missing:
+            return DatabaseCheck(DB_INCOMPLETE, _missing_text(missing))
+        return DatabaseCheck(DB_VALID)
     finally:
-        conn.close()
+        conn.rollback()
+
+
+def _missing_text(missing: list[str]) -> str:
+    tables = [name for name in missing if "." not in name]
+    columns = [name for name in missing if "." in name]
+    parts = []
+    if tables:
+        parts.append(f"缺少資料表 {'、'.join(tables)}")
+    if columns:
+        parts.append(f"缺少欄位 {'、'.join(columns)}")
+    return "，".join(parts)
 
 
 def stored_schema_version(conn: sqlite3.Connection) -> int:

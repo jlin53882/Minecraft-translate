@@ -134,6 +134,8 @@ from translation_tool.translation_db.scan_ingest import (
 )
 from translation_tool.translation_db.schema import (
     DB_EMPTY,
+    DB_INCOMPLETE,
+    DB_VALID,
     DEFAULT_PRIORITY,
     KEEP_REVIEW_FLAG,
     KIND_FTB_QUEST_LANG,
@@ -147,11 +149,11 @@ from translation_tool.translation_db.schema import (
     SRC_JAR_CN,
     SRC_MANUAL,
     DatabaseUnavailableError,
-    classify_database,
     connect,
     init_schema,
+    inspect_database,
+    inspect_structure,
     rank_sql,
-    unusable_database_reason,
 )
 from translation_tool.translation_db.smart_review import SmartReviewMixin
 from translation_tool.translation_db.source_catalog import SourceCatalog
@@ -564,16 +566,18 @@ class TranslationDB(
         kind = DB_EMPTY
         if existed:
             # 開啟前先以唯讀方式驗證：不是本功能的資料庫就拒絕，絕不對其他 SQLite 建立資料表或改設定
-            kind = classify_database(self.path)
-            reason = unusable_database_reason(kind)
-            if reason:
-                raise DatabaseUnavailableError(f"{reason}：{self.path}", kind)
+            check = inspect_database(self.path)
+            kind = check.kind
+            if check.reason:
+                raise DatabaseUnavailableError(f"{check.reason}：{self.path}", kind)
             if kind == DB_EMPTY and (readonly or not create):
                 raise ValueError(
                     f"資料庫檔案存在但尚未初始化（沒有任何資料表），請先到「Mod 資料庫」掃描匯入：{self.path}"
                 )
         self._conn = connect(self.path, readonly=readonly)
         try:
+            if kind == DB_VALID:
+                self._recheck_structure()
             if not readonly:
                 init_schema(self._conn)
                 self._has_quality_flags = quality_flags.has_column(self._conn)
@@ -608,6 +612,16 @@ class TranslationDB(
         except BaseException:
             self._conn.close()
             raise
+
+    def _recheck_structure(self) -> None:
+        """用真正要使用的連線再檢查一次：檔案可能在檢查與開啟之間被換掉或清空。"""
+        check = inspect_structure(self._conn)
+        if check.kind == DB_VALID:
+            return
+        reason = check.reason or "資料庫在開啟時被清空，沒有任何資料表"
+        raise DatabaseUnavailableError(
+            f"{reason}：{self.path}", check.kind if check.reason else DB_INCOMPLETE
+        )
 
     def set_priority(self, priority: tuple[int, ...]) -> None:
         """改變來源優先序（例如新登錄了自訂來源）；有變動就重建生效譯文。"""

@@ -19,6 +19,7 @@ import sqlite3
 from dataclasses import dataclass
 
 from translation_tool.translation_db.content_identity import same_original
+from translation_tool.translation_db.schema import stored_schema_version
 
 
 @dataclass(frozen=True)
@@ -60,8 +61,8 @@ def load_rows(
     ``(group, rank)`` 最小的譯文，同分取先出現者。沒有變體表時回傳空串列。
     CROSS JOIN 讓 SQLite 從該模組的條目出發逐層探查，不掃整張譯文表。
     """
-    if not tables_available(conn):
-        return []
+    if not tables_available(conn) and stored_schema_version(conn) < 18:
+        return []  # 目前版本開啟後才消失時不當成沒有譯文，由下面的查詢回報錯誤
     rows = conn.execute(
         f"""
         SELECT v.id, e.kind, e.key, v.en_us, e.mc_version, t.zh_tw, t.source,

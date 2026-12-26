@@ -21,12 +21,14 @@ from translation_tool.translation_db.schema import (
     DB_BUSY,
     DB_EMPTY,
     DB_FOREIGN,
+    DB_INCOMPLETE,
     DB_NEWER,
     DB_UNREADABLE,
     DB_VALID,
     DEFAULT_PRIORITY,
     DatabaseUnavailableError,
     classify_database,
+    inspect_database,
     sqlite_error_kind,
     unusable_database_reason,
 )
@@ -95,7 +97,8 @@ def describe_db_path(path_text: object) -> tuple[str, str, Path]:
     path = settings.resolved_path()
     blank = not settings.path
     if path.is_file():
-        kind = classify_database(path)
+        check = inspect_database(path)
+        kind = check.kind
         if kind == DB_FOREIGN:
             return (
                 "warn",
@@ -104,9 +107,8 @@ def describe_db_path(path_text: object) -> tuple[str, str, Path]:
             )
         if kind == DB_NEWER:
             return "warn", f"資料庫版本比本程式新，請更新程式後再使用：{path}", path
-        reason = unusable_database_reason(kind)
-        if reason:
-            return "warn", f"{reason}：{path}", path
+        if check.reason:
+            return "warn", f"{check.reason}：{path}", path
         return "ok", f"✓ 找到資料庫：{path}", path
     if blank:
         return "info", f"空白：使用資料目錄內的預設位置（尚未建立）：{path}", path
@@ -433,13 +435,23 @@ def database_problem(settings: DbSettings) -> str:
     path = settings.resolved_path()
     if not path.is_file():
         return ""
-    kind = classify_database(path)
+    check = inspect_database(path)
+    kind = check.kind
     if kind == DB_FOREIGN:
         return f"設定的檔案不是 Mod 翻譯資料庫（為避免污染不會使用）：{path}。請到設定頁改用其他路徑。"
     if kind == DB_NEWER:
         return f"資料庫版本比本程式新，請更新程式後再使用：{path}"
-    reason = unusable_database_reason(kind)
-    return f"{reason}：{path}" if reason else ""
+    return f"{check.reason}：{path}" if check.reason else ""
+
+
+def refuse_incomplete_database(settings: DbSettings) -> None:
+    """已啟用資料庫但這次用不到（沒有目標版本）時，結構不完整仍要停止，不能當成沒有資料庫。"""
+    path = settings.resolved_path()
+    if not path.is_file():
+        return
+    check = inspect_database(path)
+    if check.kind == DB_INCOMPLETE:
+        raise DatabaseUnavailableError(f"{check.reason}：{path}", check.kind)
 
 
 def missing_database_problem(settings: DbSettings) -> str:
