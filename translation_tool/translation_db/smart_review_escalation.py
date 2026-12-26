@@ -21,7 +21,11 @@ from collections.abc import Sequence
 from typing import Any
 
 from translation_tool.translation_db.models import SmartReviewSnapshot
-from translation_tool.translation_db.schema import SRC_AI, SRC_AI_REPAIR
+from translation_tool.translation_db.schema import (
+    SAME_TEXT_CHECKER,
+    SRC_AI,
+    SRC_AI_REPAIR,
+)
 from translation_tool.translation_db.smart_review_prompt import (
     SMART_REVIEW_SYSTEM_PROMPT,
     build_smart_review_payload,
@@ -118,9 +122,11 @@ _KEYS_SQL = (
     "WHERE e.kind=? AND e.mod_id=? AND e.mc_version=? AND e.key>=? AND e.key<? "
     f"ORDER BY e.key LIMIT {_KEY_FETCH_CAP}"
 )
+# 「同文統一」抄來的譯文沒有逐筆看過，不當參考；這個鍵改用其他來源的譯文或只附英文
 _ROWS_SQL = (
     "SELECT e.id, e.key, e.en_us, f.zh_tw, f.review_status, f.source "
     "FROM entry e LEFT JOIN translation f ON f.entry_id=e.id "
+    f"AND f.checker<>'{SAME_TEXT_CHECKER}' "
     "WHERE e.id IN (SELECT value FROM json_each(?))"
 )
 

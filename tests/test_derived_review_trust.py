@@ -12,6 +12,7 @@ from translation_tool.translation_db.schema import (
     SRC_CROSS_VERSION,
     SRC_JAR_TW,
 )
+from translation_tool.translation_db.smart_review_escalation import adjacent_key_context
 
 VERSION = "1.21.1"
 EN = "Iron Gear"
@@ -228,3 +229,31 @@ def test_translation_run_reuse_keeps_the_copied_mark(db):
     row = _row(db, "item.foo.b", "26.1")
     assert (row.zh_tw, row.checker) == (WRONG, SAME_TEXT_CHECKER)
     assert _exact(db, database_version="26.1") == set()
+
+
+def test_second_smart_review_look_does_not_cite_copies(db):
+    """智慧校對第二次判斷附上的相鄰鍵也不用抄本；逐筆確認後才附上譯文。"""
+    _ingest(db, "item.foo.a", "config.speed")
+    _review(db, "item.foo.a", WRONG)
+    assert _unify(db, WRONG).applied == 1
+    _ingest(db, "config.speed.tooltip", en="How fast the gear turns", tw="齒輪速度")
+    snapshot = next(
+        s
+        for s in db.smart_review_candidates(version=VERSION, limit=0)
+        if s.key == "config.speed.tooltip"
+    )
+
+    def neighbour():
+        items = adjacent_key_context(db, snapshot)
+        return next(i for i in items if i["key"] == "config.speed")
+
+    item = neighbour()
+    assert (item["en_us"], item["zh_tw"], item["review_status"]) == (
+        EN,
+        "",
+        "no_translation",
+    )
+    row = _row(db, "config.speed")
+    db.review_manual(row.id, expected_zh_tw=WRONG, propagate=False)
+    item = neighbour()
+    assert (item["zh_tw"], item["review_status"]) == (WRONG, "reviewed")
