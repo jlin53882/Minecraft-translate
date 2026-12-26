@@ -27,6 +27,10 @@ from translation_tool.core.source_locale import (
     locale_from_source_path,
     normalize_source_locale,
 )
+from translation_tool.plugins.ftbquests.ftbquests_json5 import (
+    JSON5_SUFFIX,
+    read_json5_lang,
+)
 from translation_tool.plugins.ftbquests.ftbquests_snbt_extractor import walk_snbt_file
 from translation_tool.plugins.ftbquests.ftbquests_snbt_inject import (
     patch_lang_snbt_file,
@@ -74,7 +78,7 @@ OUTPUT_OWNERSHIP_MARKER = ".minecraft-translate-overlay.json"
 _OUTPUT_OWNERSHIP_SCHEMA = "minecraft_translate.pack_overlay.v1"
 # 標記檔中「輸出當時模組包沒有這個檔案」的基準值
 BASE_MISSING = ""
-_OVERLAY_SUFFIXES = frozenset({".json", ".js", ".snbt"})
+_OVERLAY_SUFFIXES = frozenset({".json", ".json5", ".js", ".snbt"})
 _QUEST_FIELD = re.compile(r"(?:^|\.)(title|subtitle|description(?:\[\d+\])?)$")
 _QUEST_ID = re.compile(r"\|id:(.+)$")
 _KUBEJS_LANG_SELECTOR = re.compile(
@@ -1730,7 +1734,9 @@ def _validate_stage_files(stage: Path, report: PackOutputReport) -> None:
         if not path.is_file() or path.name == OUTPUT_OWNERSHIP_MARKER:
             continue
         try:
-            if path.suffix.lower() == ".json":
+            if path.suffix.lower() == JSON5_SUFFIX:
+                read_json5_lang(path)
+            elif path.suffix.lower() == ".json":
                 value = json.loads(path.read_text(encoding="utf-8"))
                 if not isinstance(value, dict):
                     report.unapplied.append(f"{path} (JSON 根節點不是 object)")

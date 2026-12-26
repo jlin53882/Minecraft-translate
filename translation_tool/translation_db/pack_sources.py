@@ -25,6 +25,12 @@ from ftb_snbt_lib.tag import Compound, List
 
 from translation_tool.core.lang_merge_dict import contains_cjk
 from translation_tool.core.source_locale import normalize_source_locale
+from translation_tool.plugins.ftbquests.ftbquests_json5 import (
+    JSON5_SUFFIX,
+    has_inline_text,
+    parse_json5,
+    read_json5_lang,
+)
 from translation_tool.plugins.ftbquests.ftbquests_snbt_extractor import (
     is_extractable_line,
     is_lang_key_ref,
@@ -1189,8 +1195,16 @@ def _read_ftb_lang_file(
     result.mark_file_read("ftb_quests")
     _, digest = loaded
     parse_started = time.perf_counter()
+    is_json5 = path.suffix.lower() == JSON5_SUFFIX
+    dropped = 0
     try:
-        data, dropped = walk_snbt_file_tolerant(str(path))
+        if is_json5:
+            data = read_json5_lang(path)
+        else:
+            data, dropped = walk_snbt_file_tolerant(str(path))
+    except (ValueError, RecursionError) as exc:
+        _LOG.warning("JSON5 語系檔無法解析：%s: %r", path, exc)
+        data = None
     finally:
         _log_slow_source_operation(
             "FTB 語系檔解析", path, time.perf_counter() - parse_started
@@ -1199,8 +1213,8 @@ def _read_ftb_lang_file(
         result.issues.append(
             _issue(
                 path,
-                "snbt_parse_failed",
-                "語系 SNBT 無法解析",
+                "json5_parse_failed" if is_json5 else "snbt_parse_failed",
+                f"語系 {'JSON5' if is_json5 else 'SNBT'} 無法解析",
                 status="parse_failed",
             )
         )
@@ -1240,7 +1254,7 @@ def _collect_ftb_lang_values(
     lang_root = root / "lang"
     if not lang_root.is_dir():
         return locale_values
-    for path in _iter_files(lang_root, (".snbt",), result):
+    for path in _iter_files(lang_root, (".snbt", JSON5_SUFFIX), result):
         _read_ftb_lang_file(path, lang_root, root, scope, result, locale_values)
     return locale_values
 
@@ -1348,15 +1362,24 @@ def _append_ftb_lang_items(
             )
 
 
+def _json5_quest_needs_translation(path: Path) -> bool:
+    """任務本體的 JSON5 不回寫；裡面有文字，或讀不出來無法確認時要提示。"""
+    try:
+        return has_inline_text(parse_json5(path.read_text(encoding="utf-8")))
+    except (OSError, ValueError, RecursionError) as exc:
+        _LOG.warning("JSON5 任務檔無法解析：%s: %r", path, exc)
+        return True
+
+
 def _scan_ftb_quest_data_files(
     root: Path, lang_root: Path, version: str, scope: str, result: PackScanResult
 ) -> None:
     json5_files = 0
-    for path in _iter_files(root, (".snbt", ".json5"), result):
-        if path.suffix.lower() == ".json5":
-            json5_files += 1
-            continue
+    for path in _iter_files(root, (".snbt", JSON5_SUFFIX), result):
         if lang_root in path.parents:
+            continue
+        if path.suffix.lower() == JSON5_SUFFIX:
+            json5_files += _json5_quest_needs_translation(path)
             continue
         result.mark_file("ftb_quests")
         loaded = _read_text(path, result)
@@ -1390,7 +1413,8 @@ def _scan_ftb_quest_data_files(
             _issue(
                 root,
                 FTB_JSON5_UNSUPPORTED,
-                f"有 {json5_files:,} 個 JSON5 任務檔不支援，其中的任務文字不會翻譯",
+                f"有 {json5_files:,} 個 JSON5 任務檔不支援，直接寫在裡面的任務文字不會翻譯"
+                "（放在 lang 資料夾的文字不受影響）",
             )
         )
 

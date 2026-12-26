@@ -782,7 +782,7 @@ def _translation_plan_report(
             "kubejs_script": "kubejs/<source-relative-path>",
             "ftb_quests": "config/ftbquests/quests/<source-relative-path>",
             "ftb_quest_lang": (
-                "config/ftbquests/quests/lang/<target-locale>/<relative-file>.snbt"
+                "config/ftbquests/quests/lang/<target-locale>/<relative-file>"
             ),
         },
     }

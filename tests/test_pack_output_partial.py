@@ -729,7 +729,7 @@ def test_unsupported_json5_quests_are_reported_and_do_not_block(
     assert report.state == state
     (issue,) = report.issues
     assert issue["reason"] == "ftb_json5_unsupported"
-    assert "2 個 JSON5 任務檔不支援" in issue["detail"]
+    assert "1 個 JSON5 任務檔不支援" in issue["detail"]  # lang 資料夾的檔案有支援
 
 
 @pytest.mark.parametrize("dry_run", [True, False])
