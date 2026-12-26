@@ -21,6 +21,7 @@ from translation_tool.translation_db.schema import (
     DB_BUSY,
     DB_EMPTY,
     DB_FOREIGN,
+    DB_INCOMPLETE,
     DB_NEWER,
     DB_UNREADABLE,
     DB_VALID,
@@ -441,6 +442,16 @@ def database_problem(settings: DbSettings) -> str:
     if kind == DB_NEWER:
         return f"資料庫版本比本程式新，請更新程式後再使用：{path}"
     return f"{check.reason}：{path}" if check.reason else ""
+
+
+def refuse_incomplete_database(settings: DbSettings) -> None:
+    """已啟用資料庫但這次用不到（沒有目標版本）時，結構不完整仍要停止，不能當成沒有資料庫。"""
+    path = settings.resolved_path()
+    if not path.is_file():
+        return
+    check = inspect_database(path)
+    if check.kind == DB_INCOMPLETE:
+        raise DatabaseUnavailableError(f"{check.reason}：{path}", check.kind)
 
 
 def missing_database_problem(settings: DbSettings) -> str:

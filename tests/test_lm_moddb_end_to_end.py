@@ -65,6 +65,7 @@ class Lab:
         self.replies = dict(REPLY)
         self.on_reply: Callable[[int], None] | None = None  # 模型回傳前執行
         self.config: dict = {}
+        self.version = VERSION
 
     def write_source(self, entries: dict[str, str]) -> None:
         path = self.input / "assets" / "demo" / "lang" / "en_us.json"
@@ -101,7 +102,7 @@ class Lab:
                 str(self.root / out),
                 write_new_cache=True,
                 use_translation_db=use_db,
-                translation_db_version=VERSION,
+                translation_db_version=self.version,
                 translation_db_settings_snapshot=self.settings(**options),
             )
         )
@@ -229,6 +230,19 @@ def test_missing_translation_table_stops_before_the_model(lab: Lab):
     assert lab.database.read_bytes() == database
     after = {p: p.read_bytes() for p in lab.out.rglob("*") if p.is_file()}
     assert after == before_output
+
+
+def test_missing_table_stops_even_without_a_target_version(lab: Lab):
+    """啟用資料庫但沒選版本：正常的資料庫只是用不到，結構不完整時仍要停止。"""
+    lab.version = ""
+    lab.replies[A] = "模型籃"
+    lab.run()
+    assert lab.requests == [{A, C, D}]
+    lab.clear_cache()
+    _execute(lab.database, "DROP TABLE translation")
+    with pytest.raises(DatabaseUnavailableError, match="translation"):
+        lab.run()
+    assert lab.requests == []
 
 
 def _hold_write_lock(path: Path) -> sqlite3.Connection:
@@ -386,14 +400,15 @@ def test_interrupted_write_back_leaves_no_half_batch(lab: Lab):
     assert _translations(lab.database) == WRITTEN
 
 
+@pytest.mark.parametrize("table", ["translation", "variant_translation"])
 def test_table_lost_while_reading_is_not_treated_as_no_translations(
-    lab: Lab, monkeypatch: pytest.MonkeyPatch
+    lab: Lab, monkeypatch: pytest.MonkeyPatch, table: str
 ):
     """開啟後才消失的資料表：查詢失敗要讓任務停止，不能當成查無譯文。"""
     original = TranslationDB.load_mod_for_priority
 
     def load(self, *args):
-        _execute(lab.database, "DROP TABLE translation")
+        _execute(lab.database, f"DROP TABLE {table}")
         return original(self, *args)
 
     monkeypatch.setattr(TranslationDB, "load_mod_for_priority", load)

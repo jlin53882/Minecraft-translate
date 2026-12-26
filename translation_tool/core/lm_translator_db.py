@@ -65,6 +65,7 @@ def resolve_db_choice(
     enabled = settings.enabled if use_db is None else bool(use_db)
     target = (version if version is not None else settings.version).strip()
     if enabled and not target:
+        db_settings.refuse_incomplete_database(settings)
         log_info(
             "📚 Mod 資料庫已啟用但尚未指定目標版本，已略過（請到設定或機器翻譯頁選擇）"
         )

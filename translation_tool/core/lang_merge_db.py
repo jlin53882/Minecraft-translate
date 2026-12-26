@@ -29,6 +29,7 @@ from translation_tool.translation_db import (
 from translation_tool.translation_db.content_identity import loose_text
 from translation_tool.translation_db.quality import translation_issues
 from translation_tool.translation_db.schema import KIND_LANG
+from translation_tool.translation_db.settings import refuse_incomplete_database
 from translation_tool.utils.log_unit import log_debug, log_info, log_warning
 
 
@@ -163,6 +164,7 @@ def open_merge_db_fill(
         return None
     target = (version if version is not None else settings.version).strip()
     if not target:
+        refuse_incomplete_database(settings)
         log_debug("語系合併：Mod 資料庫已啟用但尚未指定目標版本，略過資料庫補譯")
         return None
     expected_path = settings.resolved_path().resolve()

@@ -10,6 +10,7 @@ import pytest
 from app.services_impl import moddb_service
 from app.tasks.task_session import TaskSession
 from tests.test_moddb_unavailable_output import _merge, _settings, _translated
+from translation_tool.core.lang_merge_db import open_merge_db_fill
 from translation_tool.translation_db import (
     DbSettings,
     ScanItem,
@@ -243,6 +244,15 @@ def test_scan_and_preview_report_the_missing_table(
     logs = "\n".join(str(line) for line in session.snapshot()["logs"])
     assert session.error and "缺少資料表 translation" in logs
     assert "translation" in inspect_database(database).detail
+
+
+def test_merge_without_a_target_version_still_refuses(database: Path):
+    settings = DbSettings(path=str(database))
+    assert open_merge_db_fill(True, "", settings_snapshot=settings) is None
+    _execute(database, "DROP TABLE translation")
+    with pytest.raises(DatabaseUnavailableError, match="translation"):
+        open_merge_db_fill(True, "", settings_snapshot=settings)
+    assert open_merge_db_fill(False, "", settings_snapshot=settings) is None
 
 
 def test_new_database_is_still_created(tmp_path: Path):
