@@ -111,6 +111,45 @@ def test_stage1_fills_pending_from_database(tmp_path, monkeypatch, db_path):
     assert "item.foo.a" in manifest["outputs"]["assets/foo/lang/zh_tw.json"]["entries"]
 
 
+def _recorded_keys(lang_output: Path) -> set[str]:
+    path = lang_output / ".translation-provenance.json"
+    if not path.exists():
+        return set()
+    outputs = json.loads(path.read_text(encoding="utf-8"))["outputs"]
+    return set(outputs.get("assets/foo/lang/zh_tw.json", {}).get("entries", {}))
+
+
+def test_stage1_rerun_keeps_the_source_record(tmp_path, monkeypatch, db_path):
+    """重跑時譯文沿用既有輸出、不再重新補譯；來源紀錄要跟著留下。"""
+    _settings(monkeypatch, db_path)
+    lang_output = tmp_path / "out" / "lang_output"
+    first, _ = _run_stage1(tmp_path)
+    assert _recorded_keys(lang_output) == {"item.foo.a"}
+    manifest = (lang_output / ".translation-provenance.json").read_bytes()
+
+    again, _ = _run_stage1(tmp_path)
+
+    assert again == first
+    assert (lang_output / ".translation-provenance.json").read_bytes() == manifest
+
+
+def test_stage1_rerun_drops_the_record_of_a_hand_edited_value(
+    tmp_path, monkeypatch, db_path
+):
+    _settings(monkeypatch, db_path)
+    lang_output = tmp_path / "out" / "lang_output"
+    first, _ = _run_stage1(tmp_path)
+    _write(
+        lang_output / "assets" / "foo" / "lang" / "zh_tw.json",
+        {**first, "item.foo.a": "手改的外殼"},
+    )
+
+    again, _ = _run_stage1(tmp_path)
+
+    assert again["item.foo.a"] == "手改的外殼"
+    assert _recorded_keys(lang_output) == set()
+
+
 def test_stage1_does_not_apply_database_value_equal_to_english(tmp_path, monkeypatch):
     """資料庫的 no-op 值不能被資源包當成已完成翻譯。"""
     db_path = tmp_path / "same-as-source.db"
@@ -1053,6 +1092,17 @@ def test_stage2_fills_pending_from_database(tmp_path, monkeypatch, db_path):
         (lang_output / ".translation-provenance.json").read_text(encoding="utf-8")
     )
     assert "item.foo.a" in manifest["outputs"]["assets/foo/lang/zh_tw.json"]["entries"]
+
+
+def test_stage2_rerun_keeps_the_source_record(tmp_path, monkeypatch, db_path):
+    _settings(monkeypatch, db_path)
+    lang_output = tmp_path / "lang_output"
+    source = lang_output / "foo_extracted" / "assets" / "foo" / "lang" / "en_us.json"
+    for _ in range(2):
+        _write(source, {"item.foo.a": "Steel Casing"})
+        updates = list(merge_extracted_to_assets(lang_output))
+        assert not any(update.get("error") for update in updates)
+        assert _recorded_keys(lang_output) == {"item.foo.a"}
 
 
 def test_database_never_overrides_existing_output_translation(

@@ -85,24 +85,45 @@ def _load_manifest(manifest_path: Path) -> dict[str, Any]:
     return manifest
 
 
+def _digest(value: Any) -> str:
+    return hashlib.sha256(str(value).encode("utf-8")).hexdigest()
+
+
+def _unchanged_entries(previous: Any, final_values: dict[str, Any]) -> dict[str, Any]:
+    """上次記錄過、譯文仍原封不動留在輸出裡的來源標記。"""
+    recorded = previous.get("entries") if isinstance(previous, dict) else None
+    if not isinstance(recorded, dict):
+        return {}
+    return {
+        key: details
+        for key, details in recorded.items()
+        if key in final_values
+        and isinstance(details, dict)
+        and details.get("value_sha256") == _digest(final_values[key])
+    }
+
+
 def _apply_entries(
-    manifest: dict[str, Any], key: str, entries: dict[str, dict[str, Any]]
+    manifest: dict[str, Any],
+    key: str,
+    entries: dict[str, dict[str, Any]],
+    final_values: dict[str, Any],
 ) -> None:
     outputs = manifest.setdefault("outputs", {})
-    if not entries:
-        outputs.pop(key, None)
-        return
-    outputs[key] = {
-        "entries": {
+    merged = _unchanged_entries(outputs.get(key), final_values)
+    merged.update(
+        {
             str(entry_key): {
                 **{k: v for k, v in details.items() if k != "value"},
-                "value_sha256": hashlib.sha256(
-                    str(details.get("value", "")).encode("utf-8")
-                ).hexdigest(),
+                "value_sha256": _digest(details.get("value", "")),
             }
             for entry_key, details in entries.items()
         }
-    }
+    )
+    if merged:
+        outputs[key] = {"entries": merged}
+    else:
+        outputs.pop(key, None)
 
 
 def _persist_manifest(manifest_path: Path, manifest: dict[str, Any]) -> Path | None:
@@ -118,13 +139,16 @@ def write_translation_provenance(
     output_root: str | Path,
     relative_output_path: str,
     entries: dict[str, dict[str, Any]],
+    final_values: dict[str, Any] | None = None,
 ) -> Path | None:
     """Update the hidden output-root manifest for one generated language file.
 
-    Each entry records a digest instead of duplicating translation text. An empty
-    mapping removes old provenance for that output file, preventing stale tags
-    after a later merge no longer fills the same keys from Mod DB. Inside a
-    ``provenance_batch`` the update stays in memory until the batch exits.
+    Each entry records a digest instead of duplicating translation text.
+    ``entries`` holds the keys filled from Mod DB in this run and ``final_values``
+    the complete output. A rerun keeps existing output and therefore fills nothing,
+    so earlier tags stay as long as the digest still matches the output value; tags
+    of removed or hand-edited keys are dropped. Inside a ``provenance_batch`` the
+    update stays in memory until the batch exits.
     """
     root = Path(output_root)
     rel = PurePosixPath(relative_output_path.replace("\\", "/"))
@@ -141,10 +165,10 @@ def write_translation_provenance(
                 manifest = batch.manifests[manifest_path] = _load_manifest(
                     manifest_path
                 )
-            _apply_entries(manifest, key, entries)
+            _apply_entries(manifest, key, entries, final_values or {})
             return manifest_path if manifest.get("outputs") else None
         manifest = _load_manifest(manifest_path)
-        _apply_entries(manifest, key, entries)
+        _apply_entries(manifest, key, entries, final_values or {})
         return _persist_manifest(manifest_path, manifest)
 
 

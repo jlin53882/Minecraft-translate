@@ -822,6 +822,7 @@ def _merge_extracted_to_assets(
                     lang_output_dir,
                     target_path.relative_to(lang_output_dir).as_posix(),
                     source_provenance_by_key,
+                    final_tw,
                 )
             except Exception as exc:  # noqa: BLE001 - 失敗已記錄，不中斷批次流程
                 mod_error = f"{modid}: write failed ({target_path}): {exc}"

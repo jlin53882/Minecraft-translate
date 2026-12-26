@@ -323,7 +323,7 @@ def _process_single_mod(
 
         try:
             write_translation_provenance(
-                output_dir, final_output_rel, source_provenance_by_key
+                output_dir, final_output_rel, source_provenance_by_key, final_tw
             )
         except OSError as exc:
             # 譯文檔已寫入；來源標記只影響畫面標籤，不應讓整個模組失敗
