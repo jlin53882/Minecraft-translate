@@ -25,6 +25,7 @@ import uuid
 from collections import defaultdict
 from collections.abc import Callable, Iterator, Mapping, MutableMapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
+from itertools import islice
 from pathlib import Path
 from types import TracebackType
 from typing import Any, ClassVar, Self
@@ -597,11 +598,12 @@ class SmartReviewHistoryStore:
         """讀取最近最多 ``max_runs`` 份可解析 manifest 的候選。
 
         排序使用與歷史頁相同的 ``started_at``／mtime／run_id。損壞檔案只會
-        被略過，不會佔用「最近兩份」的額度；指定 ``version`` 時，其他版本
+        被略過，不會佔用份數的額度；指定 ``version`` 時，其他版本
         也不會佔用額度。SQLite 舊批次不在此查詢範圍。
 
-        指定 ``targets`` 時只回傳要找的條目，全部找到可重用的結果，或已讀超過
-        ``REUSE_MAX_CANDIDATES`` 筆時提早停止。
+        指定 ``targets`` 時只回傳要找的條目，全部找到可重用的結果，或已讀滿
+        ``REUSE_MAX_CANDIDATES`` 筆時提早停止；分片批次不會再讀後面的分片，舊版單檔批次
+        仍要先解析整個檔案。
         """
         bounded = max(0, int(max_runs))
         if bounded == 0:
@@ -623,9 +625,10 @@ class SmartReviewHistoryStore:
                 if version_filter and _run_version(payload) != version_filter:
                     continue
                 consulted += 1
-                for item in self.repository.candidate_items_unlocked(
-                    path.stem, payload
-                ):
+                items = self.repository.candidate_items_unlocked(path.stem, payload)
+                if targets is not None:
+                    items = islice(items, REUSE_MAX_CANDIDATES - read)
+                for item in items:
                     if not isinstance(item, dict):
                         continue
                     read += 1

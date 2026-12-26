@@ -500,3 +500,70 @@ def test_important_sibling_fields_survive_more_than_64_siblings(tmp_path, noise_
         } <= set(keys)
     finally:
         database.close()
+
+
+def _review_all(db, monkeypatch):
+    """全部條目校對一次；只有說明欄位第一次會要求補資料。回傳各次請求送出的鍵。"""
+    sent = []
+
+    def call(**kwargs):
+        items = []
+        for item in kwargs["payload"]["items"]:
+            adjacent = [
+                c["id"]
+                for c in item["context"]
+                if c.get("reference_type") == "adjacent_key"
+            ]
+            sent.append(item["key"])
+            unsure = item["key"].endswith(".tooltip") and not adjacent
+            items.append(
+                {
+                    "id": item["id"],
+                    "decision": "needs_context" if unsure else "no_change",
+                    "suggested_zh_tw": "",
+                    "issue_types": [],
+                    "evidence_ids": adjacent[:1],
+                    "confidence": 0.8,
+                    "reason": "判斷理由",
+                }
+            )
+        return json.dumps({"items": items})
+
+    monkeypatch.setattr(CALL, call)
+    run_smart_review(
+        db,
+        version="1.21.1",
+        model_name="gemini-test",
+        api_key="k",
+        limit=10,
+        batch_size=10,
+        use_recent_history=True,
+        skip_valid_history=True,
+        lm_config=LM_CONFIG,
+    )
+    return sent
+
+
+def test_changed_adjacent_key_only_resends_the_entry_judged_with_it(db, monkeypatch):
+    tooltip = "config.speed.tooltip"
+    assert _review_all(db, monkeypatch).count(tooltip) == 2
+    assert _review_all(db, monkeypatch) == []
+
+    with db._tx() as conn:
+        conn.execute("UPDATE entry SET en_us='Top speed' WHERE key='config.speed.max'")
+
+    assert _review_all(db, monkeypatch) == [tooltip, tooltip]
+    assert _review_all(db, monkeypatch) == []
+
+
+def test_old_result_citing_adjacent_keys_without_a_fingerprint_is_resent(
+    db, monkeypatch
+):
+    from translation_tool.translation_db import smart_review_escalation as escalation
+
+    monkeypatch.setattr(escalation, "_adjacent_fingerprint", lambda _items: "")
+    _review_all(db, monkeypatch)
+    monkeypatch.undo()
+
+    assert _review_all(db, monkeypatch) == ["config.speed.tooltip"] * 2
+    assert _review_all(db, monkeypatch) == []

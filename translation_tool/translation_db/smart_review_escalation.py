@@ -10,11 +10,13 @@
 * 升級結果必須通過同一組 strict 驗證才會取代原結果；請求失敗時維持第一次結果。
 * 模型若引用相鄰鍵證據，該證據不在已保存的 context 內，因此引用會被改寫進 reason，
   ``evidence_ids`` 只保留原本 context 內存在的 id。
+* 採用升級結果時一併記下當時相鄰鍵的指紋；之後沿用歷史時相鄰鍵已不同，就重新送審。
 """
 
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 import time
 from collections.abc import Sequence
@@ -211,6 +213,28 @@ def _evidence_item(row: tuple) -> dict[str, Any]:
     }
 
 
+ADJACENT_FINGERPRINT = "adjacent_fingerprint"
+_CITED_ADJACENT = "（相鄰鍵佐證："
+
+
+def _adjacent_fingerprint(items: Sequence[dict[str, Any]]) -> str:
+    text = json.dumps(list(items), ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def adjacent_evidence_is_stale(
+    db: Any, snapshot: SmartReviewSnapshot, result: dict[str, Any]
+) -> bool:
+    """歷史結果是依相鄰鍵判斷，而那些相鄰鍵已經不同時回傳 True。
+
+    沒有記下指紋、但理由引用了相鄰鍵的舊紀錄無法證明依據仍有效，也視為不同。
+    """
+    saved = result.get(ADJACENT_FINGERPRINT)
+    if not saved:
+        return _CITED_ADJACENT in str(result.get("reason") or "")
+    return saved != _adjacent_fingerprint(adjacent_key_context(db, snapshot))
+
+
 def _needs_context_ids(results: Sequence[dict[str, Any]]) -> set[str]:
     return {
         str(result.get("id"))
@@ -264,7 +288,11 @@ def merge_escalated_results(
 
 
 def _adopt(new: dict[str, Any], adjacent: dict[str, dict[str, Any]]) -> dict[str, Any]:
-    """把對相鄰鍵的引用寫進 reason；已保存的 context 不含相鄰鍵，所以不留在 evidence_ids。"""
+    """記下相鄰鍵指紋，並把對相鄰鍵的引用寫進 reason。
+
+    已保存的 context 不含相鄰鍵，所以引用不留在 evidence_ids。
+    """
+    new = {**new, ADJACENT_FINGERPRINT: _adjacent_fingerprint([*adjacent.values()])}
     cited = [
         adjacent[str(i)] for i in new.get("evidence_ids") or [] if str(i) in adjacent
     ]
@@ -281,7 +309,7 @@ def _adopt(new: dict[str, Any], adjacent: dict[str, dict[str, Any]]) -> dict[str
         "evidence_ids": [
             i for i in new.get("evidence_ids") or [] if str(i) not in adjacent
         ],
-        "reason": f"{new.get('reason', '')}（相鄰鍵佐證：{notes}）",
+        "reason": f"{new.get('reason', '')}{_CITED_ADJACENT}{notes}）",
     }
 
 

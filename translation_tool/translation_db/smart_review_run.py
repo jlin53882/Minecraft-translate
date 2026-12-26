@@ -13,6 +13,7 @@ from __future__ import annotations
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from functools import partial
 from typing import Any
 
 from translation_tool.core.common_batch_executor import CommonBatchExecutor
@@ -22,6 +23,7 @@ from translation_tool.translation_db.models import (
 )
 from translation_tool.translation_db.schema import SRC_AI
 from translation_tool.translation_db.smart_review_escalation import (
+    adjacent_evidence_is_stale,
     escalate_needs_context_results,
 )
 from translation_tool.translation_db.smart_review_history import (
@@ -817,6 +819,7 @@ def run_smart_review(
         history_runs_consulted=history_runs_consulted,
         plan_input=plan_input,
         mode=SmartReviewPlanMode.EXACT_EXECUTION,
+        evidence_is_stale=partial(adjacent_evidence_is_stale, db),
     )
     batch_size = max(
         1,

@@ -8,6 +8,7 @@ from dataclasses import replace
 
 import pytest
 
+from tests.smart_review_history_support import make_snapshots
 from translation_tool.core.openai_codex_client import ChatGPTAPIError
 from translation_tool.translation_db import KIND_LANG, TranslationDB, WriteBackItem
 from translation_tool.translation_db.models import SmartReviewSnapshot
@@ -1102,3 +1103,42 @@ def test_changing_one_term_only_resends_entries_that_use_it(tmp_path, monkeypatc
     assert review() == ["Place the Crusher here"]
     assert review() == []
     db.close()
+
+
+@pytest.mark.parametrize(("chunk_size", "chunks_read"), [(2, 3), (100, None)])
+def test_history_reading_stops_at_the_candidate_cap_inside_one_run(
+    tmp_path, monkeypatch, chunk_size, chunks_read
+):
+    """單一批次超過上限時在批次中途停止，不再讀後面的分片。"""
+    from translation_tool.translation_db import smart_review_history as history
+
+    monkeypatch.setattr(history, "REUSE_MAX_CANDIDATES", 5)
+    store = SmartReviewHistoryStore(tmp_path / "cap.db", storage_chunk_size=chunk_size)
+    snapshots = make_snapshots(12)
+    store.create_run(
+        snapshots,
+        provider="gemini",
+        model="test-model",
+        version="1.21.1",
+        requested_limit=12,
+        batch_size=12,
+    )
+    store.recover_abandoned_runs()
+    read = []
+    original = store.repository.read_chunk_unlocked
+    monkeypatch.setattr(
+        store.repository,
+        "read_chunk_unlocked",
+        lambda run_id, index: read.append(index) or original(run_id, index),
+    )
+
+    consulted, candidates = store.recent_candidate_payloads(
+        max_runs=20,
+        targets=history.ReuseTargets(
+            snapshots, provider="gemini", model="test-model", include_context=False
+        ),
+    )
+
+    assert (consulted, len(candidates)) == (1, 5)
+    if chunks_read is not None:
+        assert len(read) == chunks_read

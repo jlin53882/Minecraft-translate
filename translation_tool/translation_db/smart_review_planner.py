@@ -7,12 +7,15 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any
 
 from translation_tool.translation_db.models import SmartReviewSnapshot
+from translation_tool.translation_db.smart_review_escalation import (
+    ADJACENT_FINGERPRINT,
+)
 from translation_tool.translation_db.smart_review_rules import (
     smart_review_rules_fingerprint,
 )
@@ -151,7 +154,12 @@ def _candidate_result(
     decision = candidate.get("decision")
     if decision not in {"no_change", "suggest_revision", "needs_context"}:
         return None
+    response = candidate.get("response")
+    adjacent = (
+        response.get(ADJACENT_FINGERPRINT) if isinstance(response, Mapping) else None
+    )
     return {
+        **({ADJACENT_FINGERPRINT: adjacent} if adjacent else {}),
         "id": str(ordinal),
         "decision": decision,
         "suggested_zh_tw": candidate.get("suggested_zh_tw") or "",
@@ -444,13 +452,16 @@ def plan_new_smart_review(
     compare_context: bool | None = None,
     plan_input: SmartReviewPlanInput | None = None,
     mode: SmartReviewPlanMode | None = None,
+    evidence_is_stale: Callable[[SmartReviewSnapshot, dict[str, Any]], bool]
+    | None = None,
 ) -> SmartReviewPlan:
     """依最近歷史規劃可重用結果，讀取範圍由 ``ReuseTargets`` 限制。
 
     ``FAST_ESTIMATE`` 僅適用於不會送出模型請求的預估，讓預估不必為數萬筆
     候選建立完整 local context；``EXACT_EXECUTION`` 才能作為實際送出依據。
     ``compare_context`` 保留給既有呼叫端，``False`` 等同快速預估、``True``
-    等同精確執行。
+    等同精確執行。``evidence_is_stale`` 檢查 context 以外的判斷依據（相鄰鍵）是否已變，
+    只對即將沿用的結果呼叫；快速預估不查，實際執行時才會確定。
     """
     if plan_input is not None:
         provider = plan_input.provider
@@ -479,15 +490,19 @@ def plan_new_smart_review(
             snapshot.ordinal,
             skip_valid_history=skip_valid_history,
         )
-        if reason == "applied_skipped":
-            applied_skipped += 1
-        elif reason == "no_change_skipped":
-            no_change_skipped += 1
-        elif reason == "rerun_valid":
+        if reason == "rerun_valid":
             invalidated += 1
         elif reason == "rules_changed":
             # 只計入規則沒變就會重用的項目；依目前選項本來就要重跑的不算規則造成
             rules_changed += 1
+        if result and evidence_is_stale and evidence_is_stale(snapshot, result):
+            invalidated += 1
+            to_process.append(snapshot)
+            continue
+        if reason == "applied_skipped":
+            applied_skipped += 1
+        elif reason == "no_change_skipped":
+            no_change_skipped += 1
 
         if result is None:
             to_process.append(snapshot)
