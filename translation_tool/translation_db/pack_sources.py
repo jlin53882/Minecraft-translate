@@ -1362,24 +1362,26 @@ def _append_ftb_lang_items(
             )
 
 
-def _json5_quest_needs_translation(path: Path) -> bool:
-    """任務本體的 JSON5 不回寫；裡面有文字，或讀不出來無法確認時要提示。"""
+def _json5_quest_problem(path: Path) -> str:
+    """任務本體的 JSON5 不回寫；回傳要提示的原因，沒有文字時回傳空字串。"""
     try:
-        return has_inline_text(parse_json5(path.read_text(encoding="utf-8")))
+        has_text = has_inline_text(parse_json5(path.read_text(encoding="utf-8")))
+        return "有任務文字" if has_text else ""
     except (OSError, ValueError, RecursionError) as exc:
         _LOG.warning("JSON5 任務檔無法解析：%s: %r", path, exc)
-        return True
+        return "無法解析"
 
 
 def _scan_ftb_quest_data_files(
     root: Path, lang_root: Path, version: str, scope: str, result: PackScanResult
 ) -> None:
-    json5_files = 0
+    json5_files: list[str] = []
     for path in _iter_files(root, (".snbt", JSON5_SUFFIX), result):
         if lang_root in path.parents:
             continue
         if path.suffix.lower() == JSON5_SUFFIX:
-            json5_files += _json5_quest_needs_translation(path)
+            if problem := _json5_quest_problem(path):
+                json5_files.append(f"{path.relative_to(root).as_posix()}（{problem}）")
             continue
         result.mark_file("ftb_quests")
         loaded = _read_text(path, result)
@@ -1413,8 +1415,8 @@ def _scan_ftb_quest_data_files(
             _issue(
                 root,
                 FTB_JSON5_UNSUPPORTED,
-                f"有 {json5_files:,} 個 JSON5 任務檔不支援，直接寫在裡面的任務文字不會翻譯"
-                "（放在 lang 資料夾的文字不受影響）",
+                f"有 {len(json5_files):,} 個 JSON5 任務檔不支援，直接寫在裡面的任務文字不會翻譯"
+                "（放在 lang 資料夾的文字不受影響）：" + "、".join(sorted(json5_files)),
             )
         )
 

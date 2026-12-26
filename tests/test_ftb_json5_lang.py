@@ -178,6 +178,18 @@ def test_text_inside_quest_files_is_reported_as_unsupported(pack, content):
     assert "1 個 JSON5 任務檔不支援" in issue["detail"]
 
 
+def test_every_unsupported_quest_file_is_named_with_its_reason(pack):
+    chapters = pack / "config/ftbquests/quests/chapters"
+    (chapters / "two.json5").write_text('{ title: "Inline" }', encoding="utf-8")
+    (chapters / "three.json5").write_text("{ title: ", encoding="utf-8")
+
+    (issue,) = scan_pack_sources(pack, VERSION).issues
+    assert "有 2 個 JSON5 任務檔不支援" in issue["detail"]
+    assert issue["detail"].endswith(
+        "：chapters/three.json5（無法解析）、chapters/two.json5（有任務文字）"
+    )
+
+
 def test_packs_inside_a_zip_are_read_too(pack, tmp_path):
     archive = tmp_path / "pack.zip"
     with zipfile.ZipFile(archive, "w") as stream:
