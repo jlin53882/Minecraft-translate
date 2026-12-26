@@ -1,6 +1,6 @@
 """單獨成句官方術語候選與效果的唯讀報告。
 
-三個子命令都只讀取資料，不寫入任何資料庫或官方語系檔：
+四個子命令都只讀取資料，不寫入任何資料庫或官方語系檔：
 
     python -m tools.report_standalone_term_candidates candidates
         列出官方複合詞可推導的單詞候選：來源、目標、推導 key、出現次數、旗標與是否已在 allowlist。
@@ -12,12 +12,17 @@
 
     python -m tools.report_standalone_term_candidates effect --fixture tests/data/standalone_term_fixture.json
         比較 allowlist 關閉／開啟時 fixture 的新增命中與新增誤匹配（誤匹配必須為 0）。
+
+    python -m tools.report_standalone_term_candidates context --db path/to/translations.db
+        統計模組短名稱的已審核譯文有沒有採用原版單詞的譯法，列出多數不採用的單詞；
+        用來維護 ``CONTEXT_DEPENDENT_WORDS``。
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import re
 import sqlite3
 import sys
 from collections import Counter
@@ -132,6 +137,65 @@ def moddb_standalone_stats(
     return stats
 
 
+_CONTEXT_MIN_ENTRIES = 15
+_CONTEXT_MAX_WORDS = 4
+
+
+def context_word_stats(
+    db_path: str | Path, index: OfficialLocaleIndex
+) -> list[dict[str, Any]]:
+    """多數已審核的模組譯文沒有採用原版譯法的單詞（唯讀，暫不套用現有名單）。
+
+    只看四個英文單詞以內的模組名稱，每個單詞至少 ``_CONTEXT_MIN_ENTRIES`` 筆已審核譯文，
+    不採用的超過一半才列出。
+    """
+    path = Path(db_path)
+    if not path.is_file():
+        raise FileNotFoundError(f"找不到 Mod DB：{path}")
+    conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+    try:
+        rows = conn.execute(
+            "SELECT e.key, e.en_us, f.zh_tw FROM entry e "
+            "JOIN effective f ON f.entry_id = e.id "
+            "WHERE e.kind IN ('lang', 'kubejs_lang', 'ftb_quest_lang') "
+            "AND e.mod_id <> 'minecraft' AND length(e.en_us) <= 60 "
+            "AND e.en_us GLOB '[A-Za-z]*' AND f.zh_tw <> '' AND f.review_status = ?",
+            (_REVIEWED,),
+        ).fetchall()
+    finally:
+        conn.close()
+    used: Counter[tuple[str, str]] = Counter()
+    unused: Counter[tuple[str, str]] = Counter()
+    original = official_locale.CONTEXT_DEPENDENT_WORDS
+    official_locale.CONTEXT_DEPENDENT_WORDS = frozenset()
+    index._match_cache.clear()
+    try:
+        for key, en_us, zh_tw in rows:
+            if len(re.findall(r"[A-Za-z]+", en_us)) > _CONTEXT_MAX_WORDS:
+                continue
+            for match in index.official_terminology_matches_for_item(
+                {"path": key, "source_text": en_us}
+            ):
+                if len(re.findall(r"\w+", match.source_text)) == 1:
+                    word = (term_canonical_key(match.source_text), match.target_text)
+                    (used if match.target_text in zh_tw else unused)[word] += 1
+    finally:
+        official_locale.CONTEXT_DEPENDENT_WORDS = original
+        index._match_cache.clear()
+    return [
+        {
+            "word": word,
+            "official_target": target,
+            "not_used": count,
+            "used": used[word, target],
+            "listed": word in original,
+        }
+        for (word, target), count in unused.most_common()
+        if count > used[word, target]
+        and count + used[word, target] >= _CONTEXT_MIN_ENTRIES
+    ]
+
+
 def _matches(index: OfficialLocaleIndex, text: str) -> dict[str, str]:
     """回傳 ``{正規化來源: 目標}``，供前後比較。"""
     return {
@@ -190,6 +254,8 @@ def _args(argv: list[str] | None) -> argparse.Namespace:
     sub.add_parser("candidates")
     moddb = sub.add_parser("moddb")
     moddb.add_argument("--db", type=Path, required=True)
+    context = sub.add_parser("context")
+    context.add_argument("--db", type=Path, required=True)
     effect = sub.add_parser("effect")
     effect.add_argument("--fixture", type=Path, required=True)
     return parser.parse_args(argv)
@@ -203,6 +269,8 @@ def main(argv: list[str] | None = None) -> int:
         result: Any = candidate_rows(index)
     elif args.command == "moddb":
         result = moddb_standalone_stats(args.db, index)
+    elif args.command == "context":
+        result = context_word_stats(args.db, index)
     else:
         fixture = json.loads(args.fixture.read_text(encoding="utf-8"))
         result = effect_report(index, fixture["cases"])

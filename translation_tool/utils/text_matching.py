@@ -50,6 +50,20 @@ def contains_term(source: str, term: str) -> bool:
     )
 
 
+def contains_target_term(translated: str, target: str) -> bool:
+    """判斷譯文是否用了術語的目標詞。
+
+    中文字之間沒有空格，套用詞界會把「橡木橋」判成沒有「橡木」；目標含非 ASCII 文字時
+    只看有沒有出現，純 ASCII 的目標（例如縮寫）才遵守詞界。
+    """
+    if not isinstance(translated, str) or not isinstance(target, str):
+        return False
+    if target.isascii():
+        return contains_term(translated, target)
+    normalized = normalize_term_text(target, casefold=True)
+    return normalized in normalize_term_text(translated, casefold=True)
+
+
 def _contains_normalized_term(normalized_source: str, normalized_term: str) -> bool:
     """比對已 casefold 正規化的來源與術語，詞界規則與 ``contains_term`` 相同。"""
     if not normalized_source or not normalized_term:
@@ -140,6 +154,7 @@ def _is_word_char(char: str) -> bool:
 
 
 __all__ = [
+    "contains_target_term",
     "contains_term",
     "matching_terms",
     "normalize_term_text",
