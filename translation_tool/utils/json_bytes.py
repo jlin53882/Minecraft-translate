@@ -8,7 +8,8 @@
   呼叫端改用寬鬆解析。
 - 保證是「讀得進來的值都寫得回去」：巢狀深度看讀出的值，被後面同名鍵蓋掉的內容不影響
   結果；超過 64 位元的整數保留原本的數字。
-- ``dumps`` 保留中文原字、縮排兩格；NaN 與 Infinity 寫成 ``null``。
+- ``dumps`` 保留中文原字、縮排兩格；NaN 與 Infinity 寫成 ``null``；浮點數用 Python 的
+  寫法（``1e-05``）。
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ from typing import Any
 __all__ = ["JSONDecodeError", "dumps", "loads"]
 
 
-MAX_DEPTH = 1024
+MAX_DEPTH = 250  # 遠低於直譯器的遞迴上限，讀進來的值一定寫得回去
 
 
 def _reject_constant(name: str) -> None:

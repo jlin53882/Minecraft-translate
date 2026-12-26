@@ -55,8 +55,8 @@ def test_not_a_number_is_written_as_null():
         b"[-1e400]",
         b'{"s": "\\ud800", "s": "ok"}',
         b'{"\\ud800": 1, "a": {"s": "\\udc00", "s": "ok"}}',
-        b"[" * 1025 + b"]" * 1025,
-        b'{"a":' * 1025 + b"1" + b"}" * 1025,
+        b"[" * 251 + b"]" * 251,
+        b'{"a":' * 251 + b"1" + b"}" * 251,
     ],
     ids=range(17),
 )
@@ -90,10 +90,9 @@ def test_wide_and_moderately_nested_input_is_valid():
     """括號很多但不深，或巢狀在上限內，都照常讀取。"""
     wide = {str(i): [{}] for i in range(2_000)}
     assert json_bytes.loads(json_bytes.dumps(wide)) == wide
-    value = json_bytes.loads(b"[" * 1024 + b"1.5e300" + b"]" * 1024)
-    for _ in range(1024):
-        value = value[0]
-    assert value == 1.5e300
+    for opening, closing in ((b"[", b"]"), (b'{"a":', b"}")):
+        deepest = json_bytes.loads(opening * 250 + b"1.5e300" + closing * 250)
+        assert json_bytes.loads(json_bytes.dumps(deepest)) == deepest
 
 
 def test_similar_long_keys_keep_their_own_values():
