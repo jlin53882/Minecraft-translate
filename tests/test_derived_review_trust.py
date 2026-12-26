@@ -11,8 +11,10 @@ from translation_tool.translation_db.schema import (
     SAME_TEXT_CHECKER,
     SRC_CROSS_VERSION,
     SRC_JAR_TW,
+    SRC_MANUAL,
 )
 from translation_tool.translation_db.smart_review_escalation import adjacent_key_context
+from translation_tool.translation_db.smart_review_history import SmartReviewHistoryStore
 
 VERSION = "1.21.1"
 EN = "Iron Gear"
@@ -257,3 +259,42 @@ def test_second_smart_review_look_does_not_cite_copies(db):
     db.review_manual(row.id, expected_zh_tw=WRONG, propagate=False)
     item = neighbour()
     assert (item["zh_tw"], item["review_status"]) == (WRONG, "reviewed")
+
+
+@pytest.mark.parametrize("copied", [True, False])
+def test_resumed_run_drops_copies_saved_as_reviewed_evidence(db, copied):
+    """升級前建立、還沒送完的智慧校對，續跑時不再送出當時收進去的抄本。"""
+    _ingest(db, "item.foo.a", version="1.20.1")
+    entry_id = _row(db, "item.foo.a", "1.20.1").id
+    db.save_manual(entry_id, WRONG, propagate=False)
+    db.review_manual(entry_id, expected_zh_tw=WRONG, propagate=False)
+    _ingest(db, "item.foo.a", tw="鐵製齒輪")
+    (snapshot,) = db.smart_review_candidates(version=VERSION, limit=0)
+    saved = [i for i in snapshot.context if i.get("entry_id") == entry_id]
+    assert [i["zh_tw"] for i in saved] == [WRONG]
+    history = SmartReviewHistoryStore(db.path)
+    run_id = history.create_run(
+        [snapshot],
+        provider="gemini",
+        model="test-model",
+        version=VERSION,
+        requested_limit=1,
+        batch_size=1,
+        scope={"version": VERSION},
+    )
+    history.mark_pending_cancelled(run_id)
+    if copied:
+        # 當時的查詢沒有排除抄本，所以快照裡是同一個 revision 的抄本
+        with db._tx(keep_review=True) as conn:
+            conn.execute(
+                "UPDATE translation SET checker=? WHERE entry_id=? AND source=?",
+                (SAME_TEXT_CHECKER, entry_id, SRC_MANUAL),
+            )
+            conn.execute(
+                "UPDATE translation SET revision=? WHERE entry_id=? AND source=?",
+                (int(saved[0]["id"].rsplit(":", 1)[1]), entry_id, SRC_MANUAL),
+            )
+
+    stale = db._stale_resume_context_ordinals(history.list_candidates(run_id))
+
+    assert bool(stale) is copied
