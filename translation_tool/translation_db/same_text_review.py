@@ -49,7 +49,7 @@ from .content_identity import (
 )
 from .quality import translation_issues
 from .query_interrupt import QueryCancelled
-from .schema import SRC_CROSS_VERSION, SRC_MANUAL
+from .schema import SAME_TEXT_CHECKER, SRC_MANUAL
 from .sql_helpers import effective_review_sql, reference_locale_sql
 
 if TYPE_CHECKING:
@@ -65,7 +65,6 @@ SAME_TEXT_NOTE = "同文統一"
 _REVIEWED_STATES = ("reviewed", "legacy_unknown")
 _REVIEW_ACTION = "review"
 _ID_CHUNK = 500  # 一次處理的條目數：控制單次查詢大小，也是取消、回報進度與釋放鎖的間隔
-SAME_TEXT_CHECKER = "同文統一"  # 寫入列的 checker：與真正的人工審核區分
 
 
 @dataclass(frozen=True)
@@ -81,6 +80,7 @@ class SameTextMember:
     source: int | None
     reviewed: bool
     revision: int | None
+    copied: bool = False  # 目前譯文是先前「同文統一」抄來的，不是逐筆審核
 
     @property
     def translated(self) -> bool:
@@ -257,32 +257,41 @@ def _scan_chunks(
         last = int(rows[-1][0])
 
 
+def _is_manual(member: SameTextMember) -> bool:
+    return member.source == SRC_MANUAL and not member.copied
+
+
 def _candidates(members: Sequence[SameTextMember]) -> tuple[CanonicalCandidate, ...]:
-    """成員中已審核的譯文，依「人工來源優先、成員數多、已審核成員多」排序。"""
+    """成員中已審核的譯文，依「有逐筆審核、人工來源、成員數多、已審核成員多」排序。
+
+    只有「同文統一」抄本支持的譯文排在最後：更正原本的條目後，預設建議是更正後的譯文，
+    不會因為舊的抄本比較多而改回去。
+    """
     by_text: dict[str, list[SameTextMember]] = {}
     for member in members:
         if member.zh_tw:
             by_text.setdefault(member.zh_tw, []).append(member)
-    out: list[CanonicalCandidate] = []
+    ranked: list[tuple[tuple[bool, bool, int, int, str], CanonicalCandidate]] = []
     for text, same in by_text.items():
         reviewed = [m for m in same if m.reviewed and m.revision is not None]
         if not reviewed:
             continue
         # 代表條目：人工來源優先，再依條目編號，結果與掃描順序無關
-        rep = min(reviewed, key=lambda m: (m.source != SRC_MANUAL, m.entry_id))
-        out.append(
-            CanonicalCandidate(
-                text,
-                rep.entry_id,
-                int(rep.revision or 0),
-                len(same),
-                len(reviewed),
-                rep.source == SRC_MANUAL,
-                rep.source,
-            )
+        rep = min(reviewed, key=lambda m: (not _is_manual(m), m.copied, m.entry_id))
+        manual = _is_manual(rep)
+        only_copies = all(m.copied for m in reviewed)
+        candidate = CanonicalCandidate(
+            text,
+            rep.entry_id,
+            int(rep.revision or 0),
+            len(same),
+            len(reviewed),
+            manual,
+            rep.source,
         )
-    out.sort(key=lambda c: (not c.manual, -c.member_count, -c.reviewed_count, c.zh_tw))
-    return tuple(out)
+        order = (only_copies, not manual, -len(same), -len(reviewed), text)
+        ranked.append((order, candidate))
+    return tuple(candidate for _order, candidate in sorted(ranked, key=lambda r: r[0]))
 
 
 def _texts_inconsistent(texts: Sequence[str]) -> bool:
@@ -344,7 +353,8 @@ def reuse_scope(kind: str, mod_id: str, key: str, en_us: str) -> tuple[str, ...]
 def _detail_sql(count: int) -> str:
     return (
         "SELECT e.id, ft.source, "
-        f"{effective_review_sql('ft', True)}, tt.revision, {reference_locale_sql('e')} "
+        f"{effective_review_sql('ft', True)}, tt.revision, {reference_locale_sql('e')}, "
+        "ft.checker "
         "FROM entry e "
         "LEFT JOIN effective ft ON ft.entry_id = e.id "
         "LEFT JOIN translation tt ON tt.entry_id = e.id AND tt.source = ft.source "
@@ -368,7 +378,7 @@ def _fetch_details(
 
 
 def _member(row: tuple, detail: tuple) -> SameTextMember:
-    source, status, revision, _locale = detail
+    source, status, revision, _locale, checker = detail
     return SameTextMember(
         int(row[0]),
         row[1],
@@ -379,6 +389,7 @@ def _member(row: tuple, detail: tuple) -> SameTextMember:
         None if source is None else int(source),
         status in _REVIEWED_STATES,
         None if revision is None else int(revision),
+        checker == SAME_TEXT_CHECKER,
     )
 
 
@@ -780,11 +791,6 @@ def _write_canonical(
         item.expected_target_reviewed and item.expected_target_source is not None
     )
     target_source = item.expected_target_source if overwrite else SRC_MANUAL
-    # 與 cross_version_review 的規則一致：人工列與跨版本列帶可辨識的 checker，
-    # 其他來源（模組自帶譯文等）的 checker 維持空字串
-    checker = (
-        SAME_TEXT_CHECKER if target_source in (SRC_MANUAL, SRC_CROSS_VERSION) else ""
-    )
     prev = conn.execute(
         "SELECT zh_tw, checker, review_status, revision FROM translation "
         "WHERE entry_id=? AND source=?",
@@ -796,7 +802,7 @@ def _write_canonical(
         "ON CONFLICT(entry_id, source) DO UPDATE SET "
         "zh_tw=excluded.zh_tw, checker=excluded.checker, "
         "review_status='reviewed', updated_at=CURRENT_TIMESTAMP",
-        (item.entry_id, target_source, item.zh_tw, checker),
+        (item.entry_id, target_source, item.zh_tw, SAME_TEXT_CHECKER),
     )
     written = conn.execute(
         "SELECT checker, revision FROM translation WHERE entry_id=? AND source=?",

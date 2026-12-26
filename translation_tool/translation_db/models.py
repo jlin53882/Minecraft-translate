@@ -66,6 +66,16 @@ class EntryRow:
     source_status: str = "assumed"
 
     @property
+    def can_confirm(self) -> bool:
+        """還能不能按審核：未審核，或只是「同文統一」抄來、還沒逐筆確認過的。"""
+        from translation_tool.translation_db.schema import SAME_TEXT_CHECKER
+
+        return (
+            self.review_status not in ("reviewed", "legacy_unknown")
+            or self.checker == SAME_TEXT_CHECKER
+        )
+
+    @property
     def state(self) -> str:
         """none / diff / manual / ok（與條目清單的色點對應）。"""
         if not self.zh_tw:

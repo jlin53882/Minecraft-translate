@@ -143,6 +143,7 @@ from translation_tool.translation_db.schema import (
     KIND_KUBEJS_LANG,
     KIND_LANG,
     KIND_PATCHOULI,
+    SAME_TEXT_CHECKER,
     SRC_AI,
     SRC_AI_REPAIR,
     SRC_JAR_CN,
@@ -161,6 +162,7 @@ from translation_tool.translation_db.sql_helpers import (
     is_effectively_reviewed,
     like_pattern,
     reference_locale_sql,
+    reference_review_sql,
     source_locale_match_sql,
     source_locale_sql,
     translation_review_sql,
@@ -280,7 +282,7 @@ def _reviewed_exact_scope(
     """建立完整句查詢的種類、模組來源與版本範圍。"""
     clauses = [
         "e.kind = ?",
-        "f.review_status = 'reviewed'",
+        reference_review_sql("f"),
         "e.en_us <> ''",
         "f.zh_tw <> ''",
         "e.en_us <> f.zh_tw",
@@ -4403,7 +4405,9 @@ class TranslationDB(
             review_status = row[5]
             checker = row[4]
             if eid == entry_id:
-                included = review_status != "reviewed"
+                # 同文統一抄來的譯文雖已標為審核，仍可逐筆確認，確認後才算依據
+                copied = checker == SAME_TEXT_CHECKER
+                included = review_status != "reviewed" or copied
                 reason = "目前版本" if included else "目前版本已審核"
             elif not propagate:
                 included, reason = False, "已選擇僅審核目前版本"
@@ -4931,9 +4935,16 @@ class TranslationDB(
                 "WHERE entry_id=? AND source=?",
                 (eid, target),
             ).fetchone()
-            if prev and prev[2] == "reviewed" and prev[0] == expected_zh_tw:
+            copied = bool(prev) and prev[1] == SAME_TEXT_CHECKER
+            if (
+                prev
+                and prev[2] == "reviewed"
+                and prev[0] == expected_zh_tw
+                and not (copied and eid == entry_id)
+            ):
                 continue
-            # 人工來源記錄審核者；其他來源沿用原本的校驗欄位，改寫譯文時清空
+            # 人工來源記錄審核者；其他來源沿用原本的校驗欄位，改寫譯文或
+            # 逐筆確認同文統一抄來的譯文時清空
             checker = (actor or "人工") if target == SRC_MANUAL else ""
             conn.execute(
                 "INSERT INTO translation "
@@ -4949,7 +4960,7 @@ class TranslationDB(
                     target,
                     expected_zh_tw,
                     checker,
-                    1 if target == SRC_MANUAL else 0,
+                    1 if target == SRC_MANUAL or copied else 0,
                 ),
             )
             written = conn.execute(
@@ -6132,12 +6143,17 @@ class TranslationDB(
 
         來源版本的譯文特殊字元與原文不一致時不沿用（那筆照常交給 AI）。
 
-        只填沒有任何譯文的條目（可限定模組與類型）；沿用時保留原本的來源標記。回傳補上的條目數。
+        只填沒有任何譯文的條目（可限定模組與類型）；沿用時保留原本的來源，「同文統一」抄來的譯文
+        連同標記與審核狀態一起保留。回傳補上的條目數。
         """
         where, extra = self._untranslated_where(mod_ids, kind)
         with self._tx() as conn:
             rows = conn.execute(
-                "SELECT e.id, f2.source, f2.zh_tw, e.en_us, e.kind FROM entry e "
+                "SELECT e.id, f2.source, f2.zh_tw, e.en_us, e.kind, "
+                f"CASE WHEN f2.checker='{SAME_TEXT_CHECKER}' THEN f2.checker "
+                "ELSE '' END, "
+                f"CASE WHEN f2.checker='{SAME_TEXT_CHECKER}' "
+                "THEN f2.review_status END FROM entry e "
                 "LEFT JOIN effective f ON f.entry_id = e.id "
                 f"JOIN entry e2 ON {same_content_sql('e', 'e2')} "
                 "AND e2.mc_version <> e.mc_version "
@@ -6149,19 +6165,20 @@ class TranslationDB(
             ).fetchall()
             # 譯文已確認一致；來源標記取目前優先序最高者（不可用代碼大小，人工不該被降成 AI）
             order = {s: i for i, s in enumerate(self.priority)}
-            best: dict[int, tuple[int, int, str]] = {}
-            for eid, source, zh_tw, en_us, entry_kind in rows:
+            best: dict[int, tuple[int, int, str, str, str | None]] = {}
+            for eid, source, zh_tw, en_us, entry_kind, copied, review in rows:
                 if en_us and translation_issues(en_us, zh_tw, kind=entry_kind):
                     continue  # 來源版本的譯文格式已壞：不沿用，讓這筆留給 AI 重翻
                 rank = order.get(source, 99)
                 if eid not in best or rank < best[eid][0]:
-                    best[eid] = (rank, source, zh_tw)
+                    best[eid] = (rank, source, zh_tw, copied, review)
             touched: list[int] = []
-            for eid, (_rank, source, zh_tw) in best.items():
+            for eid, (_rank, *values) in best.items():
                 cur = conn.execute(
-                    "INSERT OR IGNORE INTO translation (entry_id, source, zh_tw) "
-                    "VALUES (?,?,?)",
-                    (eid, source, zh_tw),
+                    "INSERT OR IGNORE INTO translation "
+                    "(entry_id, source, zh_tw, checker, review_status) "
+                    "VALUES (?,?,?,?,?)",
+                    (eid, *values),
                 )
                 if cur.rowcount:
                     touched.append(eid)
@@ -6196,7 +6213,7 @@ class TranslationDB(
             def load_kind(kind: str) -> list[tuple[int, str, str, str, str]]:
                 clauses = [
                     "e.kind = ?",
-                    "f.review_status = 'reviewed'",
+                    reference_review_sql("f"),
                     "e.en_us <> ''",
                     "f.zh_tw <> ''",
                     "e.en_us <> f.zh_tw",

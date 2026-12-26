@@ -27,6 +27,7 @@ from translation_tool.translation_db.schema import (
 from translation_tool.translation_db.sql_helpers import (
     effective_review_sql,
     like_pattern,
+    reference_review_sql,
     source_locale_sql,
     usage_key_sql,
 )
@@ -213,7 +214,7 @@ def _build_smart_review_selection(
             f"SELECT r.kind, {content_mod_sql('r')} AS cmod, "
             f"{content_key_sql('r')} AS ckey, r.en_us "
             "FROM entry r JOIN translation rf ON rf.entry_id=r.id "
-            "WHERE rf.review_status='reviewed' AND trim(rf.zh_tw)<>'' "
+            f"WHERE {reference_review_sql('rf')} AND trim(rf.zh_tw)<>'' "
             "AND r.en_us<>'' "
             f"GROUP BY r.kind, {content_mod_sql('r')}, {content_key_sql('r')}, r.en_us "
             "HAVING COUNT(DISTINCT trim(rf.zh_tw))=1"
@@ -326,8 +327,10 @@ class SmartReviewCandidateSelectionMixin:
             ("idx_entry_en",),
         ):
             twin_entry_source = "entry e INDEXED BY idx_entry_en"
-        for start in range(0, len(groups), _SMART_REVIEW_TWIN_GROUP_CHUNK_SIZE):
-            chunk = groups[start : start + _SMART_REVIEW_TWIN_GROUP_CHUNK_SIZE]
+        # 用途由程式在讀出後區分；只差用途的群組查詢條件相同，合併後只查一次
+        texts = list(dict.fromkeys(group[:7] for group in groups))
+        for start in range(0, len(texts), _SMART_REVIEW_TWIN_GROUP_CHUNK_SIZE):
+            chunk = texts[start : start + _SMART_REVIEW_TWIN_GROUP_CHUNK_SIZE]
             cte_prefix = selection.reference_cte.rstrip()
             if cte_prefix:
                 cte_prefix += ", "

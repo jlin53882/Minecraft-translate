@@ -104,13 +104,14 @@ def _reused(db, key, en, *, kind=KIND_LANG, mod="foo"):
     ("kind", "text", "key", "expected"),
     [
         (KIND_LANG, "Iron Ingot", "item.foo.iron", ""),
-        (KIND_LANG, "Lead", "item.foo.lead", "object"),
-        (KIND_LANG, "Lead", "block.foo.lead", "object"),
+        (KIND_LANG, "Lead", "item.foo.lead", "<object>"),
+        (KIND_LANG, "Lead", "block.foo.lead", "<object>"),
         (KIND_LANG, "Lead", "gui.foo.lead", "gui.foo.lead"),
         (KIND_LANG, "Lead", "item", "item"),
-        (KIND_LANG, "Tin", "item.foo.tin", "object"),
+        (KIND_LANG, "Tin", "item.foo.tin", "<object>"),
         (KIND_LANG, "Tin", "gui.foo.tin", "gui.foo.tin"),
-        (KIND_KUBEJS_LANG, "Power", "enchantment.foo.power", "enchantment"),
+        (KIND_KUBEJS_LANG, "Power", "enchantment.foo.power", "<enchantment>"),
+        (KIND_LANG, "Lead", "object", "object"),
         (KIND_LANG, "Lead", "", None),
         (KIND_PATCHOULI, "Lead", "", ""),
         (KIND_LANG, " \t", "gui.foo.blank", ""),
@@ -352,3 +353,24 @@ def test_source_locale_is_checked_again_when_applying(db):
     db._conn.execute("UPDATE entry_origin SET source_locale='en_us'")
     db._conn.commit()
     assert _apply_all(db, group).applied == 1
+
+
+def test_same_word_under_many_keys_is_looked_up_once(db, monkeypatch):
+    """同一個單詞、同一種狀態分散在很多介面鍵：補查同文時不為每個用途重讀整批。"""
+    count = 60
+    db.ingest(
+        VERSION, [_lang(f"gui.foo.s{i}.power", "Power", "功率") for i in range(count)]
+    )
+    read = []
+    query = db._q
+
+    def counting(sql, params=()):
+        rows = query(sql, params)
+        if "selected_groups" in sql:
+            read.append(len(rows))
+        return rows
+
+    monkeypatch.setattr(db, "_q", counting)
+    found = db.smart_review_candidates(version=VERSION, limit=count)
+    assert len(found) == count
+    assert sum(read) == count

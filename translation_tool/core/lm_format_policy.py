@@ -31,14 +31,15 @@ LANG_KINDS = (KIND_LANG, KIND_KUBEJS_LANG)
 KEY_CONTEXT_MAX_CHARS = 3
 # 命名遊戲內容的鍵類別 → 用途：同一個模組裡同類別的同名內容是同一個名稱。
 # 其他類別（介面、提示、設定…）的同一個單詞常有不同意思，只認同一個鍵。
+# 用途加上角括號，不會與名稱恰好是 ``object`` 的鍵混淆。
 NAME_USAGES = {
-    "block": "object",
-    "item": "object",
-    "fluid": "fluid",
-    "entity": "entity",
-    "effect": "effect",
-    "enchantment": "enchantment",
-    "biome": "biome",
+    "block": "<object>",
+    "item": "<object>",
+    "fluid": "<fluid>",
+    "entity": "<entity>",
+    "effect": "<effect>",
+    "enchantment": "<enchantment>",
+    "biome": "<biome>",
 }
 # 判斷時視為空白的字元；SQL 版本（範圍估算）也只認這幾個，兩邊分組才會一致
 KEY_CONTEXT_SPACES = " \t\n\r"

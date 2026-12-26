@@ -16,7 +16,7 @@ from translation_tool.translation_db.models import (
     SmartReviewCandidate,
     SmartReviewSnapshot,
 )
-from translation_tool.translation_db.schema import SRC_MANUAL
+from translation_tool.translation_db.schema import SAME_TEXT_CHECKER, SRC_MANUAL
 from translation_tool.translation_db.smart_review_filters import (
     _smart_review_current_snapshot_sql,
 )
@@ -132,7 +132,10 @@ def _resume_context_reference_is_stale(
     reference: tuple[int, int, int, Mapping[str, Any]],
     current: tuple[Any, ...] | None,
 ) -> bool:
-    """比較一筆 context reference 的 revision、文字與審核狀態。"""
+    """比較一筆 context reference 的 revision、文字與審核狀態。
+
+    快照當成已審核依據、實際上是「同文統一」抄來的譯文，也要重建 context。
+    """
     if current is None:
         return True
     _entry_id, _source, revision, item = reference
@@ -146,6 +149,7 @@ def _resume_context_reference_is_stale(
         int(current[2] or -1) != revision
         or str(current[3]) != str(item.get("zh_tw") or "")
         or current_status != expected_status
+        or (expected_status == "reviewed" and current[5] == SAME_TEXT_CHECKER)
     )
 
 
@@ -325,8 +329,8 @@ class SmartReviewRunStoreMixin:
             where = " OR ".join("(entry_id=? AND source=?)" for _ in chunk)
             params = tuple(value for key in chunk for value in key)
             rows = self._q(
-                "SELECT entry_id, source, revision, zh_tw, review_status "
-                f"FROM translation WHERE {where}",
+                "SELECT entry_id, source, revision, zh_tw, review_status, "
+                f"checker FROM translation WHERE {where}",
                 params,
             )
             current_by_key.update({(int(row[0]), int(row[1])): row for row in rows})

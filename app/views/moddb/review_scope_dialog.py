@@ -60,11 +60,7 @@ def compute_impact(
         return ImpactResult(
             entry.id, text, "changed", impact_text(entry.mc_version, text, impacts)
         )
-    ready = bool(
-        entry.zh_tw
-        and text == entry.zh_tw
-        and entry.review_status not in ("reviewed", "legacy_unknown")
-    )
+    ready = bool(entry.zh_tw and text == entry.zh_tw and entry.can_confirm)
     if not ready:
         return ImpactResult(entry.id, text)
     try:
@@ -203,10 +199,7 @@ class ReviewScopeController:
         changed = bool(entry and text and text != entry.zh_tw)
         panel.save_btn.disabled = panel._save_running or not changed
         ready = bool(
-            entry
-            and entry.zh_tw
-            and text == entry.zh_tw
-            and entry.review_status not in ("reviewed", "legacy_unknown")
+            entry and entry.zh_tw and text == entry.zh_tw and entry.can_confirm
         )
         panel.confirm_btn.visible = ready
         panel.confirm_btn.disabled = not ready or self._previewing

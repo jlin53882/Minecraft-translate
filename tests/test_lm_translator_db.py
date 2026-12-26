@@ -149,6 +149,34 @@ def test_db_hit_then_cache_then_ai_and_output_is_correct(run_env, tmp_path):
     assert book["pages"][0]["text"] == "書本譯文"  # Patchouli 也走資料庫
 
 
+def test_corrected_database_text_wins_over_a_stale_cache_entry(
+    run_env, tmp_path, monkeypatch
+):
+    """錯誤譯文已寫進資料庫與快取；更正資料庫後，重新翻譯的輸出是更正後的譯文。"""
+    inp, db_path, seen, _ = run_env
+    _seed(db_path)
+    stale = {"item.foo.db": {"src": "From Database Text", "dst": "資料庫譯文"}}
+    monkeypatch.setattr(
+        lm_translator, "get_cache_dict_ref", lambda t: stale if t == "lang" else {}
+    )
+
+    def output():
+        path = _run(inp, tmp_path) / "assets" / "foo" / "lang" / "zh_tw.json"
+        return json.loads(path.read_text(encoding="utf-8"))["item.foo.db"]
+
+    assert output() == "資料庫譯文"
+    db = TranslationDB(db_path)
+    entry_id = next(
+        r.id for r in db.list_entries("1.21.1", limit=None)[0] if r.key == "item.foo.db"
+    )
+    db.save_manual(entry_id, "更正後的譯文", propagate=False)
+    db.close()
+
+    assert output() == "更正後的譯文"
+    assert stale["item.foo.db"]["dst"] == "資料庫譯文"  # 舊快取還在，只是不會先用到
+    assert not any("item.foo.db" in batch for batch in seen["ai_batches"])
+
+
 def test_rejected_ai_candidate_stays_source_in_directory_output_and_db(
     run_env, tmp_path, monkeypatch
 ):

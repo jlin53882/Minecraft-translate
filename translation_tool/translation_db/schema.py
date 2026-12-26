@@ -90,6 +90,10 @@ SOURCE_NAMES: dict[int, str] = {
 
 BUILTIN_SOURCE_NAMES: dict[int, str] = dict(SOURCE_NAMES)
 
+# 「同文統一」批次寫入列的 checker。譯文是從另一個條目抄來的，沒有人逐筆看過這一筆，
+# 所以可以輸出，但不能當成翻譯其他條目的依據（``sql_helpers.reference_review_sql``）。
+SAME_TEXT_CHECKER = "同文統一"
+
 # 使用者在設定「來源優先順序」輸入的新名稱會成為自訂來源：代碼從這裡開始往上配發，
 # 登錄在資料庫 meta（custom_sources），寫入後不可更動、不重複使用。
 CUSTOM_SOURCE_BASE = 100
