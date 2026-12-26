@@ -4,11 +4,11 @@
 > 範圍：`app/`、`translation_tool/`、`main.py` 內所有帶 `noqa: BLE001／S110／S112` 的位置。
 > 命令列 QA 工具（`md_extract_qa.py`、`md_inject_qa.py`）的 `print` 為刻意保留，不在此表。
 
-共 **341** 項；其中 **84** 項尚未在程式碼內寫明原因（以「分類」說明處理方式）。
+共 **340** 項；其中 **83** 項尚未在程式碼內寫明原因（以「分類」說明處理方式）。
 
 | 分類 | 數量 | 意義 |
 |---|---|---|
-| 已記錄／回報 | 309 | 例外處理本身有 log、提示、回報錯誤事件或重新丟出；寬鬆捕捉是為了不中斷整批流程 |
+| 已記錄／回報 | 308 | 例外處理本身有 log、提示、回報錯誤事件或重新丟出；寬鬆捕捉是為了不中斷整批流程 |
 | UI／畫面保護 | 17 | UI 層的畫面更新、icon 快取等；失敗只影響顯示，不影響資料 |
 | 盡力而為（靜默） | 15 | 引擎層、只有 `pass`／`continue`／回傳常數；失敗不影響結果（例如進度回報、還原失敗時以原始例外為準） |
 
@@ -336,7 +336,6 @@
 | `translation_tool/utils/cache_search.py:build_index_entries` | BLE001 | 已記錄／回報 | 單筆壞資料不影響整體索引 |
 | `translation_tool/utils/cache_search_facade.py:CacheSearchFacade.is_search_index_current` | BLE001 | 已記錄／回報 | 判斷失敗就當作需要重建 |
 | `translation_tool/utils/cache_shards.py:_commit_numbered_shard` | BLE001/S110 | 盡力而為（靜默） | （未寫原因；見分類） |
-| `translation_tool/utils/cache_shards.py:_save_entries_to_active_shards` | BLE001 | 已記錄／回報 | （未寫原因；見分類） |
 | `translation_tool/utils/cancellation.py:is_cancelled` | BLE001 | 盡力而為（靜默） | 檢查函式出錯時視為未取消 |
 | `translation_tool/utils/cancellation.py:run_cancellable_blocking.run` | BLE001 | 已記錄／回報 | 交回呼叫端重新拋出 |
 | `translation_tool/utils/config_manager.py:save_config` | BLE001 | 已記錄／回報 | （未寫原因；見分類） |

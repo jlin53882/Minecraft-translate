@@ -116,7 +116,7 @@ UNEXPLAINED_NOQA_BASELINE = {
     "translation_tool/core/lm_translator_shared_loop.py": 7,
     "translation_tool/plugins/kubejs/kubejs_tooltip_extract.py": 1,
     "translation_tool/utils/cache_search.py": 1,
-    "translation_tool/utils/cache_shards.py": 2,
+    "translation_tool/utils/cache_shards.py": 1,
     "translation_tool/utils/config_manager.py": 1,
     "translation_tool/utils/jar_browser.py": 1,
     "translation_tool/utils/text_processor.py": 2,

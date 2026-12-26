@@ -1,6 +1,8 @@
 import re
 from pathlib import Path
 
+import pytest
+
 from translation_tool.utils import cache_shards, json_bytes
 
 
@@ -84,3 +86,55 @@ def test_write_json_atomic_tmp_to_target(tmp_path: Path):
     assert path.exists()
     assert not path.with_suffix(".tmp").exists()
     assert json_bytes.loads(path.read_bytes()) == {"k": {"src": "s", "dst": "d"}}
+
+
+@pytest.mark.parametrize(
+    "content", [b'{"old": {"dst": "cut', b"", b'["not", "a", "shard"]', b"\xff\xfe"]
+)
+def test_unreadable_active_shard_is_kept_and_writing_moves_on(tmp_path, content):
+    type_dir = tmp_path / "lang"
+    type_dir.mkdir()
+    (type_dir / ".active").write_text("00001", encoding="utf-8")
+    damaged = type_dir / "lang_00001.json"
+    damaged.write_bytes(content)
+    (type_dir / "lang_00002.json").write_bytes(content)
+
+    _save_new_entry(type_dir)
+
+    assert damaged.read_bytes() == content
+    assert (type_dir / "lang_00002.json").read_bytes() == content
+    assert json_bytes.loads((type_dir / "lang_00003.json").read_bytes()) == {
+        "new": {"dst": "新"}
+    }
+
+
+def test_shard_locked_by_another_program_is_not_replaced(tmp_path, monkeypatch):
+    type_dir = tmp_path / "lang"
+    type_dir.mkdir()
+    (type_dir / ".active").write_text("00001", encoding="utf-8")
+    shard = type_dir / "lang_00001.json"
+    before = json_bytes.dumps({"old": {"dst": "舊"}})
+    shard.write_bytes(before)
+    read_bytes = Path.read_bytes
+
+    def locked(self):
+        if self == shard:
+            raise PermissionError(13, "in use")
+        return read_bytes(self)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_bytes", locked)
+        _save_new_entry(type_dir)
+
+    assert shard.read_bytes() == before
+    assert (type_dir / "lang_00002.json").is_file()
+
+
+def _save_new_entry(type_dir: Path) -> None:
+    cache_shards._save_entries_to_active_shards(
+        type_dir=type_dir,
+        cache_type="lang",
+        entries={"new": {"dst": "新"}},
+        rolling_shard_size=10,
+        active_shard_file=".active",
+    )

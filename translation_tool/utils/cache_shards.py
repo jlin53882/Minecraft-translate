@@ -361,14 +361,24 @@ def _save_entries_to_active_shards(
             old_bytes: bytes | None = None
             try:
                 old_bytes = save_path.read_bytes()
-                old_data = json_bytes.loads(old_bytes)
-                if isinstance(old_data, dict):
-                    current_data = old_data
+                current_data = json_bytes.loads(old_bytes)
+                if not isinstance(current_data, dict):
+                    raise ValueError("分片內容不是物件")  # noqa: TRY004
             except FileNotFoundError:
                 current_data = {}
-            except Exception as e:  # noqa: BLE001
+            except (OSError, ValueError) as e:
+                # 讀不出來不代表沒有內容（可能只是暫時被其他程式鎖住）；原檔不動，改寫下一片。
                 if logger:
-                    logger.warning(f"⚠️ 讀取舊分片失敗，將以空白分片續寫: {e!r}")
+                    logger.warning(
+                        f"⚠️ 讀取舊分片失敗，保留 {save_path.name} 並改寫下一片: {e!r}"
+                    )
+                _advance_active_pointer_locked(
+                    type_dir=type_dir,
+                    cache_type=cache_type,
+                    active_shard_file=active_shard_file,
+                    logger=logger,
+                )
+                continue
 
             if len(current_data) >= rolling_shard_size:
                 _rotate_shard_if_needed_locked(
