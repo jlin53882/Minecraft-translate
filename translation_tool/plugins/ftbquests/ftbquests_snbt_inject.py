@@ -18,6 +18,7 @@ import ftb_snbt_lib as snbt
 from ftb_snbt_lib.tag import Compound  # 避免跟 typing.List 混淆
 from ftb_snbt_lib.tag import List as SnbtList
 
+from .ftbquests_json5 import JSON5_SUFFIX, read_json5_lang, write_json5_lang
 from .ftbquests_snbt_extractor import (
     merge_translated_lines,
     walk_snbt_file_tolerant,
@@ -29,13 +30,18 @@ def _read_snbt(path: str) -> Compound | None:
 
     回寫會以 ``snbt.dumps`` 重寫整個輸出檔，所以容錯讀取後輸出的檔案括號是平衡的。
     """
+    if path.lower().endswith(JSON5_SUFFIX):
+        return read_json5_lang(path) if os.path.exists(path) else None
     data, _dropped = walk_snbt_file_tolerant(path)
     return data
 
 
 def _write_snbt(path: str, root: Compound) -> None:
-    """寫入 SNBT 檔案。"""
+    """寫入 SNBT 檔案；JSON5 語系檔以一般 JSON 寫出。"""
     os.makedirs(os.path.dirname(path), exist_ok=True)
+    if path.lower().endswith(JSON5_SUFFIX):
+        write_json5_lang(path, root)
+        return
     with open(path, "w", encoding="utf-8") as f:
         f.write(snbt.dumps(root))
 

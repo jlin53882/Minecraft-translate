@@ -145,3 +145,13 @@ def test_quest_extractor_preserves_description_slot_identity():
         "chapters/a.snbt|id:AB|description[0]": "First",
         "chapters/a.snbt|id:AB|description[3]": "Fourth",
     }
+
+
+def test_a_list_line_holding_several_lines_gets_all_of_them_back():
+    template = [snbt.String(line) for line in ("a\n\nb", "{image:x}", "c")]
+    merge = ftbquests_snbt_extractor.merge_translated_lines
+    assert merge(template, ["甲", "", "乙", "丙"]) == ["甲\n\n乙", "{image:x}", "丙"]
+    # 行數對不上時整段保留原文，不把譯文放進錯的位置
+    assert merge(template, ["甲", "丙"]) == ["a\n\nb", "{image:x}", "c"]
+    # 逐格提供的清單照原位放回
+    assert merge(template, ["甲\n乙", "丙"]) == ["甲\n乙", "{image:x}", "丙"]

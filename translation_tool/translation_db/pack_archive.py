@@ -2,7 +2,7 @@
 
 模組包掃描（:func:`pack_sources.scan_pack_sources`）以磁碟目錄為單位。翻譯 ZIP 若是
 整個模組包的壓縮檔（內含 ``kubejs``、``config/ftbquests/quests``），這裡只把掃描會讀的
-檔案（``.js``／``.json``／``.snbt``）寫到暫存目錄，之後沿用同一套探索與解析，不另寫
+檔案（``.js``／``.json``／``.json5``／``.snbt``）寫到暫存目錄，之後沿用同一套探索與解析，不另寫
 第二套 ZIP 解析器。
 
 安全邊界：路徑逸出、絕對路徑、符號連結一律略過並回報；每個成員與整個 ZIP 都有解壓縮
@@ -25,7 +25,7 @@ from translation_tool.utils.zip_safety import (
     read_limited,
 )
 
-PACK_SUFFIXES = frozenset({".js", ".json", ".snbt"})
+PACK_SUFFIXES = frozenset({".js", ".json", ".json5", ".snbt"})
 _MAX_WRAPPER_DEPTH = 4
 
 

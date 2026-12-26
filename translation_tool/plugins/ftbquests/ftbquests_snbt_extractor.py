@@ -9,6 +9,7 @@
 import json
 import os
 import re
+from itertools import islice
 from typing import Any
 
 import ftb_snbt_lib as snbt
@@ -61,6 +62,7 @@ def is_extractable_line(s: str) -> bool:
 def merge_translated_lines(template: list[Any], parts: list[str]) -> list[str]:
     """把翻譯後的各行放回模板清單中「可抽取」的位置，其餘行（空行、圖片、換頁、引用）原樣保留。
 
+    清單的一格本身可以含換行；抽取時各格以換行接成一段，這裡依每格原本的行數分回去。
     ``parts`` 行數必須與可抽取行數相同；不一致時保留原模板，避免翻譯服務的
     換行差異意外刪除空白、圖片或頁面結構。
     """
@@ -72,7 +74,12 @@ def merge_translated_lines(template: list[Any], parts: list[str]) -> list[str]:
     merged: list[str] = [str(e) for e in template]
     if not slots:
         return merged
-    if len(parts) != len(slots):
+    heights = [merged[slot].count("\n") + 1 for slot in slots]
+    lines = "\n".join(parts).split("\n")
+    if len(lines) == sum(heights):
+        rest = iter(lines)
+        parts = ["\n".join(islice(rest, height)) for height in heights]
+    elif len(parts) != len(slots) or len(lines) == len(parts):
         return merged
     for slot, part in zip(slots, parts):
         merged[slot] = part
