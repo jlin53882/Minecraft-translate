@@ -44,8 +44,12 @@ from translation_tool.translation_db.smart_review import (
 from translation_tool.translation_db.smart_review import (
     SMART_REVIEW_MAX_BATCH_SIZE as _SMART_REVIEW_MAX_BATCH_SIZE,
 )
-from translation_tool.translation_db.smart_review_history import SmartReviewHistoryStore
+from translation_tool.translation_db.smart_review_history import (
+    REUSE_MAX_RUNS,
+    SmartReviewHistoryStore,
+)
 from translation_tool.translation_db.smart_review_planner import (
+    ReuseTargets,
     SmartReviewPlan,
     SmartReviewPlanInput,
     SmartReviewPlanMode,
@@ -155,24 +159,30 @@ def preview_moddb_smart_review_from_path(
 
 def _load_preview_history(
     db_path: str | Path,
-    version: str | None,
+    snapshots: list[SmartReviewSnapshot],
+    plan_input: SmartReviewPlanInput,
     *,
-    use_recent_history: bool,
     notify: Callable[[str], None],
 ) -> tuple[int, list[dict[str, Any]]]:
     """讀取快速預估所需的同版本 bounded history。"""
-    if not use_recent_history:
+    if not plan_input.use_recent_history:
         return 0, []
     history = SmartReviewHistoryStore(db_path)
 
     def history_progress(run_count: int, candidate_count: int) -> None:
         notify(
-            f"正在讀取第 {run_count}/2 份歷史 JSON…已讀取 {candidate_count:,} 筆候選。"
+            f"正在讀取第 {run_count} 份歷史 JSON…已讀取 {candidate_count:,} 筆候選。"
         )
 
     return history.recent_candidate_payloads(
-        max_runs=2,
-        version=version,
+        max_runs=REUSE_MAX_RUNS,
+        version=plan_input.version,
+        targets=ReuseTargets(
+            snapshots,
+            provider=plan_input.provider,
+            model=plan_input.model,
+            include_context=False,
+        ),
         progress=history_progress,
     )
 
@@ -249,13 +259,11 @@ def preview_moddb_smart_review_plan_from_path(
         snapshots = db.smart_review_candidates(
             **plan_input.candidate_kwargs(include_context=False)
         )
-        notify(
-            f"已讀取目前候選 {len(snapshots):,} 筆，正在讀取目前版本最近兩份歷史 JSON…"
-        )
+        notify(f"已讀取目前候選 {len(snapshots):,} 筆，正在讀取目前版本的歷史 JSON…")
         consulted, historical = _load_preview_history(
             db.path,
-            version,
-            use_recent_history=plan_input.use_recent_history,
+            snapshots,
+            plan_input,
             notify=notify,
         )
         notify(

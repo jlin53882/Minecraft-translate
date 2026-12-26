@@ -57,6 +57,7 @@ from translation_tool.translation_db.smart_review_history_query import HistoryQu
 from translation_tool.translation_db.smart_review_history_recovery import (
     HistoryRecovery,
 )
+from translation_tool.translation_db.smart_review_planner import ReuseTargets
 from translation_tool.translation_db.smart_review_rules import (
     smart_review_rules_fingerprint,
 )
@@ -66,6 +67,17 @@ from translation_tool.translation_db.smart_review_status import (
     SmartReviewStatus,
 )
 from translation_tool.utils.config_manager import get_smart_review_settings
+
+# 新批次重用歷史時最多往回讀幾次校對、幾筆候選；條目都找到結果時會提早停止
+REUSE_MAX_RUNS = 20
+REUSE_MAX_CANDIDATES = 200_000
+
+
+def _run_version(payload: Mapping[str, Any]) -> str:
+    """批次紀錄的遊戲版本；範圍內沒有時用舊欄位。"""
+    scope = payload.get("scope")
+    scoped = scope.get("version") if isinstance(scope, dict) else None
+    return str(scoped or payload.get("scope_version") or payload.get("version") or "")
 
 
 def history_directory_for_db(db_path: str | Path) -> Path:
@@ -579,6 +591,7 @@ class SmartReviewHistoryStore:
         *,
         max_runs: int = 2,
         version: str | None = None,
+        targets: ReuseTargets | None = None,
         progress: Callable[[int, int], None] | None = None,
     ) -> tuple[int, list[dict[str, Any]]]:
         """讀取最近最多 ``max_runs`` 份可解析 manifest 的候選。
@@ -586,12 +599,15 @@ class SmartReviewHistoryStore:
         排序使用與歷史頁相同的 ``started_at``／mtime／run_id。損壞檔案只會
         被略過，不會佔用「最近兩份」的額度；指定 ``version`` 時，其他版本
         也不會佔用額度。SQLite 舊批次不在此查詢範圍。
+
+        指定 ``targets`` 時只回傳要找的條目，全部找到可重用的結果，或已讀超過
+        ``REUSE_MAX_CANDIDATES`` 筆時提早停止。
         """
         bounded = max(0, int(max_runs))
         if bounded == 0:
             return 0, []
         self.recover_abandoned_runs()
-        consulted = 0
+        consulted = read = 0
         candidates: list[dict[str, Any]] = []
         version_filter = str(version).strip() if version else None
         # 這是唯讀查詢；recovery 已在上方完成，不能讓讀取 10 萬筆歷史候選
@@ -604,18 +620,7 @@ class SmartReviewHistoryStore:
                         continue
                 except (OSError, ValueError, TypeError, KeyError):
                     continue
-                scope = payload.get("scope")
-                if isinstance(scope, dict):
-                    payload_version = (
-                        scope.get("version")
-                        or payload.get("scope_version")
-                        or payload.get("version")
-                    )
-                else:
-                    payload_version = payload.get("scope_version") or payload.get(
-                        "version"
-                    )
-                if version_filter and str(payload_version or "") != version_filter:
+                if version_filter and _run_version(payload) != version_filter:
                     continue
                 consulted += 1
                 for item in self.repository.candidate_items_unlocked(
@@ -623,15 +628,20 @@ class SmartReviewHistoryStore:
                 ):
                     if not isinstance(item, dict):
                         continue
+                    read += 1
                     parsed_item = dict(item)
                     parsed_item["run_id"] = str(payload.get("id") or path.stem)
                     parsed_item["_history_provider"] = payload.get("provider")
                     parsed_item["_history_model"] = payload.get("model")
                     parsed_item["_history_rules"] = payload.get("rules_fingerprint")
-                    candidates.append(parsed_item)
+                    if targets is None or targets.accept(parsed_item):
+                        candidates.append(parsed_item)
                 if progress is not None:
                     progress(consulted, len(candidates))
-                if consulted >= bounded:
+                if consulted >= bounded or (
+                    targets is not None
+                    and (targets.done or read >= REUSE_MAX_CANDIDATES)
+                ):
                     break
         return consulted, candidates
 

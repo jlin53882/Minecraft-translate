@@ -413,10 +413,10 @@ class SmartReviewRunPlanningMixin:
         self._plan_debounce.call(self._refresh_plan_preview)
 
     def _build_history_controls(self) -> None:
-        """建立新批次的最近兩批重用與執行前規劃控制項。"""
+        """建立新批次的歷史重用與執行前規劃控制項。"""
         self._plan_preview_result: dict[str, Any] | None = None
         self.use_recent_history = ft.Switch(
-            label="讀取最近 2 次智慧校對狀態",
+            label="沿用先前的智慧校對結果",
             value=True,
             on_change=lambda _e: self._refresh_plan_preview(),
         )
@@ -484,7 +484,7 @@ class SmartReviewRunPlanningMixin:
         )
 
     def _set_plan_preview_loading(self) -> None:
-        self.plan_preview_text.value = "正在讀取候選與目前版本最近兩份歷史 JSON…"
+        self.plan_preview_text.value = "正在讀取候選與目前版本的歷史 JSON…"
         self.plan_preview_text.color = C.MUTED
         self.plan_progress_bar.value = None
         self.plan_progress_bar.visible = True
