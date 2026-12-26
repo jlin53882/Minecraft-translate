@@ -154,8 +154,7 @@ uv run ruff check <變更的檔案>
 uv run ruff format --check <變更的檔案>
 ```
 
-- CI（[`.github/workflows/ci.yml`](.github/workflows/ci.yml)）的 `test` 彙整六組平行測試結果。分組由 [tools/ci_pytest.py](tools/ci_pytest.py) 決定，包含資料庫（`database`）、品質與格式（`quality`）、模組資料庫介面（`moddb`）、共用介面與流程（`ui`）、翻譯包（`packs`）及核心與其餘測試（`core`）。新檔案未符合分類時歸入 `core`，這組也檢查產生的文件。
-- 單跑一組可用 `uv run --frozen python -m pytest -p tools.ci_pytest --ci-group quality -q --durations=10`。本機執行 `uv run pytest -q` 會跑完整測試。
+- [CI](.github/workflows/ci.yml) 的 `test` 彙整六組平行測試。新增測試、單跑一組、檢查分組及排查超時的步驟見 [CI 測試維護](docs/contributing/testing.md#ci-測試維護)。
 - `lint` 只對 PR 變更的 Python 檔跑 `ruff check` 與 `ruff format --check`。
 - 新增或修改的程式請搭配測試；翻譯引擎的行為變更需有「修正前會失敗」的回歸測試。
 - ruff 規則設定在 `pyproject.toml` 的 `[tool.ruff]`；目前沒有型別檢查。

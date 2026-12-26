@@ -88,6 +88,9 @@ def pytest_addoption(parser):
 def pytest_collection_modifyitems(config, items):
     """沿用 pytest 的實際收集結果，保留參數化測試及原有順序。"""
     group = config.getoption("--ci-group")
+    if group == "core":
+        # 分組自測也要能發現其他組別的遺漏，保留本次收集在篩選前的清單。
+        config._ci_unfiltered_items = items.copy()
     selected, deselected = [], []
     for item in items:
         if group_for(item.path) == group:

@@ -9,7 +9,10 @@ from tools.ci_pytest import GROUPS, group_for, pytest_collection_modifyitems
 
 def test_ci_groups_cover_collection_once(request):
     # 對本次實際收集的項目逐組套用外掛，同時檢查漏跑及重複執行。
-    original = request.session.items
+    if request.config.pluginmanager.hasplugin("tools.ci_pytest"):
+        original = request.config._ci_unfiltered_items
+    else:
+        original = request.session.items
     combined = []
     for group in GROUPS:
         config = Mock()

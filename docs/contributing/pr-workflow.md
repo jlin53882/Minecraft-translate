@@ -109,6 +109,8 @@ Set-Content -Path "$env:TEMP\release-notes.md" -Value @"
 
 ## 3) CI / Actions 監看（常用）
 
+分組重現、漏測核對及計時異常排查見 [CI 測試維護](testing.md#ci-測試維護)。
+
 ```powershell
 & "C:\Program Files\GitHub CLI\gh.exe" run list --limit 20
 & "C:\Program Files\GitHub CLI\gh.exe" run view <run-id> --log

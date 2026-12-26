@@ -62,6 +62,60 @@ uv run --isolated python -m pytest -m "not slow"     # 排除 slow marker 的測
 uv run --isolated python -m pytest -x                 # 遇錯即停
 ```
 
+## CI 測試維護
+
+[CI 工作流程](../../.github/workflows/ci.yml) 在 PR 和推送至 `main` 時執行。同一個 PR 有新提交時，請查看最新提交的結果，舊一輪可能已取消。
+
+### 找出失敗的測試組
+
+先看 `plan` 能否產生矩陣，再打開失敗的 `pytest` 工作，從 `Run tests` 複製完整測試名稱（含參數）。一組失敗時，其餘組仍會跑完。`test` 彙整分組結果，並要求 `plan` 成功。
+
+| 組別 | 負責範圍 | 測試檔案範例 |
+| --- | --- | --- |
+| `database` | 資料庫查詢、版本、條目 | `tests/test_translation_db_core.py` |
+| `quality` | 智慧校對、品質篩選、格式與參數預覽 | `tests/test_printf_mapping_panel.py` |
+| `moddb` | 模組資料庫介面、掃描與輸出保護 | `tests/test_moddb_unavailable_output.py` |
+| `ui` | 共用介面、設定與操作流程 | `tests/test_pipeline_one_click_dialog_behavior.py` |
+| `packs` | 資源包、合併、部署與檔案格式 | `tests/test_overlay_managed_deploy.py` |
+| `core` | 翻譯引擎、共用工具及其餘測試 | `tests/test_ci_pytest.py` |
+
+`core` 也負責產生文件的一致性與連結檢查。若 `test` 通過但 CI 仍失敗，請分別查看 Java 17／21 格式對照、Java 21 工作中的 Hypothesis、PR 的 `lint` 及套件稽核 `audit`。稽核失敗時，先比對鎖定版本、公告編號與主分支結果，再查修正版及實際使用範圍。相同公告仍需追蹤。
+
+### 在本機重現
+
+在專案根目錄執行。對照 CI 時使用 Python 3.12、Node.js 22 和可匯入的 Tkinter。Java 對照測試的完整設定見[格式檢查說明](../developer-guide/minecraft-format.md)。
+
+```powershell
+uv sync --frozen --all-groups
+# 單一失敗案例
+uv run --frozen python -m pytest -q "tests/test_moddb_unavailable_output.py::test_merge_stops_and_keeps_the_previous_output[busy]"
+# 整組重現，將 moddb 換成上表的組別名稱
+uv run --frozen python -m pytest -p tools.ci_pytest --ci-group moddb -q --durations=10
+# 完整收集與全套執行
+uv run --frozen python -m pytest --collect-only -q
+uv run --frozen python -m pytest -q
+```
+
+單組輸出中的 `deselected` 是分給其他組或被篩選掉的案例。`skipped` 是已選取但略過的案例，加上 `-rs` 可查看原因。單跑通過而整組失敗時，先檢查測試順序、共用快取、暫存檔與尚未釋放的連線。
+
+### 新增、移動或重新分組
+
+1. 新增符合 pytest 收集規則的測試檔。[分組程式](../../tools/ci_pytest.py) 取檔名去掉 `test_` 與副檔名，依 `PREFIXES` 順序採用第一個符合的前綴。其餘名稱含 `_view` 或 `dialog` 時歸入 `ui`，最後才歸入 `core`。同一檔案的參數化案例都在同一組。
+2. 先確認新測試能被收集，再指定預期組別和檔案執行 `--collect-only`。若結果為零，檢查名稱與前綴順序。增加組別時同步更新分組規則、[分組測試](../../tests/test_ci_pytest.py) 的範例及上表。矩陣直接讀取 `GROUPS`，毋須另列檔名清單。調整 `core` 名稱時也要同步更新工作流程中的文件檢查條件。
+3. 以下兩行指令分別列出矩陣及執行全套測試。CI 的 `core` 組會保留分組前的完整清單，分組自測逐組重播選取過程，核對每個案例恰好出現一次。若在本機指定單一檔案，則只能核對那個檔案。
+
+```powershell
+uv run --frozen python tools/ci_pytest.py
+uv run --frozen python -m pytest -q
+```
+
+### 排查效能與計時失敗
+
+- 先比較數次相同環境下的 `--durations=10`。分清楚等待 runner、安裝、收集與案例執行的時間。若同一組經常最晚完成，優先檢查慢案例，再考慮依功能移動整批測試。以 `plan` 開始至 `test` 結束衡量等待時間，另計所有 runner 的總用量。
+- 長文字面板每次用 3,000 個參數建立新面板，量三次首次展開。每次都核對呈現內容，中位數須小於一秒。失敗時查看三次量測、單跑與整組的差異，並檢查是否提前建立元件或重複繪製。
+- SQLite 鎖定案例使用測試資料庫和真實連線。`_shorten_sqlite_wait` 只把指定測試的 SQLite 鎖定等待縮短為 50 毫秒，與應用層重試分開。檢查取消、保留舊成品及檢查點、解鎖後重跑等結果。驗證等待解鎖成功的案例保留預設等待時間。
+- 提交分組或計時變更前，重跑受影響組別，確認最新提交的所有分組與 `test` 都成功。修改文件後執行 `uv run --frozen python tools/check_doc_links.py`。
+
 ## Bug regression workflow
 
 遇到 production bug 時，依下列順序建立可維護的證據：
