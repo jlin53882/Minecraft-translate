@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-import orjson as json
+from translation_tool.utils import json_bytes
 
 from ..utils.config_manager import load_config
 from ..utils.text_processor import apply_replace_rules, recursive_translate_dict
@@ -40,7 +40,7 @@ def _patch_localized_content_json(
         output_dir,
         recursive_translate_dict_fn=recursive_translate_dict,
         quarantine_copy_fn=quarantine_copy,
-        json_module=json,
+        json_module=json_bytes,
     )
 
 
@@ -79,7 +79,7 @@ def _process_content_or_copy_file(
         quarantine_copy_fn=quarantine_copy,
         normalize_patchouli_book_root_fn=normalize_patchouli_book_root,
         patch_localized_content_json_fn=_patch_localized_content_json,
-        json_module=json,
+        json_module=json_bytes,
         patchouli_output_dir=patchouli_output_dir,
         other_output_dir=other_output_dir,
         errordata_dir=errordata_dir,
@@ -101,7 +101,7 @@ def export_filtered_pending(pending_root: str, output_root: str, min_count: int)
         pending_root,
         output_root,
         min_count,
-        json_module=json,
+        json_module=json_bytes,
     )
 
 

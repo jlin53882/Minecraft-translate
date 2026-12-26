@@ -10,7 +10,7 @@ import os
 import zipfile
 from typing import Any
 
-import orjson as json
+from translation_tool.utils import json_bytes
 
 from ..utils.config_manager import load_config
 from ..utils.file_replace import replace_with_retry
@@ -73,8 +73,7 @@ def _read_json_from_zip(zf: zipfile.ZipFile, path: str) -> dict[str, Any]:
         return {}
 
     try:
-        # 使用 orjson (你 alias 為 json) 解析
-        return json.loads(cleaned_text)
+        return json_bytes.loads(cleaned_text)
     except Exception as e:
         # 如果失敗，檢查是否為未轉義控制字元問題，嘗試清理後重試
         err_msg = str(e).lower()
@@ -91,7 +90,7 @@ def _read_json_from_zip(zf: zipfile.ZipFile, path: str) -> dict[str, Any]:
                 cleaned_text,
             )
             try:
-                return json.loads(cleaned2)
+                return json_bytes.loads(cleaned2)
             except Exception as inner_e:
                 # 清理後仍然失敗，進入 quarantine 流程
                 raise RuntimeError(f"無法讀取 ZIP 內 JSON 檔案: {path}") from inner_e

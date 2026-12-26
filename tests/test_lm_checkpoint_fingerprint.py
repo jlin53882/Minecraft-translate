@@ -5,9 +5,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-import orjson
-
 from translation_tool.core import lm_translator
+from translation_tool.utils import json_bytes
 
 
 def _setup(tmp_path: Path, monkeypatch, name: str, n: int):
@@ -16,7 +15,7 @@ def _setup(tmp_path: Path, monkeypatch, name: str, n: int):
     lang_file = input_root / "assets" / "demo" / "lang" / "en_us.json"
     lang_file.parent.mkdir(parents=True, exist_ok=True)
     data = {f"k{i}": f"{name} text {i}" for i in range(n)}
-    lang_file.write_bytes(orjson.dumps(data))
+    lang_file.write_bytes(json_bytes.dumps(data))
     items = [
         {
             "file": str(lang_file),
@@ -56,7 +55,7 @@ def _run(input_root: Path, out_root: Path) -> dict:
     outputs = list(out_root.rglob("*.json"))
     outputs = [p for p in outputs if p.name != "translation_map.json"]
     assert len(outputs) == 1
-    return orjson.loads(outputs[0].read_bytes())
+    return json_bytes.loads(outputs[0].read_bytes())
 
 
 def test_fingerprint_depends_on_source_and_content(tmp_path):

@@ -12,8 +12,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-import orjson as json
-
+from translation_tool.utils import json_bytes
 from translation_tool.utils.log_unit import log_warning
 
 log = logging.getLogger(__name__)
@@ -74,7 +73,7 @@ def build_cache_overview(
             active_path = get_active_shard_path(cache_type)
             active_exists = active_path.exists()
             if active_exists:
-                active_data = json.loads(active_path.read_bytes())
+                active_data = json_bytes.loads(active_path.read_bytes())
                 if isinstance(active_data, dict):
                     active_entries = len(active_data)
         except Exception as exc:  # noqa: BLE001 - 讀取失敗不中斷總覽，但要留下紀錄

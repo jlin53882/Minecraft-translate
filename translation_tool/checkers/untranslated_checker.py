@@ -11,7 +11,7 @@ import os
 from collections.abc import Generator
 from typing import Any
 
-import orjson as json
+from translation_tool.utils import json_bytes
 
 log = logging.getLogger(__name__)
 
@@ -53,7 +53,7 @@ def check_untranslated_generator(
             tw_file_path = os.path.join(zh_tw_dir, rel_path)
 
             with open(en_file_path, "rb") as f:
-                en_data = json.loads(f.read())
+                en_data = json_bytes.loads(f.read())
 
             if not os.path.exists(tw_file_path):
                 yield {
@@ -63,13 +63,13 @@ def check_untranslated_generator(
                 output_path = os.path.join(output_dir, rel_path)
                 os.makedirs(os.path.dirname(output_path), exist_ok=True)
                 with open(output_path, "wb") as f:
-                    f.write(json.dumps(en_data, option=json.OPT_INDENT_2))
+                    f.write(json_bytes.dumps(en_data))
                 total_untranslated_keys += len(en_data)
                 files_with_missing += 1
                 continue
 
             with open(tw_file_path, "rb") as f:
-                tw_data = json.loads(f.read())
+                tw_data = json_bytes.loads(f.read())
 
             untranslated_keys = en_data.keys() - tw_data.keys()
 
@@ -81,7 +81,7 @@ def check_untranslated_generator(
                 output_path = os.path.join(output_dir, rel_path)
                 os.makedirs(os.path.dirname(output_path), exist_ok=True)
                 with open(output_path, "wb") as f:
-                    f.write(json.dumps(report, option=json.OPT_INDENT_2))
+                    f.write(json_bytes.dumps(report))
 
                 yield {
                     "progress": progress,

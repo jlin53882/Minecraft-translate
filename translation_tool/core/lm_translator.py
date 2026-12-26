@@ -15,8 +15,6 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
-import orjson as json
-
 import translation_tool.utils.cache_manager as _cache_manager
 from translation_tool.core.guide_translation import (
     finish_guide_item,
@@ -79,6 +77,7 @@ from translation_tool.core.translation_path_writer import (
 )
 from translation_tool.translation_db import DbSettings
 from translation_tool.translation_db.run_progress import RunProgress
+from translation_tool.utils import json_bytes
 from translation_tool.utils.app_paths import get_data_root
 from translation_tool.utils.cache_manager import (
     get_cache_dict_ref,
@@ -358,9 +357,8 @@ def _write_directory_outputs(
         dst = out_root / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
         dst.write_bytes(
-            json.dumps(
+            json_bytes.dumps(
                 file_cache[file_name],
-                option=json.OPT_INDENT_2 | json.OPT_NON_STR_KEYS,
             )
         )
 
@@ -490,13 +488,12 @@ def _write_directory_previews(
     cache_hit_preview_path = out_root / "_dry_run_cache_hit_preview.json"
     plan_path = out_root / "_dry_run_batch_plan.json"
     preview_path.write_bytes(
-        json.dumps(
+        json_bytes.dumps(
             [strip_runtime_context(item) for item in items_to_translate],
-            option=json.OPT_INDENT_2 | json.OPT_NON_STR_KEYS,
         )
     )
     cache_hit_preview_path.write_bytes(
-        json.dumps(
+        json_bytes.dumps(
             [
                 {
                     "file": item.get("file"),
@@ -507,16 +504,14 @@ def _write_directory_previews(
                 }
                 for item in cached_items
             ],
-            option=json.OPT_INDENT_2 | json.OPT_NON_STR_KEYS,
         )
     )
     plan_path.write_bytes(
-        json.dumps(
+        json_bytes.dumps(
             {
                 "items_to_translate": len(items_to_translate),
                 "planned_batches": planned_batches,
             },
-            option=json.OPT_INDENT_2,
         )
     )
     log_info(
@@ -756,9 +751,8 @@ def _run_directory_translation(
     if translation_log:
         table_path = out_root / "translation_map.json"
         table_path.write_bytes(
-            json.dumps(
+            json_bytes.dumps(
                 translation_log,
-                option=json.OPT_INDENT_2 | json.OPT_NON_STR_KEYS,
             )
         )
 

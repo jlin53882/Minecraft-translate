@@ -13,7 +13,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-import orjson as json
+from translation_tool.utils import json_bytes
 
 
 def _lock_file_fd(lock_fd: int) -> None:
@@ -54,7 +54,7 @@ def _write_json_atomic(path: Path, data: dict[str, Any]):
     path.parent.mkdir(parents=True, exist_ok=True)
 
     # 寫入暫存檔
-    tmp_path.write_bytes(json.dumps(data, option=json.OPT_INDENT_2))
+    tmp_path.write_bytes(json_bytes.dumps(data))
 
     # 確保資料寫入磁碟（Windows 使用 FlushFileBuffers）
     with open(tmp_path, "r+b") as f:
@@ -92,7 +92,7 @@ def _shard_lock(type_dir: Path, active_shard_file: str) -> Iterator[None]:
 def _read_shard_order(type_dir: Path) -> dict[str, int]:
     """讀取分片寫入序號；檔案不存在或損毀時視為沒有紀錄。"""
     try:
-        raw = json.loads((type_dir / SHARD_ORDER_FILE).read_bytes())
+        raw = json_bytes.loads((type_dir / SHARD_ORDER_FILE).read_bytes())
     except FileNotFoundError:
         return {}
     except Exception:
@@ -361,7 +361,7 @@ def _save_entries_to_active_shards(
             old_bytes: bytes | None = None
             try:
                 old_bytes = save_path.read_bytes()
-                old_data = json.loads(old_bytes)
+                old_data = json_bytes.loads(old_bytes)
                 if isinstance(old_data, dict):
                     current_data = old_data
             except FileNotFoundError:

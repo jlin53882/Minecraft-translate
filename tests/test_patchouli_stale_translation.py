@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import orjson
 import pytest
 
 from translation_tool.core import lang_merge_content, lang_merge_pipeline, lang_merger
@@ -13,6 +12,7 @@ from translation_tool.core.patchouli_compat import (
     find_patchouli_marker_issue,
     find_patchouli_mismatch,
 )
+from translation_tool.utils import json_bytes
 
 NEW_ITEM = "laserio:card_item[laserio:card_transfer_mode=0b]"
 OLD_ITEM = "laserio:card_item{channel:0b,mode:0b,sneaky:-1b}"
@@ -98,7 +98,7 @@ def _tag(value, _rules):
 
 def _write(path: Path, data: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(orjson.dumps(data))
+    path.write_bytes(json_bytes.dumps(data))
 
 
 def _merge(monkeypatch, tmp_path: Path, files: dict[str, dict]) -> Path:
@@ -247,7 +247,7 @@ def test_marker_mismatch_in_lm_output_is_warned_not_dropped(tmp_path, monkeypatc
     src_dir.mkdir(parents=True)
     src = src_dir / "e.json"
     en = _entry(_spotlight(NEW_ITEM, "Hi$(br)there"))
-    src.write_bytes(orjson.dumps(en))
+    src.write_bytes(json_bytes.dumps(en))
     warnings: list[str] = []
     monkeypatch.setattr(lm_translator, "log_warning", warnings.append)
 

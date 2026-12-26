@@ -10,8 +10,6 @@ from collections.abc import Generator
 from pathlib import Path
 from typing import Any
 
-import orjson as json
-
 from translation_tool.core.guide_translation import (
     GuidePath,
     find_guide_files,
@@ -27,6 +25,7 @@ from translation_tool.core.translatable_extractor import (
     is_advancement_file,
     is_lang_file,
 )
+from translation_tool.utils import json_bytes
 from translation_tool.utils.bounded_executor import bounded_as_completed
 from translation_tool.utils.cancellation import raise_if_cancelled
 from translation_tool.utils.ui_mirror import ContextThreadPoolExecutor
@@ -96,7 +95,7 @@ def extract_items_parallel(
             if f.suffix.lower() == ".lang":
                 data = parse_lang_text(f.read_text(encoding="utf-8-sig"))
             else:
-                data = json.loads(f.read_bytes())
+                data = json_bytes.loads(f.read_bytes())
             raise_if_cancelled()
 
             # Advancement 必須優先於 Lang。路徑內即使出現名為 ``lang`` 的

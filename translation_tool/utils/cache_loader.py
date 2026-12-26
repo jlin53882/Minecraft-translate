@@ -10,8 +10,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
-import orjson as json
-
+from translation_tool.utils import json_bytes
 from translation_tool.utils.bounded_executor import bounded_as_completed
 from translation_tool.utils.cache_shards import list_shards_oldest_first
 from translation_tool.utils.ui_mirror import ContextThreadPoolExecutor
@@ -29,7 +28,7 @@ def load_shard_file(path: Path) -> dict[str, Any]:
         if file_size == 0:
             logger.warning(f"空 shard 檔案（將跳過）: {path}")
             return {}
-        data = json.loads(path.read_bytes())
+        data = json_bytes.loads(path.read_bytes())
         return data if isinstance(data, dict) else {}
     except Exception as e:  # noqa: BLE001 載入失敗不應中斷其他分片
         logger.warning(f"載入分片失敗 {path}: {e!r}")

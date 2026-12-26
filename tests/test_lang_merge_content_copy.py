@@ -17,6 +17,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from translation_tool.utils import json_bytes  # noqa: E402
+
 
 class TestProcessContentOrCopyFileImpl:
     """測試 process_content_or_copy_file_impl 函式。"""
@@ -377,18 +379,18 @@ class TestJsonModuleHandling:
 
     def test_json_loads_with_fallback(self):
         """測試 JSON 解析失敗時的 fallback 行為。"""
-        import orjson
+        from translation_tool.utils import json_bytes
 
         valid_json = '{"key": "value"}'
         invalid_json = "not valid json"
 
         # 有效的 JSON
-        result = orjson.loads(valid_json.encode("utf-8"))
+        result = json_bytes.loads(valid_json.encode("utf-8"))
         assert result == {"key": "value"}
 
         # 無效的 JSON 會拋出異常
-        with pytest.raises(orjson.JSONDecodeError):
-            orjson.loads(invalid_json.encode("utf-8"))
+        with pytest.raises(json_bytes.JSONDecodeError):
+            json_bytes.loads(invalid_json.encode("utf-8"))
 
 
 class TestPatchouliIncrementalOutput:
@@ -768,8 +770,6 @@ class TestPatchouliEffectivenessAllNames:
         """驗證傳入 all_names 時，不呼叫 reader.list_all()。"""
         from unittest.mock import MagicMock
 
-        import orjson
-
         from translation_tool.core.lang_merge_content_copy import (
             _compute_patchouli_lang_effectiveness,
             _patchouli_eff_cache,
@@ -789,7 +789,7 @@ class TestPatchouliEffectivenessAllNames:
             mock_reader,
             book_root="assets/patchouli_books/test_book/",
             threshold=0.5,
-            json_module=orjson,
+            json_module=json_bytes,
             all_names=[
                 "assets/patchouli_books/test_book/zh_cn/category.json",
                 "assets/patchouli_books/test_book/en_us/category.json",
@@ -804,8 +804,6 @@ class TestPatchouliEffectivenessAllNames:
     def test_no_all_names_falls_back_to_list_all(self):
         """驗證不傳 all_names 時，仍呼叫 reader.list_all() (向後相容)。"""
         from unittest.mock import MagicMock
-
-        import orjson
 
         from translation_tool.core.lang_merge_content_copy import (
             _compute_patchouli_lang_effectiveness,
@@ -824,7 +822,7 @@ class TestPatchouliEffectivenessAllNames:
             mock_reader,
             book_root="assets/patchouli_books/test_book/",
             threshold=0.5,
-            json_module=orjson,
+            json_module=json_bytes,
         )
 
         # reader.list_all() 應被呼叫 (zh_tw 和 zh_cn 各一次)

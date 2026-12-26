@@ -10,14 +10,13 @@ from __future__ import annotations
 import zipfile
 from pathlib import Path
 
-import orjson
-
 from translation_tool.core import (
     lang_merge_content,
     lang_merge_pipeline,
     lang_merge_zip_io,
     lang_merger,
 )
+from translation_tool.utils import json_bytes
 from translation_tool.utils.zip_safety import ZipReadBudget
 
 PENDING_DIR = "待翻譯"
@@ -43,11 +42,13 @@ def _write_pack_zip(zip_path: Path, mods: int = 3) -> None:
         for i in range(mods):
             zf.writestr(
                 f"assets/mod{i}/lang/en_us.json",
-                orjson.dumps({f"item.mod{i}.a": "English A", f"item.mod{i}.b": "B"}),
+                json_bytes.dumps(
+                    {f"item.mod{i}.a": "English A", f"item.mod{i}.b": "B"}
+                ),
             )
             zf.writestr(
                 f"assets/mod{i}/lang/zh_cn.json",
-                orjson.dumps({f"item.mod{i}.a": "简体 A", f"item.mod{i}.b": "B"}),
+                json_bytes.dumps({f"item.mod{i}.a": "简体 A", f"item.mod{i}.b": "B"}),
             )
 
 

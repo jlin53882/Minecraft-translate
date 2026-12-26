@@ -14,8 +14,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-import orjson
 from opencc import OpenCC
+
+from translation_tool.utils import json_bytes
 
 from .cache_registry import register_cache
 from .config_manager import resolve_project_path
@@ -81,7 +82,7 @@ def _load_rules_uncached(
 
     try:
         with resolved_path.open("rb") as f:
-            rules = orjson.loads(f.read())
+            rules = json_bytes.loads(f.read())
     except Exception as e:  # noqa: BLE001
         log_error("讀取替換規則檔案 %s 失敗: %s", resolved_path, e)
         return ReplaceRules(), 0, 0
@@ -231,9 +232,7 @@ class ReplaceRulesStore:
     ) -> None:
         """以原子替換儲存規則，並在同一把鎖內發布快取異動。"""
         resolved_path = self._resolved_path(path)
-        payload = orjson.dumps(
-            rules, option=orjson.OPT_INDENT_2 | orjson.OPT_APPEND_NEWLINE
-        )
+        payload = json_bytes.dumps(rules, newline=True)
         temporary = resolved_path.with_name(
             f".{resolved_path.name}.{uuid.uuid4().hex}.tmp"
         )
@@ -357,7 +356,7 @@ def get_replace_rules_count(
 def save_replace_rules(
     path: str, rules: list[dict[str, str]], *, raise_on_error: bool = False
 ):
-    """將替換規則儲存到指定的 JSON 檔案（orjson 版）。
+    """將替換規則儲存到指定的 JSON 檔案。
 
     ``raise_on_error`` keeps the historical log-and-continue behavior for
     best-effort callers while allowing durable user actions to observe failure.
@@ -461,17 +460,3 @@ def recursive_translate(
 
     else:
         return data
-
-
-def orjson_pretty_str(obj) -> str:
-    """
-    orjson_pretty_str 的 Docstring
-
-    :param obj: 說明
-    :return: 說明
-    :rtype: str
-    """
-
-    return orjson.dumps(
-        obj, option=orjson.OPT_INDENT_2 | orjson.OPT_APPEND_NEWLINE
-    ).decode("utf-8")

@@ -4,11 +4,9 @@ from __future__ import annotations
 
 import logging
 
-import orjson
-
 from translation_tool.core import lang_merge_extracted_assets as ext
 from translation_tool.core import lang_merge_pending
-from translation_tool.utils import cache_overview
+from translation_tool.utils import cache_overview, json_bytes
 
 
 def test_unreadable_pending_file_is_logged_and_skipped(tmp_path, monkeypatch):
@@ -17,11 +15,11 @@ def test_unreadable_pending_file_is_logged_and_skipped(tmp_path, monkeypatch):
     pending = tmp_path / "pending"
     pending.mkdir()
     (pending / "bad.json").write_bytes(b"{not json")
-    (pending / "good.json").write_bytes(orjson.dumps({"a": "1", "b": "2"}))
+    (pending / "good.json").write_bytes(json_bytes.dumps({"a": "1", "b": "2"}))
     out = tmp_path / "out"
 
     lang_merge_pending.export_filtered_pending_impl(
-        str(pending), str(out), 1, json_module=orjson
+        str(pending), str(out), 1, json_module=json_bytes
     )
 
     assert any("bad.json" in w for w in warnings)

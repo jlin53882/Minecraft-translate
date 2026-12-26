@@ -1,17 +1,15 @@
 import re
 from pathlib import Path
 
-import orjson as json
-
-from translation_tool.utils import cache_shards
+from translation_tool.utils import cache_shards, json_bytes
 
 
 def test_get_active_shard_path_backfills_latest_shard_id(tmp_path: Path):
     type_dir = tmp_path / "lang"
     type_dir.mkdir(parents=True, exist_ok=True)
 
-    (type_dir / "lang_00001.json").write_bytes(json.dumps({"a": 1}))
-    (type_dir / "lang_00003.json").write_bytes(json.dumps({"b": 2}))
+    (type_dir / "lang_00001.json").write_bytes(json_bytes.dumps({"a": 1}))
+    (type_dir / "lang_00003.json").write_bytes(json_bytes.dumps({"b": 2}))
 
     target = cache_shards._get_active_shard_path(
         type_dir=type_dir,
@@ -45,7 +43,7 @@ def test_save_entries_force_new_shard_writes_timestamp_file(tmp_path: Path):
     type_dir.mkdir(parents=True, exist_ok=True)
 
     (type_dir / ".active").write_text("00001", encoding="utf-8")
-    (type_dir / "lang_00001.json").write_bytes(json.dumps({"old": {"dst": "舊"}}))
+    (type_dir / "lang_00001.json").write_bytes(json_bytes.dumps({"old": {"dst": "舊"}}))
 
     cache_shards._save_entries_to_active_shards(
         type_dir=type_dir,
@@ -70,11 +68,11 @@ def test_save_entries_force_new_shard_writes_timestamp_file(tmp_path: Path):
     assert re.match(r"lang_\d{10}-1\.json", timestamp_files[0].name), (
         f"unexpected name: {timestamp_files[0].name}"
     )
-    ts_shard = json.loads(timestamp_files[0].read_bytes())
+    ts_shard = json_bytes.loads(timestamp_files[0].read_bytes())
     assert set(ts_shard.keys()) == {"new1", "new2"}
 
     # 舊的 lang_00001.json 不應被修改
-    shard1 = json.loads((type_dir / "lang_00001.json").read_bytes())
+    shard1 = json_bytes.loads((type_dir / "lang_00001.json").read_bytes())
     assert "old" in shard1
 
 
@@ -85,4 +83,4 @@ def test_write_json_atomic_tmp_to_target(tmp_path: Path):
 
     assert path.exists()
     assert not path.with_suffix(".tmp").exists()
-    assert json.loads(path.read_bytes()) == {"k": {"src": "s", "dst": "d"}}
+    assert json_bytes.loads(path.read_bytes()) == {"k": {"src": "s", "dst": "d"}}

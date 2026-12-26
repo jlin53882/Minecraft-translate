@@ -11,15 +11,14 @@ import os
 from collections.abc import Generator
 from typing import Any
 
-import orjson as json
-
 from translation_tool.translation_db.quality import format_mismatches
 from translation_tool.translation_db.schema import KIND_LANG
+from translation_tool.utils import json_bytes
 
 
 def _read_json_dict(path: str) -> dict[str, Any]:
     with open(path, "rb") as f:
-        data = json.loads(f.read())
+        data = json_bytes.loads(f.read())
     if not isinstance(data, dict):
         raise TypeError(f"語系檔必須是 JSON 物件，實際為 {type(data).__name__}")
     return data
@@ -97,7 +96,7 @@ def check_format_consistency_generator(
         output_path = os.path.join(output_dir, rel_path)
         os.makedirs(os.path.dirname(output_path), exist_ok=True)
         with open(output_path, "wb") as f:
-            f.write(json.dumps(found, option=json.OPT_INDENT_2))
+            f.write(json_bytes.dumps(found))
         yield {
             "progress": progress,
             "log": f"在 {rel_path} 中找到 {len(found)} 個特殊字元不一致的條目。",

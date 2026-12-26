@@ -11,8 +11,7 @@ from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-import orjson
-
+from translation_tool.utils import json_bytes
 from translation_tool.utils.file_replace import replace_with_retry
 from translation_tool.utils.log_unit import log_warning
 
@@ -78,7 +77,7 @@ def provenance_batch(output_root: str | Path) -> Iterator[None]:
 def _load_manifest(manifest_path: Path) -> dict[str, Any]:
     if not manifest_path.exists():
         return {"schema_version": 1, "outputs": {}}
-    manifest = orjson.loads(manifest_path.read_bytes())
+    manifest = json_bytes.loads(manifest_path.read_bytes())
     if not isinstance(manifest, dict) or not isinstance(
         manifest.get("outputs", {}), dict
     ):
@@ -150,7 +149,7 @@ def write_translation_provenance(
 
 
 def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
-    data = orjson.dumps(payload, option=orjson.OPT_INDENT_2 | orjson.OPT_SORT_KEYS)
+    data = json_bytes.dumps(payload, sort_keys=True)
     fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
     try:
         with os.fdopen(fd, "wb") as stream:

@@ -27,8 +27,6 @@ class MockJsonModule:
 
         return json.dumps(data, **kwargs)
 
-    OPT_INDENT_2 = None
-
 
 def test_remove_empty_dirs_impl_basic(tmp_path: Path) -> None:
     """測試 remove_empty_dirs_impl 基本功能：刪除空目錄。"""
@@ -90,7 +88,7 @@ def test_remove_empty_dirs_impl_with_logger(tmp_path: Path) -> None:
 
 def test_export_filtered_pending_impl_basic(tmp_path: Path) -> None:
     """測試 export_filtered_pending_impl 基本功能。"""
-    import orjson
+    from translation_tool.utils import json_bytes
 
     pending_root = tmp_path / "pending"
     output_root = tmp_path / "output"
@@ -103,15 +101,15 @@ def test_export_filtered_pending_impl_basic(tmp_path: Path) -> None:
     keep_file.parent.mkdir(parents=True, exist_ok=True)
     skip_file.parent.mkdir(parents=True, exist_ok=True)
 
-    keep_file.write_bytes(orjson.dumps({"key1": "value1", "key2": "value2"}))
-    skip_file.write_bytes(orjson.dumps({"key1": "value1"}))
+    keep_file.write_bytes(json_bytes.dumps({"key1": "value1", "key2": "value2"}))
+    skip_file.write_bytes(json_bytes.dumps({"key1": "value1"}))
 
     # 執行函式
     lang_merge_pending.export_filtered_pending_impl(
         str(pending_root),
         str(output_root),
         min_count=2,
-        json_module=orjson,
+        json_module=json_bytes,
     )
 
     # 驗證：符合門檻的檔案應該被輸出
@@ -126,7 +124,7 @@ def test_export_filtered_pending_impl_basic(tmp_path: Path) -> None:
 
 def test_export_filtered_pending_impl_cleans_old_output(tmp_path: Path) -> None:
     """測試 export_filtered_pending_impl 會清除舊輸出。"""
-    import orjson
+    from translation_tool.utils import json_bytes
 
     pending_root = tmp_path / "pending"
     output_root = tmp_path / "output"
@@ -139,14 +137,14 @@ def test_export_filtered_pending_impl_cleans_old_output(tmp_path: Path) -> None:
     # 建立新的 pending 檔案
     keep_file = pending_root / "keep.json"
     keep_file.parent.mkdir(parents=True)
-    keep_file.write_bytes(orjson.dumps({"key": "value"}))
+    keep_file.write_bytes(json_bytes.dumps({"key": "value"}))
 
     # 執行函式
     lang_merge_pending.export_filtered_pending_impl(
         str(pending_root),
         str(output_root),
         min_count=1,
-        json_module=orjson,
+        json_module=json_bytes,
     )
 
     # 驗證：舊輸出被清除
@@ -157,16 +155,16 @@ def test_export_filtered_pending_impl_skips_unchanged_file(
     tmp_path: Path, monkeypatch
 ) -> None:
     """未變更的 pending 不應重複複製。"""
-    import orjson
+    from translation_tool.utils import json_bytes
 
     pending_root = tmp_path / "pending"
     output_root = tmp_path / "output"
     source = pending_root / "assets" / "demo" / "lang" / "en_us.json"
     source.parent.mkdir(parents=True)
-    source.write_bytes(orjson.dumps({"a": 1, "b": 2}))
+    source.write_bytes(json_bytes.dumps({"a": 1, "b": 2}))
 
     lang_merge_pending.export_filtered_pending_impl(
-        str(pending_root), str(output_root), min_count=2, json_module=orjson
+        str(pending_root), str(output_root), min_count=2, json_module=json_bytes
     )
     output = output_root / "assets" / "demo" / "lang" / "en_us.json"
 
@@ -178,7 +176,7 @@ def test_export_filtered_pending_impl_skips_unchanged_file(
         lambda *args, **kwargs: calls.append(args) or real_copy2(*args, **kwargs),
     )
     lang_merge_pending.export_filtered_pending_impl(
-        str(pending_root), str(output_root), min_count=2, json_module=orjson
+        str(pending_root), str(output_root), min_count=2, json_module=json_bytes
     )
 
     assert output.exists()
@@ -189,22 +187,22 @@ def test_export_filtered_pending_impl_rechecks_threshold_for_unchanged_file(
     tmp_path: Path,
 ) -> None:
     """門檻提高時，mtime/size 相同的整理檔也要重新判斷條目數。"""
-    import orjson
+    from translation_tool.utils import json_bytes
 
     pending_root = tmp_path / "pending"
     output_root = tmp_path / "output"
     source = pending_root / "assets" / "demo" / "lang" / "en_us.json"
     source.parent.mkdir(parents=True)
-    source.write_bytes(orjson.dumps({"a": 1, "b": 2}))
+    source.write_bytes(json_bytes.dumps({"a": 1, "b": 2}))
 
     lang_merge_pending.export_filtered_pending_impl(
-        str(pending_root), str(output_root), min_count=2, json_module=orjson
+        str(pending_root), str(output_root), min_count=2, json_module=json_bytes
     )
     output = output_root / "assets" / "demo" / "lang" / "en_us.json"
     assert output.exists()
 
     lang_merge_pending.export_filtered_pending_impl(
-        str(pending_root), str(output_root), min_count=3, json_module=orjson
+        str(pending_root), str(output_root), min_count=3, json_module=json_bytes
     )
     assert not output.exists()
 
@@ -213,26 +211,26 @@ def test_export_filtered_pending_impl_removes_only_stale_json(
     tmp_path: Path,
 ) -> None:
     """低於門檻或已刪除的整理 JSON 會被移除。"""
-    import orjson
+    from translation_tool.utils import json_bytes
 
     pending_root = tmp_path / "pending"
     output_root = tmp_path / "output"
     source = pending_root / "keep.json"
     source.parent.mkdir(parents=True)
-    source.write_bytes(orjson.dumps({"a": 1, "b": 2}))
+    source.write_bytes(json_bytes.dumps({"a": 1, "b": 2}))
     stale = output_root / "stale.json"
     stale.parent.mkdir(parents=True)
     stale.write_text("{}", encoding="utf-8")
 
     lang_merge_pending.export_filtered_pending_impl(
-        str(pending_root), str(output_root), min_count=2, json_module=orjson
+        str(pending_root), str(output_root), min_count=2, json_module=json_bytes
     )
     assert (output_root / "keep.json").exists()
     assert not stale.exists()
 
-    source.write_bytes(orjson.dumps({"a": 1}))
+    source.write_bytes(json_bytes.dumps({"a": 1}))
     lang_merge_pending.export_filtered_pending_impl(
-        str(pending_root), str(output_root), min_count=2, json_module=orjson
+        str(pending_root), str(output_root), min_count=2, json_module=json_bytes
     )
     assert not (output_root / "keep.json").exists()
 
@@ -258,7 +256,7 @@ def test_export_filtered_pending_impl_invalid_json(tmp_path: Path) -> None:
 
 def test_export_filtered_pending_impl_preserves_structure(tmp_path: Path) -> None:
     """測試 export_filtered_pending_impl 保留目錄結構。"""
-    import orjson
+    from translation_tool.utils import json_bytes
 
     pending_root = tmp_path / "pending"
     output_root = tmp_path / "output"
@@ -266,14 +264,14 @@ def test_export_filtered_pending_impl_preserves_structure(tmp_path: Path) -> Non
     # 建立嵌套結構
     nested_file = pending_root / "subdir" / "nested.json"
     nested_file.parent.mkdir(parents=True)
-    nested_file.write_bytes(orjson.dumps({"key": "value"}))
+    nested_file.write_bytes(json_bytes.dumps({"key": "value"}))
 
     # 執行函式
     lang_merge_pending.export_filtered_pending_impl(
         str(pending_root),
         str(output_root),
         min_count=1,
-        json_module=orjson,
+        json_module=json_bytes,
     )
 
     # 驗證：目錄結構被保留
