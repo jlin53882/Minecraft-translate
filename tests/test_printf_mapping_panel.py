@@ -141,24 +141,31 @@ def test_simulated_value_resets_when_argument_type_changes():
 
 def test_expanding_long_entry_stays_fast():
     import time
+    from statistics import median
 
     from app.views.moddb.format_diff_review import FormatDiffReview
 
     text = " ".join(f"%{i}$s" for i in range(1, 3001))
-    review = FormatDiffReview(context_label="條目校對")
-    review.render(text, text)
-    review.printf.row.value = True
-    start = time.perf_counter()
-    review.printf._toggle()
-    assert time.perf_counter() - start < 1.0
-    # 只逐一列出前 MAX_ARGUMENT_ROWS 個參數，其餘以預設值模擬並說明
-    fields = _fields(review.printf)
-    assert len(fields) == MAX_ARGUMENT_ROWS
-    texts = _texts(review.printf.box)
-    assert (
-        f"另有 {3000 - MAX_ARGUMENT_ROWS} 個參數未逐一列出，模擬預覽使用預設值" in texts
-    )
-    assert review.printf.target_preview.value.startswith("參數 1 參數 2")
+    # 每次都量新面板的第一次展開，避免單次排程或 GC 停頓主導結果。
+    durations = []
+    for _ in range(3):
+        review = FormatDiffReview(context_label="條目校對")
+        review.render(text, text)
+        assert review.printf.body.controls == []
+        review.printf.row.value = True
+        start = time.perf_counter()
+        review.printf._toggle()
+        durations.append(time.perf_counter() - start)
+        # 只逐一列出前 MAX_ARGUMENT_ROWS 個參數，其餘以預設值模擬並說明
+        fields = _fields(review.printf)
+        assert len(fields) == MAX_ARGUMENT_ROWS
+        texts = _texts(review.printf.box)
+        assert (
+            f"另有 {3000 - MAX_ARGUMENT_ROWS} 個參數未逐一列出，模擬預覽使用預設值"
+            in texts
+        )
+        assert review.printf.target_preview.value.startswith("參數 1 參數 2")
+    assert median(durations) < 1.0, f"首次展開耗時（秒）{durations}"
 
 
 def test_sample_value_change_updates_preview_controls_directly(monkeypatch):
