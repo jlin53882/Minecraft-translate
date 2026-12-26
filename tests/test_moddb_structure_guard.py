@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+from app.services_impl import moddb_service
+from app.tasks.task_session import TaskSession
 from tests.test_moddb_unavailable_output import _merge, _settings, _translated
 from translation_tool.translation_db import (
     DbSettings,
@@ -226,6 +228,21 @@ def test_merge_stops_and_keeps_the_previous_output(
     logs = "\n".join(str(line) for line in session.snapshot()["logs"])
     assert "缺少資料表 translation" in logs
     assert {p: p.read_bytes() for p in out.rglob("*") if p.is_file()} == before
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_scan_and_preview_report_the_missing_table(
+    database: Path, source: Path, monkeypatch: pytest.MonkeyPatch, dry_run: bool
+):
+    """預覽也不能把讀不到的資料庫當成沒有資料，否則每一筆都會顯示成新增。"""
+    monkeypatch.setattr(moddb_service, "current_settings", lambda: _settings(database))
+    _execute(database, "DROP TABLE translation")
+    session = TaskSession()
+    options = moddb_service.ScanOptions(version=VERSION, dry_run=dry_run)
+    moddb_service.run_moddb_scan_service(str(source), options, session)
+    logs = "\n".join(str(line) for line in session.snapshot()["logs"])
+    assert session.error and "缺少資料表 translation" in logs
+    assert "translation" in inspect_database(database).detail
 
 
 def test_new_database_is_still_created(tmp_path: Path):
