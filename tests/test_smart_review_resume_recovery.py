@@ -1144,10 +1144,10 @@ def test_history_reading_stops_at_the_candidate_cap_inside_one_run(
         assert len(read) == chunks_read
 
 
-def test_history_of_other_versions_is_not_read_without_limit(tmp_path, monkeypatch):
+def test_runs_of_other_versions_are_not_all_parsed(tmp_path, monkeypatch):
     from translation_tool.translation_db import smart_review_history as history
 
-    monkeypatch.setattr(history, "REUSE_MAX_FILES", 3)
+    monkeypatch.setattr(history, "REUSE_MAX_MANIFESTS", 3)
     store = SmartReviewHistoryStore(tmp_path / "files.db")
     snapshots = make_snapshots(1)
     for _ in range(6):

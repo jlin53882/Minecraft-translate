@@ -72,7 +72,7 @@ from translation_tool.utils.config_manager import get_smart_review_settings
 # 新批次重用歷史時最多往回讀幾次校對、幾筆候選；條目都找到結果時會提早停止
 REUSE_MAX_RUNS = 20
 REUSE_MAX_CANDIDATES = 200_000
-REUSE_MAX_FILES = 100  # 含其他版本與無法解析的檔案，避免為了找目前版本讀完全部歷史
+REUSE_MAX_MANIFESTS = 100  # 最多完整解析幾份批次檔，含其他版本與損壞的檔案
 
 
 def _run_version(payload: Mapping[str, Any]) -> str:
@@ -616,8 +616,9 @@ class SmartReviewHistoryStore:
 
         指定 ``targets`` 時只回傳要找的條目，全部找到可重用的結果，或已讀滿
         ``REUSE_MAX_CANDIDATES`` 筆時提早停止；分片批次不會再讀後面的分片，舊版單檔批次
-        仍要先解析整個檔案。含其他版本在內最多開啟 ``REUSE_MAX_FILES`` 個檔案；每個程序
-        第一次讀取前的中斷批次復原另外掃描全部批次，不受這些上限影響。
+        仍要先解析整個檔案。含其他版本在內最多完整解析 ``REUSE_MAX_MANIFESTS`` 份批次檔。
+        這些上限不含兩件事：排序時讀每份批次檔開頭的時間（有快取；開頭找不到時才
+        解析整份），以及每個程序第一次讀取前的中斷批次復原，兩者都會看過全部批次檔。
         """
         bounded = max(0, int(max_runs))
         if bounded == 0:
@@ -631,7 +632,7 @@ class SmartReviewHistoryStore:
         with self._history_lock.process_lock:
             files = self._query.ranked_run_files()
             if targets is not None:
-                files = files[:REUSE_MAX_FILES]
+                files = files[:REUSE_MAX_MANIFESTS]
             for _key, path, _stamp in files:
                 payload = self._read_run_of_version(path, version_filter)
                 if payload is None:
