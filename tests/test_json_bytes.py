@@ -69,6 +69,19 @@ def test_escaped_surrogate_pair_is_valid():
     assert json_bytes.loads(b'{"a": "\\ud83d\\ude00"}') == {"a": "😀"}
 
 
+def test_text_with_a_raw_surrogate_is_a_decode_error():
+    with pytest.raises(json_bytes.JSONDecodeError):
+        json_bytes.loads('"' + chr(0xD800) + '"')
+    assert json_bytes.loads('"😀中"') == "😀中"
+
+
+def test_large_integers_keep_their_digits():
+    data = b"[18446744073709551616, " + b"1" + b"0" * 309 + b"]"
+    value = json_bytes.loads(data)
+    assert value == [2**64, 10**309]
+    assert json_bytes.loads(json_bytes.dumps(value)) == value
+
+
 def test_duplicate_key_keeps_the_last_value():
     assert json_bytes.loads(b'{"s": "\\ud83d\\ude00", "s": "ok"}') == {"s": "ok"}
 

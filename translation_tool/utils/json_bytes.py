@@ -3,8 +3,11 @@
 語言檔、快取與報告共用同一套規則，寫出的內容才能逐位元組比較：
 
 - ``loads`` 只接受合法的 UTF-8 JSON；NaN、Infinity、超出浮點範圍的數字（``1e400``）、
-  落單的 surrogate（含被重複鍵蓋掉的值）與超過 ``MAX_DEPTH`` 層的巢狀都回報 ``JSONDecodeError``，不會先讀進來、到寫檔時才失敗。遊戲可讀但不合規範的
-  語言檔由呼叫端改用寬鬆解析。
+  落單的 surrogate（含被重複鍵蓋掉的值）與超過 ``MAX_DEPTH`` 層的巢狀都回報
+  ``JSONDecodeError``，不會先讀進來、到寫檔時才失敗。遊戲可讀但不合規範的語言檔由
+  呼叫端改用寬鬆解析。
+- 保證是「讀得進來的值都寫得回去」：巢狀深度看讀出的值，被後面同名鍵蓋掉的內容不影響
+  結果；超過 64 位元的整數保留原本的數字。
 - ``dumps`` 保留中文原字、縮排兩格；NaN 與 Infinity 寫成 ``null``。
 """
 
@@ -58,7 +61,11 @@ def _too_deep(text: str, value: Any) -> bool:
 def loads(data: str | bytes | bytearray) -> Any:
     """解析 UTF-8 JSON；任何不合規範的內容都是 ``JSONDecodeError``。"""
     try:
-        text = data if isinstance(data, str) else bytes(data).decode("utf-8")
+        if isinstance(data, str):
+            data.encode("utf-8")  # 字串本身可能帶落單的 surrogate
+            text = data
+        else:
+            text = bytes(data).decode("utf-8")
         surrogates = "\\ud" in text or "\\uD" in text
         value = json.loads(
             text,
