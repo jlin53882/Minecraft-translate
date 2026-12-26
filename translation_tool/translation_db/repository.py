@@ -161,6 +161,7 @@ from translation_tool.translation_db.sql_helpers import (
     is_effectively_reviewed,
     like_pattern,
     reference_locale_sql,
+    reference_review_sql,
     source_locale_match_sql,
     source_locale_sql,
     translation_review_sql,
@@ -280,7 +281,7 @@ def _reviewed_exact_scope(
     """建立完整句查詢的種類、模組來源與版本範圍。"""
     clauses = [
         "e.kind = ?",
-        "f.review_status = 'reviewed'",
+        reference_review_sql("f"),
         "e.en_us <> ''",
         "f.zh_tw <> ''",
         "e.en_us <> f.zh_tw",
@@ -6196,7 +6197,7 @@ class TranslationDB(
             def load_kind(kind: str) -> list[tuple[int, str, str, str, str]]:
                 clauses = [
                     "e.kind = ?",
-                    "f.review_status = 'reviewed'",
+                    reference_review_sql("f"),
                     "e.en_us <> ''",
                     "f.zh_tw <> ''",
                     "e.en_us <> f.zh_tw",

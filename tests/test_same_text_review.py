@@ -458,8 +458,10 @@ def _checker_of(db, key, source):
 
 
 def test_written_rows_carry_a_recognisable_checker(db):
-    from translation_tool.translation_db.same_text_review import SAME_TEXT_CHECKER
-    from translation_tool.translation_db.schema import SRC_CROSS_VERSION
+    from translation_tool.translation_db.schema import (
+        SAME_TEXT_CHECKER,
+        SRC_CROSS_VERSION,
+    )
 
     db.ingest(
         VERSION,
@@ -480,7 +482,8 @@ def test_written_rows_carry_a_recognisable_checker(db):
     assert result.applied == 3
     assert _checker_of(db, "b", SRC_MANUAL) == SAME_TEXT_CHECKER  # 新寫的人工列
     assert _checker_of(db, "c", SRC_CROSS_VERSION) == SAME_TEXT_CHECKER  # 不再清空
-    assert _checker_of(db, "d", SRC_JAR_TW) == ""  # 模組自帶來源維持空字串
+    # 模組自帶來源的列也要標記，否則抄來的譯文會被當成逐筆審核過的依據
+    assert _checker_of(db, "d", SRC_JAR_TW) == SAME_TEXT_CHECKER
 
 
 def test_manual_candidates_rank_before_member_count(db):

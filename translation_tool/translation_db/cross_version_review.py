@@ -45,7 +45,12 @@ from .content_identity import (
 from .jar_english import jar_english, same_jar_english
 from .quality import translation_issues
 from .query_interrupt import QueryCancelled
-from .schema import KIND_KUBEJS_LANG, SRC_CROSS_VERSION, SRC_MANUAL
+from .schema import (
+    KIND_KUBEJS_LANG,
+    SAME_TEXT_CHECKER,
+    SRC_CROSS_VERSION,
+    SRC_MANUAL,
+)
 from .sql_helpers import (
     effective_review_sql,
     source_locale_match_sql,
@@ -883,7 +888,8 @@ def _write_reference(
     elif target_source == SRC_CROSS_VERSION:
         checker = ref.checker
     else:
-        checker = ""
+        # 其他來源不記審核者，但「同文統一」的標記要跟著譯文走，不能變成逐筆審核
+        checker = SAME_TEXT_CHECKER if ref.checker == SAME_TEXT_CHECKER else ""
     prev = conn.execute(
         "SELECT zh_tw, checker, review_status, revision FROM translation "
         "WHERE entry_id=? AND source=?",

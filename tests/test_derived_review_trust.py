@@ -1,0 +1,169 @@
+"""「同文統一」抄來的譯文可以輸出，但不能當成翻譯其他條目的依據。"""
+
+from __future__ import annotations
+
+import pytest
+
+from translation_tool.translation_db import KIND_LANG, ScanItem, TranslationDB
+from translation_tool.translation_db.same_text_review import SameTextApplyItem
+from translation_tool.translation_db.schema import (
+    SAME_TEXT_CHECKER,
+    SRC_CROSS_VERSION,
+    SRC_JAR_TW,
+)
+
+VERSION = "1.21.1"
+EN = "Iron Gear"
+WRONG = "鋼鐵裝備"
+RIGHT = "鐵齒輪"
+
+
+@pytest.fixture
+def db_path(tmp_path):
+    return tmp_path / "trust.db"
+
+
+@pytest.fixture
+def db(db_path):
+    database = TranslationDB(db_path)
+    yield database
+    database.close()
+
+
+def _ingest(db, *keys, version=VERSION, en=EN, tw=""):
+    db.ingest(version, [ScanItem(KIND_LANG, "foo", k, en, tw, "", None) for k in keys])
+
+
+def _row(db, key, version=VERSION):
+    return next(r for r in db.list_entries(version, limit=None)[0] if r.key == key)
+
+
+def _review(db, key, text):
+    entry_id = _row(db, key).id
+    db.save_manual(entry_id, text, propagate=False)
+    db.review_manual(entry_id, expected_zh_tw=text, propagate=False)
+    return entry_id
+
+
+def _unify(db, text):
+    (group,) = db.list_same_text_groups(VERSION)
+    candidate = group.candidate(text)
+    items = [
+        SameTextApplyItem.from_member(m, candidate, allow_overwrite_reviewed=True)
+        for m in group.targets(text)
+    ]
+    return db.apply_same_text_canonical(items, actor="測試")
+
+
+def _exact(db, *, database_version=VERSION):
+    return {
+        row["zh_tw"]
+        for row in db.reviewed_exact_glossary(
+            "foo", database_version, KIND_LANG, [EN], source_locale="en_us"
+        )
+    }
+
+
+def _terms(db):
+    return {
+        row["zh_tw"]
+        for row in db.reviewed_lang_glossary(
+            "foo", VERSION, ["Insert the Iron Gear"], source_locale="en_us"
+        )
+    }
+
+
+def _smart_review_evidence(db, key):
+    row = _row(db, key)
+    db._smart_review_context_cache = {}
+    context = db._smart_review_context(
+        row.id, row.kind, VERSION, row.mod_id, row.key, row.en_us
+    )
+    return {item.get("zh_tw") for item in context} - {None, ""}
+
+
+def _copied_wrong_translation(db):
+    """一筆審錯的譯文，經「同文統一」抄到另外兩筆。"""
+    _ingest(db, "item.foo.a", "item.foo.b", "tooltip.foo.c")
+    _review(db, "item.foo.a", WRONG)
+    assert _unify(db, WRONG).applied == 2
+    _ingest(db, "tooltip.foo.new")
+
+
+def test_copies_are_still_reviewed_output(db):
+    _copied_wrong_translation(db)
+    row = _row(db, "item.foo.b")
+    assert (row.zh_tw, row.review_status) == (WRONG, "reviewed")
+
+
+def test_correcting_the_original_is_not_outvoted_by_its_copies(db, db_path):
+    _copied_wrong_translation(db)
+    assert _exact(db) == _terms(db) == {WRONG}  # 原本的條目仍是依據
+    _review(db, "item.foo.a", RIGHT)
+
+    assert _exact(db) == _terms(db) == {RIGHT}
+    evidence = _smart_review_evidence(db, "tooltip.foo.new")
+    assert RIGHT in evidence and WRONG not in evidence
+    # 重新開啟資料庫（清掉記憶體快取）後結果相同
+    db.close()
+    reopened = TranslationDB(db_path)
+    try:
+        assert _exact(reopened) == _terms(reopened) == {RIGHT}
+    finally:
+        reopened.close()
+
+
+def test_copies_lose_their_evidence_when_the_original_is_unreviewed(db):
+    _copied_wrong_translation(db)
+    db.clear_manual_review(_row(db, "item.foo.a").id, expected_zh_tw=WRONG)
+    assert _exact(db) == _terms(db) == set()
+    assert WRONG not in _smart_review_evidence(db, "tooltip.foo.new")
+
+
+def test_same_text_page_suggests_the_correction_over_more_copies(db):
+    _copied_wrong_translation(db)
+    _review(db, "item.foo.a", RIGHT)
+    (group,) = db.list_same_text_groups(VERSION)
+    assert group.default_candidate.zh_tw == RIGHT
+    assert _unify(db, RIGHT).applied == 3
+    assert {_row(db, k).zh_tw for k in ("item.foo.b", "tooltip.foo.c")} == {RIGHT}
+
+
+def test_a_copy_reviewed_by_hand_becomes_evidence(db):
+    _copied_wrong_translation(db)
+    db.clear_manual_review(_row(db, "item.foo.a").id, expected_zh_tw=WRONG)
+    _review(db, "item.foo.b", RIGHT)
+    assert _exact(db) == {RIGHT}
+
+
+def test_cross_version_reuse_keeps_the_copied_mark(db):
+    _copied_wrong_translation(db)
+    ids: set[int] = set()
+    db.ingest(
+        "26.1",
+        [ScanItem(KIND_LANG, "foo", "item.foo.b", EN, "", "", None)],
+        entry_ids_out=ids,
+    )
+    assert db.reuse_reviewed_translations("26.1", entry_ids=ids).applied == 1
+    row = _row(db, "item.foo.b", "26.1")
+    assert (row.source, row.zh_tw, row.checker) == (
+        SRC_CROSS_VERSION,
+        WRONG,
+        SAME_TEXT_CHECKER,
+    )
+    assert _exact(db, database_version="26.1") == set()
+
+
+def test_overwritten_module_translation_is_marked_as_copied(db):
+    _ingest(db, "item.foo.a")
+    _ingest(db, "item.foo.b", tw="鐵製齒輪")
+    _review(db, "item.foo.a", RIGHT)
+    with db._lock, db._conn as conn:
+        conn.execute(
+            "UPDATE translation SET review_status='reviewed' WHERE entry_id=?",
+            (_row(db, "item.foo.b").id,),
+        )
+        db._refresh(conn, [_row(db, "item.foo.b").id])
+    assert _unify(db, RIGHT).applied == 1
+    row = _row(db, "item.foo.b")
+    assert (row.source, row.checker) == (SRC_JAR_TW, SAME_TEXT_CHECKER)

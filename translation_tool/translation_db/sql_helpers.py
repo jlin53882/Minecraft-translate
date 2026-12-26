@@ -7,7 +7,7 @@ from translation_tool.core.lm_format_policy import (
     LANG_KINDS,
     NAME_USAGES,
 )
-from translation_tool.translation_db.schema import SRC_MANUAL
+from translation_tool.translation_db.schema import SAME_TEXT_CHECKER, SRC_MANUAL
 
 
 def like_pattern(text: str) -> str:
@@ -63,6 +63,18 @@ def effective_review_sql(
         "('unreviewed','reviewed','legacy_unknown') "
         f"THEN {alias}.review_status WHEN {alias}.source={SRC_MANUAL} "
         f"THEN 'legacy_unknown' {tail}"
+    )
+
+
+def reference_review_sql(alias: str) -> str:
+    """譯文可以當其他條目的依據（直接重用、術語提示、智慧校對參考）的條件。
+
+    必須已審核，而且不是「同文統一」抄來的：抄來的譯文與原本的條目是同一份證據，抄錯時若也算
+    依據，錯誤會繼續擴散，更正原本的條目後還會被舊的抄本抵銷。原本的條目仍是依據。
+    """
+    return (
+        f"{alias}.review_status = 'reviewed' "
+        f"AND COALESCE({alias}.checker, '')<>'{SAME_TEXT_CHECKER}'"
     )
 
 
@@ -152,6 +164,7 @@ __all__ = [
     "effective_review_sql",
     "like_pattern",
     "reference_locale_sql",
+    "reference_review_sql",
     "source_locale_match_sql",
     "source_locale_sql",
     "translation_review_sql",

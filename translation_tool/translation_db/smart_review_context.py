@@ -42,7 +42,10 @@ from translation_tool.translation_db.schema import (
     KIND_LANG,
     SRC_JAR_TW,
 )
-from translation_tool.translation_db.sql_helpers import reference_locale_sql
+from translation_tool.translation_db.sql_helpers import (
+    reference_locale_sql,
+    reference_review_sql,
+)
 from translation_tool.utils.text_matching import (
     build_term_prefix_index,
     contains_term,
@@ -58,6 +61,7 @@ _REVIEWED_ENTRY_COLUMNS = (
     f"{reference_locale_sql('e')} "
     "FROM entry e JOIN translation f ON f.entry_id=e.id "
 )
+_REFERENCE = reference_review_sql("f")
 _LANGUAGE_KINDS = (KIND_LANG, KIND_KUBEJS_LANG, KIND_FTB_QUEST_LANG)
 _TARGET_ROW_LIMIT = 96  # 每個 kind、每個版本分組的詞組命中列上限
 
@@ -79,7 +83,7 @@ def _scoped_phrase_sql(phrase_count: int, scope_sql: str) -> str:
         + placeholders
         + ") AND e.kind=? AND "
         + scope_sql
-        + " AND f.review_status='reviewed' AND trim(f.zh_tw)<>''"
+        + f" AND {_REFERENCE} AND trim(f.zh_tw)<>''"
     )
 
 
@@ -308,7 +312,7 @@ class _LocalContextBuilder:
                 "FROM entry e JOIN", f"FROM {self.db._content_table()} JOIN", 1
             )
             + f"WHERE e.kind=? AND {content_mod_sql('e')}=? AND {content_key_sql('e')}=? "
-            "AND f.review_status='reviewed' AND trim(f.zh_tw)<>'' "
+            f"AND {_REFERENCE} AND trim(f.zh_tw)<>'' "
         )
         # 先分層抓取，再在本地把品質合格的資料排到 LIMIT 前面；
         # 不讓 24 筆舊版本或格式不合格資料吃掉目前版本的參考名額。
@@ -443,7 +447,7 @@ class _LocalContextBuilder:
             "glossary_target_current_rows",
             scope_sql + " AND e.mc_version=? "
             "AND e.en_us IN (" + placeholders + ") "
-            "AND f.review_status='reviewed' AND trim(f.zh_tw)<>'' "
+            f"AND {_REFERENCE} AND trim(f.zh_tw)<>'' "
             "ORDER BY e.id LIMIT 96",
             (*scope_params, mc_version, *lookup_phrases),
             order_key=lambda row: int(row[0]),
@@ -453,7 +457,7 @@ class _LocalContextBuilder:
             "glossary_target_other_rows",
             scope_sql + " AND e.mc_version<>? "
             "AND e.en_us IN (" + placeholders + ") "
-            "AND f.review_status='reviewed' AND trim(f.zh_tw)<>'' "
+            f"AND {_REFERENCE} AND trim(f.zh_tw)<>'' "
             "ORDER BY e.mc_version, e.id LIMIT 96",
             (*scope_params, mc_version, *lookup_phrases),
             order_key=lambda row: (str(row[2]), int(row[0])),
@@ -545,7 +549,7 @@ class _LocalContextBuilder:
         current_rows = self._language_rows(
             "glossary_current_rows",
             scope_sql + " AND e.mc_version=? "
-            "AND f.review_status='reviewed' AND e.en_us<>'' "
+            f"AND {_REFERENCE} AND e.en_us<>'' "
             "AND trim(f.zh_tw)<>'' ORDER BY e.id LIMIT 5000",
             (*scope_params, mc_version),
             order_key=lambda row: int(row[0]),
@@ -557,7 +561,7 @@ class _LocalContextBuilder:
             self._language_rows(
                 "glossary_other_rows",
                 scope_sql + " AND e.mc_version<>? "
-                "AND f.review_status='reviewed' AND e.en_us<>'' "
+                f"AND {_REFERENCE} AND e.en_us<>'' "
                 "AND trim(f.zh_tw)<>'' ORDER BY e.mc_version, e.id LIMIT ?",
                 (*scope_params, mc_version, remaining),
                 order_key=lambda row: (str(row[2]), int(row[0])),
@@ -798,7 +802,7 @@ class _LocalContextBuilder:
                 self.db._q(
                     _REVIEWED_ENTRY_COLUMNS
                     + "WHERE e.kind=? AND e.mod_id=? AND e.mc_version=? "
-                    "AND f.review_status='reviewed' AND trim(f.zh_tw)<>'' "
+                    f"AND {_REFERENCE} AND trim(f.zh_tw)<>'' "
                     "AND e.en_us<>f.zh_tw",
                     (KIND_LANG, base_name, self.mc_version),
                 )
@@ -878,8 +882,7 @@ class _LocalContextBuilder:
         """跨模組同英文原文的已審核譯文，僅作輔助參考。"""
         related_rows = self._cached_rows(
             "same_text_rows",
-            _REVIEWED_ENTRY_COLUMNS
-            + "WHERE e.en_us=? AND e.id<>? AND f.review_status='reviewed' "
+            _REVIEWED_ENTRY_COLUMNS + f"WHERE e.en_us=? AND e.id<>? AND {_REFERENCE} "
             "AND trim(f.zh_tw)<>'' ORDER BY e.mod_id, e.kind, e.key, e.id LIMIT 12",
             (self.en_us, self.entry_id),
         )
