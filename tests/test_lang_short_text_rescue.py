@@ -452,7 +452,9 @@ def test_key_context_whitespace_matches_sql_definition():
 
     assert needs_key_context("lang", " to")
     assert needs_key_context("lang", "min\t")
-    # 只認 ASCII 空白（SQL 估算同一個定義）：NBSP 夾住的不算短字串
-    assert not needs_key_context("lang", "\u00a0min\u00a0")
+    # 只認 ASCII 空白（SQL 估算同一個定義）：NBSP 不算空白，整段仍是一個單詞
+    assert needs_key_context("lang", "\u00a0min\u00a0")
+    assert needs_key_context("kubejs_lang", "min")
     assert not needs_key_context("lang", "a b")
-    assert not needs_key_context("kubejs_lang", "min")
+    assert not needs_key_context("lang", " \t")
+    assert not needs_key_context("patchouli", "min")

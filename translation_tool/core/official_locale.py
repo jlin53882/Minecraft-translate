@@ -20,8 +20,8 @@ from typing import Any
 from translation_tool.core.lm_format_policy import (
     format_policy_for_items,
     kind_for_item,
-    needs_key_context,
     normalize_legacy_prompt,
+    usage_key,
 )
 from translation_tool.core.source_locale import (
     batch_source_locale,
@@ -850,8 +850,8 @@ def reviewed_translation_for_item(item: dict[str, Any]) -> str | None:
     當成整句翻譯。只有 ``_reviewed_exact_glossary`` 通過資料庫的模組／版本／
     種類範圍與唯一目標檢查後，才可以跳過 LLM；片語或有衝突的對照仍交給 LLM。
 
-    意思取決於鍵的短原文（``needs_key_context``）只重用同一個鍵的已審核譯文；項目或
-    候選沒有鍵時不重用。譯文原樣回傳（含前後空白）；候選只差前後空白時，原文本身
+    語言檔的單詞只重用同一個用途（``usage_key``）的已審核譯文；項目或候選沒有鍵、
+    無法判斷用途時不重用。譯文原樣回傳（含前後空白）；候選只差前後空白時，原文本身
     沒有前後空白才視為同一個譯法並回傳修剪後的文字，否則交給 LLM。
     """
     source = item.get("source_text") or item.get("text")
@@ -864,8 +864,9 @@ def reviewed_translation_for_item(item: dict[str, Any]) -> str | None:
     source_text = source.replace("\r\n", "\n")
     if not source_text.strip():
         return None
-    item_key = _reviewed_item_key(item, source)
-    if item_key == "":
+    kind = kind_for_item(item)
+    usage = usage_key(kind, source, item.get("path") or item.get("key"))
+    if usage is None:
         return None
 
     targets: dict[str, None] = {}
@@ -879,7 +880,7 @@ def reviewed_translation_for_item(item: dict[str, Any]) -> str | None:
             and term.strip()
             and target.strip()
             and term.replace("\r\n", "\n") == source_text
-            and (item_key is None or entry.get("key") == item_key)
+            and usage_key(kind, source, entry.get("key")) == usage
         ):
             continue
         targets.setdefault(target, None)
@@ -890,14 +891,6 @@ def reviewed_translation_for_item(item: dict[str, Any]) -> str | None:
     if len(trimmed) == 1 and source_text == source_text.strip():
         return trimmed.pop()
     return None
-
-
-def _reviewed_item_key(item: dict[str, Any], source: object) -> str | None:
-    """已審核參考需要比對鍵時回傳項目的鍵（沒有鍵時為空字串），不需要時回傳 None。"""
-    if not needs_key_context(kind_for_item(item), source):
-        return None
-    key = item.get("path") or item.get("key")
-    return key if isinstance(key, str) and key else ""
 
 
 def official_exact_translation(key: object, en_us: object, zh_cn: object) -> str | None:
@@ -1031,12 +1024,13 @@ def _item_terminology_terms(
 
     reviewed = item.get("_reviewed_glossary")
     if include_moddb_reviewed and isinstance(reviewed, list):
-        # 意思取決於鍵的短原文：另一個鍵的已審核譯法（``min`` → 分鐘）不是這個鍵必用的術語
-        item_key = _reviewed_item_key(item, source_text)
+        # 單詞的意思取決於用途：另一個用途的已審核譯法（``min`` → 分鐘）不是這一筆必用的術語
+        kind = kind_for_item(item)
+        usage = usage_key(kind, source_text, item.get("path") or item.get("key"))
         for entry in reviewed:
             if not isinstance(entry, dict):
                 continue
-            if item_key is not None and (not item_key or entry.get("key") != item_key):
+            if usage is None or usage_key(kind, source_text, entry.get("key")) != usage:
                 continue
             term, target = entry.get("en_us"), entry.get("zh_tw")
             if not (

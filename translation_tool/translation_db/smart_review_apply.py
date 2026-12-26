@@ -15,6 +15,7 @@ import uuid
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
+from translation_tool.core.lm_format_policy import usage_key
 from translation_tool.translation_db.quality import translation_issues
 from translation_tool.translation_db.schema import SRC_MANUAL
 from translation_tool.translation_db.smart_review_filters import (
@@ -961,17 +962,18 @@ class SmartReviewApplyMixin:
         """把代表條目的譯文一併寫給同文且目前狀態相同的條目，回傳寫入筆數。
 
         只處理候選記錄的 ``twin_entry_ids``（選取時被去重掉的條目），並再確認它們
-        仍與代表條目套用前同版本、模組、種類、原文、目前譯文、生效來源、審核狀態與
+        仍與代表條目套用前同版本、模組、種類、原文、用途、目前譯文、生效來源、審核狀態與
         來源語系；任一條目的來源語系無法確認時不連動。已人工審核的人工列不覆蓋。
         選取後才改變而不再符合的條目維持原樣，並寫入 log。
         在呼叫端的交易內執行，每筆各自留下 ``smart_review_apply`` history。
         """
-        kind, mc_version, mod_id, _key, en_us, zh_tw, source, status = current[:8]
+        kind, mc_version, mod_id, key, en_us, zh_tw, source, status = current[:8]
+        usage = usage_key(kind, en_us, key)
         source_locale = current[9]
         twin_ids = sorted(
             int(row[0])
             for row in conn.execute(
-                "SELECT e.id FROM entry e JOIN effective f ON f.entry_id=e.id "
+                "SELECT e.id, e.key FROM entry e JOIN effective f ON f.entry_id=e.id "
                 "WHERE e.mc_version=? AND e.mod_id=? AND e.kind=? AND e.en_us=? "
                 "AND e.id!=? AND f.zh_tw=? AND f.source IS ? AND ("
                 + _effective_review_sql()
@@ -992,6 +994,7 @@ class SmartReviewApplyMixin:
                     json.dumps([int(value) for value in candidate_twin_ids]),
                 ),
             )
+            if usage_key(kind, en_us, row[1]) == usage
         )
         changed = sorted({int(value) for value in candidate_twin_ids} - set(twin_ids))
         if changed:

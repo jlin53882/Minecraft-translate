@@ -238,7 +238,7 @@ def test_padded_conflict_is_not_resolved_by_candidate_order():
 
 def test_long_padded_fragment_keeps_reviewed_padding(db):
     _add(db, "gui.m.nand", " nand ", " 反及 ")
-    items = [_item("gui.other.nand", " nand ")]
+    items = [_item("gui.m.nand", " nand ")]
     _attach(db, items)
 
     assert reviewed_translation_for_item(items[0]) == " 反及 "
@@ -290,10 +290,10 @@ def test_reviewed_exact_hit_does_not_change_stored_review(db, monkeypatch):
 
 def test_mixed_source_spellings_do_not_hide_a_padding_conflict(db):
     """同批查詢 `nand` 與 ` nand `：不同原文寫法的相同譯文不能把衝突去重掉。"""
-    _add(db, "a.nand", "nand", "與")
-    _add(db, "b.nand", " nand ", "與")
-    _add(db, "c.nand", " nand ", " 與 ")
-    items = [_item("x.nand", " nand "), _item("y.nand", "nand")]
+    _add(db, "item.a.nand", "nand", "與")
+    _add(db, "item.b.nand", " nand ", "與")
+    _add(db, "item.c.nand", " nand ", " 與 ")
+    items = [_item("item.x.nand", " nand "), _item("item.y.nand", "nand")]
     _attach(db, items)
 
     assert reviewed_translation_for_item(items[0]) is None

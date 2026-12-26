@@ -24,9 +24,22 @@ KIND_FTB_QUEST_LANG = "ftb_quest_lang"
 STRUCTURED_KINDS = frozenset(
     {KIND_GUIDE, KIND_PATCHOULI, KIND_FTB_QUESTS, KIND_FTB_QUEST_LANG}
 )
-# 語言檔中去掉前後空白後不超過這個字數、且不含空白的原文（``min``、``N``、`` to``）
-# 意思取決於鍵：送 AI 時附上鍵，同原文合併也不跨鍵。固定值，不隨掃描設定變動。
+# 模組 jar 與 KubeJS 的語言檔：鍵是「類別.模組.名稱」，看得出用途
+LANG_KINDS = (KIND_LANG, KIND_KUBEJS_LANG)
+# 語言檔中不含空白的原文（單詞、縮寫、`` to``）意思取決於用途，見 ``usage_key``：
+# 去掉前後空白後不超過這個字數的（``min``、``N``）只認同一個鍵。固定值，不隨掃描設定變動。
 KEY_CONTEXT_MAX_CHARS = 3
+# 命名遊戲內容的鍵類別 → 用途：同一個模組裡同類別的同名內容是同一個名稱。
+# 其他類別（介面、提示、設定…）的同一個單詞常有不同意思，只認同一個鍵。
+NAME_USAGES = {
+    "block": "object",
+    "item": "object",
+    "fluid": "fluid",
+    "entity": "entity",
+    "effect": "effect",
+    "enchantment": "enchantment",
+    "biome": "biome",
+}
 # 判斷時視為空白的字元；SQL 版本（範圍估算）也只認這幾個，兩邊分組才會一致
 KEY_CONTEXT_SPACES = " \t\n\r"
 
@@ -87,7 +100,7 @@ PATCHOULI_SEMANTIC_FORMAT_POLICY_PROMPT = r"""【Patchouli 語意換行契約】
 """
 
 LANG_KEY_CONTEXT_PROMPT = r"""【lang 鍵值參考】
-- 項目帶有 key 欄位時，那是語言檔的鍵，只用來判斷很短的原文在介面中的意思（例如 gui.duration.min 的 min 是「分鐘」，gui.limit.min 的 min 是「最小值」）。
+- 項目帶有 key 欄位時，那是語言檔的鍵，只用來判斷單詞或縮寫在遊戲中的意思（例如 gui.duration.min 的 min 是「分鐘」，gui.limit.min 的 min 是「最小值」）。
 - key 不是要翻譯的內容：不要翻譯、改寫或輸出 key，回傳格式不變。
 """
 
@@ -161,13 +174,31 @@ def format_policy_for_items(
 
 
 def needs_key_context(kind: str | None, text: object) -> bool:
-    """語言檔中很短、不含空白的原文意思取決於鍵（見 ``KEY_CONTEXT_MAX_CHARS``）。"""
-    if kind != KIND_LANG or not isinstance(text, str):
+    """語言檔中不含空白的原文（單詞、縮寫）意思取決於用途，要看鍵才能判斷。"""
+    if kind not in LANG_KINDS or not isinstance(text, str):
         return False
     core = text.strip(KEY_CONTEXT_SPACES)
-    return 0 < len(core) <= KEY_CONTEXT_MAX_CHARS and not any(
-        ch in KEY_CONTEXT_SPACES for ch in core
-    )
+    return bool(core) and not any(ch in KEY_CONTEXT_SPACES for ch in core)
+
+
+def usage_key(kind: str | None, text: object, key: object) -> str | None:
+    """原文的用途：用途不同的相同原文不共用譯文（``Lead`` 可以是鉛，也可以是領先）。
+
+    - 不取決於用途的原文（句子、片語、語言檔以外的類型）回傳空字串，可以跨鍵共用；
+    - 很短的原文，或鍵的類別不是遊戲內容名稱（``NAME_USAGES``）時，用途就是鍵本身；
+    - 其他單詞以鍵的類別為用途，同一個模組的方塊與物品同名時仍共用；
+    - 需要鍵卻沒有鍵時回傳 None：無法判斷用途，不可共用。
+
+    SQL 版本是 ``translation_db.sql_helpers.usage_key_sql``，兩邊必須一致。
+    """
+    if not needs_key_context(kind, text):
+        return ""
+    if not isinstance(key, str) or not key:
+        return None
+    if len(str(text).strip(KEY_CONTEXT_SPACES)) <= KEY_CONTEXT_MAX_CHARS:
+        return key
+    category, dot, _rest = key.partition(".")
+    return NAME_USAGES.get(category, key) if dot else key
 
 
 def _fragment_edges(item: dict[str, Any], source: object) -> tuple[str, str] | None:
@@ -175,7 +206,7 @@ def _fragment_edges(item: dict[str, Any], source: object) -> tuple[str, str] | N
 
     只看條目本身的原文，不看目前的短字串設定：掃描時補回、資料庫存的是保留空白的寫法，
     之後調整設定也一樣補回。前後空白以 Unicode 空白判斷（與掃描匯入、資料庫查詢一致）；
-    中間沒有空白、且很短（``needs_key_context``）或整段是字母數字的才算片段；掃描補回的
+    中間沒有空白、且很短（``KEY_CONTEXT_MAX_CHARS``）或整段是字母數字的才算片段；掃描補回的
     時間格式（``is_duration_value``）也算。
     """
     if kind_for_item(item) != KIND_LANG or not isinstance(source, str):
@@ -356,7 +387,9 @@ __all__ = [
     "KIND_KUBEJS_LANG",
     "KIND_LANG",
     "LANG_KEY_CONTEXT_PROMPT",
+    "LANG_KINDS",
     "LANG_SEMANTIC_FORMAT_POLICY_PROMPT",
+    "NAME_USAGES",
     "PATCHOULI_SEMANTIC_FORMAT_POLICY_PROMPT",
     "PRINTF_FORMAT_POLICY_PROMPT",
     "STRUCTURED_FORMAT_POLICY_PROMPT",
@@ -373,5 +406,6 @@ __all__ = [
     "needs_key_context",
     "normalize_legacy_prompt",
     "structured_kind",
+    "usage_key",
     "with_fragment_edges",
 ]

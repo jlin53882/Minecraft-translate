@@ -1,7 +1,8 @@
 """同文一致性審核：同一個版本內，英文原文相同的條目，譯文卻不一致。
 
 「原文相同」＝ :func:`content_identity.loose_text` 相同（不分大小寫、連續空白視為一個），
-類型屬於同一個「同文類型群組」（:func:`content_identity.same_text_kinds`：模組 lang 與
+語言檔的單詞與縮寫另外要求模組與用途相同（:func:`reuse_scope`：``o`` 與 ``O``、介面的 ``min``
+與另一個鍵的 ``min`` 不是同一段文字），類型屬於同一個「同文類型群組」（:func:`content_identity.same_text_kinds`：模組 lang 與
 整合包 KubeJS lang 互通，其他類型只比同類型），且來源語系相容（語系相同；語系未知的條目
 不併入任何群組，兩個都沒有來源紀錄的舊條目視為相容，與 ``source_locale_match_sql`` 一致）。
 
@@ -32,8 +33,11 @@ from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from translation_tool.core.lm_format_policy import KEY_CONTEXT_MAX_CHARS, usage_key
+
 from .content_identity import (
     PACK_KINDS,
+    content_mod_value,
     loose_text,
     pack_scope_of,
     same_text_kinds,
@@ -287,8 +291,8 @@ def _texts_inconsistent(texts: Sequence[str]) -> bool:
 def mods_with_groups(groups: Sequence[SameTextGroup]) -> list[str]:
     """只掃單一模組（``mod_ids=[模組]``）時仍會有群組的模組（排序）。
 
-    ``groups`` 必須是不限模組的掃描結果。分群鍵不含模組，所以某個模組單獨掃描的群組，
-    就是不限模組群組中屬於它的成員；這些成員至少兩筆且譯文不一致才算一組。不一致具單調性
+    ``groups`` 必須是不限模組的掃描結果。分群鍵只看條目自己的內容，與掃描範圍無關，所以某個模組單獨
+    掃描的群組，就是不限模組群組中屬於它的成員；這些成員至少兩筆且譯文不一致才算一組。不一致具單調性
     （成員變多只會更不一致），單獨不一致的成員集合一定出現在不限模組的結果中，不會漏掉。
     """
     mods: set[str] = set()
@@ -309,6 +313,24 @@ def _fast_loose(text: str) -> str:
     if "%" in text or "\n" in text or "\r" in text:
         return loose_text(text)
     return " ".join(text.casefold().split())
+
+
+def reuse_scope(kind: str, mod_id: str, key: str, en_us: str) -> tuple[str, ...]:
+    """譯文可以直接沿用的範圍；不同範圍的相同原文不併組，也不能互相套用。
+
+    句子與片語不受限（空範圍）。語言檔的單詞意思取決於用途（:func:`usage_key`），限同一個
+    模組的同一種用途；很短的原文（單位、方位、冠詞、縮寫）還要逐字相同，大小寫不同就不是
+    同一個詞。條目編輯區的「相同原文」建議不受此限，仍可逐筆參考。
+    """
+    usage = usage_key(kind, en_us, key)
+    if usage == "":
+        return ()
+    core = en_us.strip()
+    return (
+        content_mod_value(kind, mod_id),
+        usage or key,
+        core if len(core) <= KEY_CONTEXT_MAX_CHARS else "",
+    )
 
 
 def _detail_sql(count: int) -> str:
@@ -375,12 +397,13 @@ def _regroup_with_locale(
             locale = None if detail is None else _member_locale(row[1], str(detail[3]))
             if locale is None:
                 continue
-            key = (same_text_kinds(row[1]), locale, loose[row[4]])
+            scope = reuse_scope(row[1], row[2], row[3], row[4])
+            key = (same_text_kinds(row[1]), locale, loose[row[4]], scope)
             groups.setdefault(key, []).append(_member(row, detail))
             sources.setdefault(key, row[4])
     return [
         SameTextGroup(
-            "\x1f".join((",".join(key[0]), key[1], key[2])),
+            "\x1f".join((",".join(key[0]), key[1], key[2], *key[3])),
             sources[key],
             key[0],
             key[1],
@@ -506,7 +529,7 @@ def _scan_groups(
     - ``max_chars``：原文超過這個長度的條目不納入；
     - ``cancel`` 回傳 True 時拋出 :class:`QueryCancelled`；``progress`` 以 0..1 回報進度。
 
-    分兩個階段：第一階段只讀分群需要的欄位，以 ``(類型群組, 寬鬆原文)`` 分群並留下「不分語系
+    分兩個階段：第一階段只讀分群需要的欄位，以 ``(類型群組, 寬鬆原文, 沿用範圍)`` 分群並留下「不分語系
     也不一致」的群組（語系只會把群組切小，所以這是不一致群組的超集）；第二階段只替這些候選
     成員讀來源、審核狀態、revision 與來源語系（主鍵查找，來源語系的子查詢不必對整個版本執行），
     再依來源語系分組並判斷。掃描走編號順序而不是原文順序（寬鬆比對無法用索引表達），沒有
@@ -631,7 +654,7 @@ def _collect(
     pack_scope: str,
     loose: dict[str, str],
 ) -> None:
-    """把一段查詢結果依（類型群組, 寬鬆原文）分群；非指定模組包、不是指定原文的條目略過。"""
+    """把一段查詢結果依（類型群組, 寬鬆原文, 沿用範圍）分群；非指定模組包、不是指定原文的條目略過。"""
     kind_groups: dict[str, tuple[str, ...]] = {}
     for row in rows:
         kind, en = row[1], row[4]
@@ -647,7 +670,8 @@ def _collect(
         kinds = kind_groups.get(kind)
         if kinds is None:
             kinds = kind_groups[kind] = same_text_kinds(kind)
-        groups.setdefault((kinds, key), []).append(row)
+        scope = reuse_scope(kind, row[2], row[3], en)
+        groups.setdefault((kinds, key, scope), []).append(row)
 
 
 # ------------------------------------------------------------------ 套用
@@ -656,7 +680,7 @@ def _collect(
 def _current_target(conn: sqlite3.Connection, item: SameTextApplyItem) -> tuple | None:
     return conn.execute(
         "SELECT e.en_us, ft.zh_tw, ft.source, "
-        f"{effective_review_sql('ft', True)}, tt.revision, e.kind "
+        f"{effective_review_sql('ft', True)}, tt.revision, e.kind, e.mod_id, e.key "
         "FROM entry e LEFT JOIN effective ft ON ft.entry_id = e.id "
         "LEFT JOIN translation tt ON tt.entry_id = e.id AND tt.source = ft.source "
         "WHERE e.id = ?",
@@ -669,7 +693,8 @@ def _current_canonical(
 ) -> tuple | None:
     return conn.execute(
         "SELECT ft.zh_tw, ft.checker, "
-        f"{effective_review_sql('ft', True)}, tt.revision, e.en_us "
+        f"{effective_review_sql('ft', True)}, tt.revision, e.en_us, "
+        "e.kind, e.mod_id, e.key "
         "FROM effective ft JOIN entry e ON e.id = ft.entry_id "
         "LEFT JOIN translation tt ON tt.entry_id = ft.entry_id AND tt.source = ft.source "
         "WHERE ft.entry_id = ?",
@@ -679,7 +704,7 @@ def _current_canonical(
 
 def _target_unchanged(item: SameTextApplyItem, target: tuple) -> bool:
     """目標的原文、譯文、來源、審核狀態與 revision 都與畫面所見相同。"""
-    en_us, zh_tw, source, status, revision, _kind = target
+    en_us, zh_tw, source, status, revision = target[:5]
     return (
         en_us == item.expected_en_us
         and (zh_tw or "") == item.expected_target_zh_tw
@@ -691,11 +716,14 @@ def _target_unchanged(item: SameTextApplyItem, target: tuple) -> bool:
 
 
 def _canonical_unchanged(
-    item: SameTextApplyItem, canonical: tuple, target_en_us: str
+    item: SameTextApplyItem, canonical: tuple, target: tuple
 ) -> bool:
-    """統一譯文的來源條目仍是同一段已審核譯文（revision 也沒變），且原文與目標寬鬆相同。"""
+    """統一譯文的來源條目仍是同一段已審核譯文（revision 也沒變），原文與目標寬鬆相同，
+    且在同一個沿用範圍（:func:`reuse_scope`）。"""
     return (
-        _fast_loose(canonical[4]) == _fast_loose(target_en_us)
+        _fast_loose(canonical[4]) == _fast_loose(target[0])
+        and reuse_scope(*canonical[5:8], canonical[4])
+        == reuse_scope(*target[5:8], target[0])
         and canonical[0] == item.zh_tw
         and canonical[2] in _REVIEWED_STATES
         and int(canonical[3] or 0) == item.expected_canonical_revision
@@ -712,7 +740,7 @@ def _check(conn: sqlite3.Connection, item: SameTextApplyItem) -> str:
         or canonical is None
         or item.entry_id == item.canonical_entry_id
         or not _target_unchanged(item, target)
-        or not _canonical_unchanged(item, canonical, target[0])
+        or not _canonical_unchanged(item, canonical, target)
     ):
         return "stale"
     if (target[1] or "") == item.zh_tw:
