@@ -28,6 +28,7 @@ from translation_tool.core.source_locale import (
     source_locale_supplement,
 )
 from translation_tool.core.terminology_model import (
+    CONTEXT_DEPENDENT_WORDS,
     MATCH_STANDALONE,
     STANDALONE_ALLOWLIST,
     USAGE_STANDALONE,
@@ -40,6 +41,7 @@ from translation_tool.utils.app_paths import get_resource_root
 from translation_tool.utils.cache_registry import register_cache
 from translation_tool.utils.text_matching import (
     build_term_prefix_index,
+    contains_target_term,
     contains_term,
     matching_terms,
     normalize_term_text,
@@ -290,6 +292,11 @@ class OfficialLocaleIndex:
                 not source
                 or not target
                 or term_canonical_key(source) == term_canonical_key(target)
+            ):
+                return
+            if (
+                match_type != "exact_key"
+                and term_canonical_key(source) in CONTEXT_DEPENDENT_WORDS
             ):
                 return
             if not _terminology_term_allowed(source_text, source, self, key=key):
@@ -1168,7 +1175,7 @@ def terminology_issues(
     return [
         f"術語未命中：{source} → {target}"
         for source, target in expected_terms
-        if not contains_term(translated_text, target)
+        if not contains_target_term(translated_text, target)
     ]
 
 

@@ -9,6 +9,7 @@ import pytest
 
 from tools.report_standalone_term_candidates import (
     candidate_rows,
+    context_word_stats,
     effect_report,
     moddb_standalone_stats,
 )
@@ -107,3 +108,33 @@ def test_match_cache_is_invalidated_when_allowlist_changes(index, monkeypatch) -
     monkeypatch.setattr(official_locale, "STANDALONE_ALLOWLIST", {})
     assert index.official_terminology_matches_for_item(item) == without
     assert with_default != without or not official_locale.STANDALONE_ALLOWLIST
+
+
+def test_context_word_stats_lists_words_modules_translate_differently(
+    tmp_path, index
+) -> None:
+    db = tmp_path / "context.db"
+    conn = connect(db)
+    init_schema(conn)
+    names = [("Lead", "鉛"), ("Zombie", "殭屍")]
+    for number in range(16):
+        for en, zh in names:
+            cur = conn.execute(
+                "INSERT INTO entry (kind, mc_version, mod_id, key, en_us) "
+                "VALUES ('lang', '1.20.1', 'foo', ?, ?)",
+                (f"item.foo.{en}.{number}", f"{en} Block"),
+            )
+            conn.execute(
+                "INSERT INTO effective (entry_id, zh_tw, source, review_status) "
+                "VALUES (?, ?, 0, 'reviewed')",
+                (cur.lastrowid, f"{zh}方塊"),
+            )
+    conn.commit()
+    conn.close()
+    before = db.read_bytes()
+
+    (row,) = context_word_stats(db, index)
+
+    assert db.read_bytes() == before
+    assert (row["word"], row["official_target"]) == ("lead", "拴繩")
+    assert (row["not_used"], row["used"], row["listed"]) == (16, 0, True)
