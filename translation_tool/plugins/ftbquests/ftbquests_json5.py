@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -28,8 +29,8 @@ _TEXT_FIELDS = ("title", "subtitle", "description")
 def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     values = dict(pairs)
     if len(values) != len(pairs):
-        keys = [key for key, _value in pairs]
-        repeated = sorted({key for key in keys if keys.count(key) > 1})
+        counts = Counter(key for key, _value in pairs)
+        repeated = sorted(key for key, count in counts.items() if count > 1)
         raise ValueError(f"重複的鍵：{'、'.join(repeated)}")
     return values
 

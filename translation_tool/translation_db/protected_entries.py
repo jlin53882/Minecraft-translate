@@ -40,13 +40,8 @@ _RULES = (
         _VARIANT_ENTRY.format(row="OLD"),
     ),
     ("variant_translation", "BEFORE DELETE", "1", _VARIANT_ENTRY.format(row="OLD")),
-    # 連鎖刪除時上一條查不到已刪掉的 entry_variant，所以在刪除其他原文時就先檢查
-    (
-        "entry_variant",
-        "BEFORE DELETE",
-        "EXISTS (SELECT 1 FROM main.variant_translation WHERE variant_id=OLD.id)",
-        "OLD.entry_id",
-    ),
+    ("entry_variant", "AFTER INSERT", "1", "NEW.entry_id"),
+    ("entry_variant", "BEFORE DELETE", "1", "OLD.entry_id"),
     (
         "entry_variant",
         "BEFORE UPDATE",
@@ -100,6 +95,44 @@ class ProtectedEntries:
 
     def _note(self, entry_id: int) -> None:
         self._blocked = entry_id
+
+    def require_same_choice(
+        self, conn: sqlite3.Connection, before: str, after: str
+    ) -> None:
+        """來源優先序由 ``before`` 換成 ``after`` 時，清單條目生效的譯文與審核狀態都要不變。
+
+        兩個參數都是以 ``t`` 指譯文列的排序運算式。
+        """
+        if not self.count:
+            return
+        for table, owner, entry, join in (
+            ("translation", "entry_id", "t.entry_id", ""),
+            (
+                "variant_translation",
+                "variant_id",
+                "v.entry_id",
+                "JOIN main.entry_variant v ON v.id=t.variant_id",
+            ),
+        ):
+            row = conn.execute(
+                f"SELECT entry FROM (SELECT {entry} AS entry, t.{owner} AS owner, "
+                "t.zh_tw, t.review_status, "
+                f"ROW_NUMBER() OVER (PARTITION BY t.{owner} ORDER BY {before}) AS a, "
+                f"ROW_NUMBER() OVER (PARTITION BY t.{owner} ORDER BY {after}) AS b "
+                f"FROM main.{table} t {join} "
+                f"WHERE t.zh_tw<>'' AND {entry} IN (SELECT id FROM temp.protected_entry)"
+                ") GROUP BY owner HAVING "
+                "MAX(CASE WHEN a=1 THEN zh_tw END) IS NOT "
+                "MAX(CASE WHEN b=1 THEN zh_tw END) OR "
+                "MAX(CASE WHEN a=1 THEN review_status END) IS NOT "
+                "MAX(CASE WHEN b=1 THEN review_status END) LIMIT 1"
+            ).fetchone()
+            if row is not None:
+                raise ProtectedEntryError(
+                    f"新的來源優先序會換掉條目 {row[0]} 的生效譯文，它在禁止改寫清單"
+                    f"（{self._path.name}），所以沒有套用。請把來源優先序改回，"
+                    "或確認後從清單移除它"
+                )
 
     def explain(self, error: BaseException) -> ProtectedEntryError | None:
         """把觸發器的錯誤換成指出條目與清單位置的訊息；其他錯誤回傳 ``None``。"""

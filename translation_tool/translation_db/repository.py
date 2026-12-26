@@ -625,9 +625,14 @@ class TranslationDB(
 
     def set_priority(self, priority: tuple[int, ...]) -> None:
         """改變來源優先序（例如新登錄了自訂來源）；有變動就重建生效譯文。"""
+        previous = self.priority, self._rank
         self.priority = tuple(priority)
         self._rank = rank_sql(self.priority, "t.source")
-        self._sync_priority()
+        try:
+            self._sync_priority()
+        except BaseException:
+            self.priority, self._rank = previous
+            raise
         self.source_catalog = self._load_source_catalog()
 
     def _load_source_catalog(self) -> SourceCatalog:
@@ -941,6 +946,12 @@ class TranslationDB(
         ):
             return
         with self._tx() as conn:
+            if self._protected and row and row[0] != want:
+                self._protected.require_same_choice(
+                    conn,
+                    self._priority_order(self._stored_priority(conn)),
+                    self._priority_order(),
+                )
             self._rebuild_effective(conn)
             conn.execute(
                 "INSERT INTO meta (key, value) VALUES ('priority', ?) "

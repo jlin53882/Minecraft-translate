@@ -15,6 +15,7 @@ from translation_tool.translation_db.protected_entries import (
     ProtectedEntryError,
 )
 from translation_tool.translation_db.same_text_review import SameTextApplyItem
+from translation_tool.translation_db.schema import SRC_AI, SRC_JAR_TW, SRC_MANUAL
 
 VERSION = "1.21.1"
 
@@ -101,36 +102,96 @@ def test_moving_or_deleting_is_blocked_inside_the_write_transaction(db, sql):
     assert _state(db) == before
 
 
-def test_translated_other_originals_of_a_protected_entry_cannot_be_deleted(db):
-    protected, other = (_rows(db)[key].id for key in "ab")
+@pytest.fixture
+def unlisted(db):
+    """暫時拿掉清單來準備資料；呼叫回傳的函式後清單恢復並重新開啟。"""
     path = db.path
     listing = path.with_name(PROTECTED_LIST_NAME)
     db.close()
     text = listing.read_text(encoding="utf-8")
     listing.unlink()
-    plain = TranslationDB(path)
+    opened = [TranslationDB(path)]
+
+    def protect(**kwargs):
+        opened[-1].close()
+        listing.write_text(text, encoding="utf-8")
+        opened.append(TranslationDB(path, **kwargs))
+        return opened[-1]
+
+    yield opened[0], protect
+    opened[-1].close()
+
+
+def _add_original(conn, vid, entry_id, translations=()):
+    conn.execute(
+        "INSERT INTO entry_variant (id, entry_id, en_us) VALUES (?,?,'Cog')",
+        (vid, entry_id),
+    )
+    for source, text in translations:
+        conn.execute(
+            "INSERT INTO variant_translation (variant_id, source, zh_tw) "
+            "VALUES (?,?,?)",
+            (vid, source, text),
+        )
+
+
+@pytest.mark.parametrize("translations", [(), [(SRC_AI, "齒輪")]])
+def test_other_originals_of_a_protected_entry_cannot_be_deleted(unlisted, translations):
+    plain, protect = unlisted
+    protected, other = (_rows(plain)[key].id for key in "ab")
     with plain._tx() as conn:
-        for vid, entry_id in ((1, protected), (2, other)):
-            conn.execute(
-                "INSERT INTO entry_variant (id, entry_id, en_us) VALUES (?,?,'Cog')",
-                (vid, entry_id),
+        _add_original(conn, 1, protected, translations)
+        _add_original(conn, 2, other, translations)
+    guarded = protect()
+
+    with pytest.raises(ProtectedEntryError), guarded._tx() as conn:
+        conn.execute("DELETE FROM entry_variant WHERE id=1")
+    with guarded._tx() as conn:
+        conn.execute("DELETE FROM entry_variant WHERE id=2")
+    assert guarded._q("SELECT id FROM entry_variant") == [(1,)]
+
+
+def test_scan_cannot_register_another_original_for_a_protected_entry(db):
+    before = _state(db)
+    with pytest.raises(ProtectedEntryError):
+        _scan(db, [("b", ""), ("a", "")], en="Draw Layer")
+    assert _state(db) == before
+    assert not db._q("SELECT 1 FROM entry_variant")
+
+
+@pytest.mark.parametrize("on_other_original", [False, True])
+def test_priority_change_cannot_swap_the_protected_translation(
+    unlisted, on_other_original
+):
+    plain, protect = unlisted
+    first, second = (SRC_JAR_TW, SRC_AI), (SRC_AI, SRC_JAR_TW)
+    plain.set_priority(first)
+    protected = _rows(plain)["a"].id
+    texts = [(SRC_JAR_TW, "甲"), (SRC_AI, "乙")]
+    with plain._tx() as conn:
+        if on_other_original:
+            _add_original(conn, 1, protected, texts)
+        else:
+            conn.execute("DELETE FROM translation WHERE entry_id=?", (protected,))
+            conn.executemany(
+                "INSERT INTO translation (entry_id, source, zh_tw) VALUES (?,?,?)",
+                [(protected, *text) for text in texts],
             )
-            conn.execute(
-                "INSERT INTO variant_translation (variant_id, source, zh_tw) "
-                "VALUES (?,3,'齒輪')",
-                (vid,),
-            )
-    plain.close()
-    listing.write_text(text, encoding="utf-8")
-    guarded = TranslationDB(path)
-    try:
-        with pytest.raises(ProtectedEntryError), guarded._tx() as conn:
-            conn.execute("DELETE FROM entry_variant WHERE id=1")
-        with guarded._tx() as conn:
-            conn.execute("DELETE FROM entry_variant WHERE id=2")
-        assert guarded._q("SELECT variant_id FROM variant_translation") == [(1,)]
-    finally:
-        guarded.close()
+            plain._refresh(conn, [protected])
+    guarded = protect(priority=first)
+    before = guarded._q("SELECT * FROM effective ORDER BY entry_id")
+
+    with pytest.raises(ProtectedEntryError, match=f"條目 {protected} "):
+        guarded.set_priority(second)
+    assert guarded.priority == first
+    assert guarded._q("SELECT * FROM effective ORDER BY entry_id") == before
+    guarded.set_priority((*first, SRC_MANUAL))  # 不影響清單條目的改變照常套用
+
+    with pytest.raises(ProtectedEntryError):
+        TranslationDB(guarded.path, priority=second)
+    assert guarded._q("SELECT value FROM meta WHERE key='priority'") == [
+        (",".join(map(str, (*first, SRC_MANUAL))),)
+    ]
 
 
 def test_other_entries_and_identical_rescans_still_work(db):
