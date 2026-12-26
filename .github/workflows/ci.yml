@@ -5,13 +5,30 @@ on:
   push:
     branches: [ main ]
 
+# 同一個 PR 只保留最新一輪。main 每次推送仍各自驗證。
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  test:
+  plan:
     runs-on: ubuntu-latest
+    outputs:
+      groups: ${{ steps.matrix.outputs.groups }}
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
+      - id: matrix
+        run: python3 tools/ci_pytest.py >> "$GITHUB_OUTPUT"
+
+  pytest:
+    needs: plan
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        group: ${{ fromJSON(needs.plan.outputs.groups) }}
+    steps:
+      - uses: actions/checkout@v4
 
       - uses: actions/setup-python@v5
         with:
@@ -30,20 +47,39 @@ jobs:
       - name: Verify JavaScript syntax checker
         run: node --version
 
-      - name: Install Tkinter
-        run: sudo apt-get update && sudo apt-get install -y python3-tk
+      - name: Ensure Tkinter is available
+        run: |
+          if ! python -c "import tkinter"; then
+            sudo apt-get update
+            sudo apt-get install -y python3-tk
+            python -c "import tkinter"
+          fi
 
       - name: Install dependencies (frozen)
         run: uv sync --frozen --all-groups
 
       - name: Run tests
-        run: uv run pytest -q
+        env:
+          CI_GROUP: ${{ matrix.group }}
+        run: uv run --frozen python -m pytest -p tools.ci_pytest --ci-group "$CI_GROUP" -q --durations=10
 
       - name: Check generated docs are up to date
+        if: matrix.group == 'core'
         run: |
           uv run python tools/gen_exception_inventory.py --check
           uv run python tools/gen_config_example.py --check
           uv run python tools/check_doc_links.py
+
+  # 保留既有的 test 檢查名稱，任何一組失敗、取消或略過都不可通過。
+  test:
+    needs: [plan, pytest]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require all test groups
+        run: |
+          test "${{ needs.plan.result }}" = success
+          test "${{ needs.pytest.result }}" = success
 
   format-oracle:
     # 以真正的 java.util.Formatter 對照 Python 格式解析器，並跑完整的 Hypothesis 性質測試。

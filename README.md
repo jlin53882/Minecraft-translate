@@ -154,7 +154,8 @@ uv run ruff check <變更的檔案>
 uv run ruff format --check <變更的檔案>
 ```
 
-- CI（[`.github/workflows/ci.yml`](.github/workflows/ci.yml)）：`test` 跑完整測試；`lint` 只對 PR 變更的 Python 檔跑 `ruff check` 與 `ruff format --check`。
+- [CI](.github/workflows/ci.yml) 的 `test` 彙整六組平行測試。新增測試、單跑一組、檢查分組及排查超時的步驟見 [CI 測試維護](docs/contributing/testing.md#ci-測試維護)。
+- `lint` 只對 PR 變更的 Python 檔跑 `ruff check` 與 `ruff format --check`。
 - 新增或修改的程式請搭配測試；翻譯引擎的行為變更需有「修正前會失敗」的回歸測試。
 - ruff 規則設定在 `pyproject.toml` 的 `[tool.ruff]`；目前沒有型別檢查。
 

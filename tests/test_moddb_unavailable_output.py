@@ -20,6 +20,8 @@ from translation_tool.translation_db import (
     TranslationDB,
     open_db,
     open_db_for_output,
+    repository,
+    schema,
 )
 from translation_tool.translation_db import (
     settings as db_settings,
@@ -61,6 +63,19 @@ def source(tmp_path: Path) -> Path:
 def quick_wait(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(db_settings, "BUSY_WAIT_SEC", 0.0)
     monkeypatch.setattr(db_settings, "BUSY_RETRY_SEC", 0.05)
+
+
+def _shorten_sqlite_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    """只縮短本案例的 SQLite 鎖定等待，保留實際讀寫、應用層重試及取消流程。"""
+    inspect = schema.inspect_structure
+
+    def inspect_with_short_wait(conn: sqlite3.Connection) -> schema.DatabaseCheck:
+        conn.execute("PRAGMA busy_timeout = 50")
+        return inspect(conn)
+
+    # 開啟前的唯讀檢查與開啟後的結構複查使用不同連線，後者也用於寫回。
+    monkeypatch.setattr(schema, "inspect_structure", inspect_with_short_wait)
+    monkeypatch.setattr(repository, "inspect_structure", inspect_with_short_wait)
 
 
 def _settings(path: Path) -> DbSettings:
@@ -127,7 +142,12 @@ def _break(path: Path, kind: str) -> sqlite3.Connection | None:
 
 @pytest.mark.parametrize("kind", ["missing", DB_BUSY, DB_DAMAGED, DB_FOREIGN, DB_NEWER])
 def test_merge_stops_and_keeps_the_previous_output(
-    database: Path, source: Path, tmp_path: Path, quick_wait, kind: str
+    database: Path,
+    source: Path,
+    tmp_path: Path,
+    quick_wait,
+    kind: str,
+    monkeypatch: pytest.MonkeyPatch,
 ):
     out = tmp_path / "out"
     assert not _merge(database, source, out).error
@@ -137,6 +157,8 @@ def test_merge_stops_and_keeps_the_previous_output(
     _single_file(database)
     backup.write_bytes(database.read_bytes())
 
+    if kind == DB_BUSY:
+        _shorten_sqlite_wait(monkeypatch)
     lock = _break(database, kind)
     try:
         session = _merge(database, source, out)
@@ -158,8 +180,9 @@ def test_merge_stops_and_keeps_the_previous_output(
 
 
 def test_machine_translation_does_not_start_without_the_database(
-    database: Path, source: Path, quick_wait
+    database: Path, source: Path, quick_wait, monkeypatch: pytest.MonkeyPatch
 ):
+    _shorten_sqlite_wait(monkeypatch)
     lock = _lock(database)
     try:
         with pytest.raises(DatabaseUnavailableError, match="占用"):
@@ -205,7 +228,8 @@ def test_waits_until_the_other_program_releases_the_database(database: Path):
     db.close()
 
 
-def test_waiting_can_be_cancelled(database: Path):
+def test_waiting_can_be_cancelled(database: Path, monkeypatch: pytest.MonkeyPatch):
+    _shorten_sqlite_wait(monkeypatch)
     lock = _lock(database)
     checks = []
 
@@ -317,6 +341,7 @@ def test_all_cached_run_does_not_finish_while_write_back_is_blocked(
             )
         )
 
+    _shorten_sqlite_wait(monkeypatch)
     lock = sqlite3.connect(database, isolation_level=None)
     lock.execute("BEGIN IMMEDIATE")
     try:
