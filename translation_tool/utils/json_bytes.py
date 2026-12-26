@@ -2,8 +2,8 @@
 
 語言檔、快取與報告共用同一套規則，寫出的內容才能逐位元組比較：
 
-- ``loads`` 只接受合法的 UTF-8 JSON；NaN、Infinity、落單的 surrogate 與過深的巢狀
-  都回報 ``JSONDecodeError``，不會先讀進來、到寫檔時才失敗。遊戲可讀但不合規範的
+- ``loads`` 只接受合法的 UTF-8 JSON；NaN、Infinity、超出浮點範圍的數字（``1e400``）、
+  落單的 surrogate（含被重複鍵蓋掉的值）與超過 ``MAX_DEPTH`` 層的巢狀都回報 ``JSONDecodeError``，不會先讀進來、到寫檔時才失敗。遊戲可讀但不合規範的
   語言檔由呼叫端改用寬鬆解析。
 - ``dumps`` 保留中文原字、縮排兩格；NaN 與 Infinity 寫成 ``null``。
 """
@@ -18,17 +18,58 @@ from typing import Any
 __all__ = ["JSONDecodeError", "dumps", "loads"]
 
 
+MAX_DEPTH = 1024
+
+
 def _reject_constant(name: str) -> None:
     raise ValueError(f"不允許的數值 {name}")
+
+
+def _finite_float(literal: str) -> float:
+    value = float(literal)
+    if math.isinf(value):
+        raise ValueError(f"數字超出範圍 {literal[:40]}")
+    return value
+
+
+def _valid_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """逐一檢查鍵與值能否寫成 UTF-8；重複的鍵只留最後一個，前面的值也要檢查。"""
+    json.dumps(pairs, ensure_ascii=False).encode("utf-8")
+    return dict(pairs)
+
+
+def _too_deep(text: str, value: Any) -> bool:
+    """巢狀是否超過 ``MAX_DEPTH`` 層；括號總數不到上限時不必逐層走訪。"""
+    if text.count("[") + text.count("{") <= MAX_DEPTH:
+        return False
+    level = [value] if isinstance(value, dict | list) else []
+    for _ in range(MAX_DEPTH):
+        level = [
+            item
+            for box in level
+            for item in (box.values() if isinstance(box, dict) else box)
+            if isinstance(item, dict | list)
+        ]
+        if not level:
+            return False
+    return True
 
 
 def loads(data: str | bytes | bytearray) -> Any:
     """解析 UTF-8 JSON；任何不合規範的內容都是 ``JSONDecodeError``。"""
     try:
         text = data if isinstance(data, str) else bytes(data).decode("utf-8")
-        value = json.loads(text, parse_constant=_reject_constant)
-        if "\\ud" in text or "\\uD" in text:
+        surrogates = "\\ud" in text or "\\uD" in text
+        value = json.loads(
+            text,
+            parse_constant=_reject_constant,
+            parse_float=_finite_float,
+            object_pairs_hook=_valid_pairs if surrogates else None,
+        )
+        if surrogates:
             json.dumps(value, ensure_ascii=False).encode("utf-8")
+        if _too_deep(text, value):
+            raise ValueError(f"巢狀超過 {MAX_DEPTH} 層")
     except JSONDecodeError:
         raise
     except (ValueError, RecursionError) as exc:

@@ -51,8 +51,14 @@ def test_not_a_number_is_written_as_null():
         b'{"a": "x\ty"}',
         b'{"a": 1,}',
         b"[" * 200_000,
+        b'{"a": 1e400}',
+        b"[-1e400]",
+        b'{"s": "\\ud800", "s": "ok"}',
+        b'{"\\ud800": 1, "a": {"s": "\\udc00", "s": "ok"}}',
+        b"[" * 1025 + b"]" * 1025,
+        b'{"a":' * 1025 + b"1" + b"}" * 1025,
     ],
-    ids=range(11),
+    ids=range(17),
 )
 def test_invalid_input_is_a_decode_error(data: bytes):
     with pytest.raises(json_bytes.JSONDecodeError):
@@ -61,6 +67,20 @@ def test_invalid_input_is_a_decode_error(data: bytes):
 
 def test_escaped_surrogate_pair_is_valid():
     assert json_bytes.loads(b'{"a": "\\ud83d\\ude00"}') == {"a": "😀"}
+
+
+def test_duplicate_key_keeps_the_last_value():
+    assert json_bytes.loads(b'{"s": "\\ud83d\\ude00", "s": "ok"}') == {"s": "ok"}
+
+
+def test_wide_and_moderately_nested_input_is_valid():
+    """括號很多但不深，或巢狀在上限內，都照常讀取。"""
+    wide = {str(i): [{}] for i in range(2_000)}
+    assert json_bytes.loads(json_bytes.dumps(wide)) == wide
+    value = json_bytes.loads(b"[" * 1024 + b"1.5e300" + b"]" * 1024)
+    for _ in range(1024):
+        value = value[0]
+    assert value == 1.5e300
 
 
 def test_similar_long_keys_keep_their_own_values():
