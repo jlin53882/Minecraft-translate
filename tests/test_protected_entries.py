@@ -34,7 +34,13 @@ def _state(db):
     """清單條目相關資料表的完整內容。"""
     return [
         db._q(f"SELECT * FROM {table} ORDER BY id")
-        for table in ("entry", "translation", "history")
+        for table in (
+            "entry",
+            "translation",
+            "history",
+            "entry_variant",
+            "variant_translation",
+        )
     ]
 
 
@@ -151,6 +157,55 @@ def test_other_originals_of_a_protected_entry_cannot_be_deleted(unlisted, transl
     assert guarded._q("SELECT id FROM entry_variant") == [(1,)]
 
 
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "UPDATE translation SET zh_cn='铁齿轮' WHERE entry_id={a}",
+        "UPDATE translation SET entry_id={a}, source=5 WHERE entry_id={b}",
+        "UPDATE OR REPLACE translation SET entry_id={a}, "
+        + "source=(SELECT source FROM translation WHERE entry_id={a}) "
+        + "WHERE entry_id={b}",
+        "UPDATE entry_variant SET entry_id={a} WHERE entry_id={b}",
+        "UPDATE variant_translation SET variant_id=1 WHERE variant_id=2",
+    ],
+)
+def test_replacing_or_moving_rows_cannot_reach_a_protected_entry(unlisted, sql):
+    plain, protect = unlisted
+    a, b = (_rows(plain)[key].id for key in "ab")
+    with plain._tx() as conn:
+        _add_original(conn, 1, a)
+        _add_original(conn, 2, b, [(SRC_AI, "齒輪")])
+        conn.execute("UPDATE entry_variant SET en_us='Wheel' WHERE id=2")
+    guarded = protect()
+    before = _state(guarded)
+
+    with (
+        pytest.raises(ProtectedEntryError, match=f"條目 {a} "),
+        guarded._tx() as conn,
+    ):
+        conn.execute("UPDATE translation SET zh_tw='輪' WHERE entry_id=?", (b,))
+        conn.execute(sql.format(a=a, b=b))
+    assert _state(guarded) == before
+
+
+def test_replacing_an_untranslated_protected_entry_is_refused(unlisted):
+    plain, protect = unlisted
+    a = _rows(plain)["a"].id
+    with plain._tx() as conn:
+        conn.execute("DELETE FROM translation WHERE entry_id=?", (a,))
+        plain._refresh(conn, [a])
+    guarded = protect()
+    before = _state(guarded)
+
+    with pytest.raises(ProtectedEntryError), guarded._tx() as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO entry (id, kind, mc_version, mod_id, key, en_us) "
+            "SELECT id, kind, '26.1', mod_id, key, 'Cog' FROM entry WHERE id=?",
+            (a,),
+        )
+    assert _state(guarded) == before
+
+
 def test_scan_cannot_register_another_original_for_a_protected_entry(db):
     before = _state(db)
     with pytest.raises(ProtectedEntryError):
@@ -222,3 +277,34 @@ def test_unreadable_line_refuses_to_open_for_writing(db, tmp_path):
     with pytest.raises(ValueError, match="第 2 行"):
         TranslationDB(tmp_path / "guard.db")
     TranslationDB(tmp_path / "guard.db", readonly=True).close()
+
+
+def test_duplicate_merge_cannot_fill_in_a_protected_simplified_translation(tmp_path):
+    path = tmp_path / "merge.db"
+    keys = ("lang/bestiary/a.txt#0", "lang/bestiary/_en_us/a.txt#0")
+    plain = TranslationDB(path)
+    with plain._tx() as conn:
+        for entry_id, key in enumerate(keys, 1):
+            conn.execute(
+                "INSERT INTO entry (id, kind, mc_version, mod_id, key, en_us) "
+                "VALUES (?,'guide',?,'bestiary',?,'Dragon blood')",
+                (entry_id, VERSION, key),
+            )
+        conn.executemany(
+            "INSERT INTO translation (entry_id, source, zh_tw, zh_cn) VALUES (?,?,?,?)",
+            [(1, SRC_MANUAL, "龍血", ""), (1, SRC_AI, "", ""), (2, SRC_AI, "", "龙血")],
+        )
+        plain._refresh(conn, [1, 2])
+    plain.close()
+    (tmp_path / PROTECTED_LIST_NAME).write_text("1\n", encoding="utf-8")
+
+    guarded = TranslationDB(path)
+    try:
+        before = _state(guarded)
+        preview = guarded.preview_duplicate_cleanup(VERSION)
+        assert preview.group_count == 1
+        with pytest.raises(ProtectedEntryError, match="條目 1 "):
+            guarded.apply_duplicate_cleanup(VERSION, preview.token)
+        assert _state(guarded) == before
+    finally:
+        guarded.close()

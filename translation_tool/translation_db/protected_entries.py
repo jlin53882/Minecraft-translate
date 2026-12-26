@@ -18,7 +18,8 @@ _MARK = "protected_entry_blocked"
 
 # 事件 -> (資料表, 條件, 取得條目編號的運算式)；內容沒有變動的 UPDATE 不算改寫
 _TRANSLATION_CHANGED = (
-    "(OLD.zh_tw IS NOT NEW.zh_tw OR OLD.checker IS NOT NEW.checker "
+    "(OLD.zh_tw IS NOT NEW.zh_tw OR OLD.zh_cn IS NOT NEW.zh_cn "
+    "OR OLD.checker IS NOT NEW.checker "
     "OR OLD.review_status IS NOT NEW.review_status OR OLD.source IS NOT NEW.source "
     "OR OLD.{owner} IS NOT NEW.{owner})"
 )
@@ -47,6 +48,25 @@ _RULES = (
         "BEFORE UPDATE",
         "(OLD.entry_id IS NOT NEW.entry_id OR OLD.en_us IS NOT NEW.en_us)",
         "OLD.entry_id",
+    ),
+    # 改掛到清單條目底下也算改寫；上面的更新規則只看原本的擁有者
+    (
+        "entry_variant",
+        "AFTER UPDATE",
+        "OLD.entry_id IS NOT NEW.entry_id",
+        "NEW.entry_id",
+    ),
+    (
+        "translation",
+        "AFTER UPDATE",
+        "OLD.entry_id IS NOT NEW.entry_id",
+        "NEW.entry_id",
+    ),
+    (
+        "variant_translation",
+        "AFTER UPDATE",
+        "OLD.variant_id IS NOT NEW.variant_id",
+        _VARIANT_ENTRY.format(row="NEW"),
     ),
     (
         "entry",
@@ -79,6 +99,8 @@ class ProtectedEntries:
 
     def _install(self, conn: sqlite3.Connection, ids: set[int]) -> None:
         conn.create_function("note_protected_entry", 1, self._note)
+        # 讓 REPLACE 取代既有列時也觸發刪除檢查（SQLite 預設不觸發）
+        conn.execute("PRAGMA recursive_triggers = ON")
         conn.execute("CREATE TEMP TABLE protected_entry (id INTEGER PRIMARY KEY)")
         conn.executemany(
             "INSERT INTO temp.protected_entry (id) VALUES (?)", ((i,) for i in ids)
