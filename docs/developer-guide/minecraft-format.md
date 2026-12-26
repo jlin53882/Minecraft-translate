@@ -25,7 +25,7 @@
 | 欄位 | 意義 | 是否阻擋 |
 | --- | --- | --- |
 | `diagnostics`、`guide_issues` | 佔位符、色碼、標記、換行、指南結構的差異；`has_issues` 為真 | 是 |
-| `advisory_items`（文字版 `advisories`） | 非阻擋提示，每項帶穩定類別 `FormatAdvisory.category`：`reset`（樣式疑點）、`argument_count`（參數引用次數變動）、`argument_order`（參數順序調換）、`format_uncertain`（printf 格式無法可靠解析）、`argument_conversion`（參數格式改為 %s）、`literal_percent`（新增字面百分號） | 否 |
+| `advisory_items`（文字版 `advisories`） | 非阻擋提示，每項帶穩定類別 `FormatAdvisory.category`：`reset`（樣式疑點）、`argument_count`（參數引用次數變動）、`argument_order`（參數順序調換）、`format_uncertain`（printf 格式無法可靠解析）、`argument_conversion`（參數格式改為 %s）、`literal_percent`（新增字面百分號）、`hidden_character`（原文沒有的控制字元、私用區字元或零寬字元，沒有原文時不提示） | 否 |
 | `soft_newline_note` | 可重排換行的數量差異 | 否 |
 
 阻擋問題影響品質旗標（`mismatch`）、修復候選、沿用與輸出把關，以及人工儲存／審核的二次確認。

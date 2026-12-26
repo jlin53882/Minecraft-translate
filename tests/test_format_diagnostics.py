@@ -387,3 +387,34 @@ def test_positional_rewrite_with_width_specifiers_is_not_a_format_issue():
     wrong_type = translated.replace("%4$5.2f", "%4$s")
     result = analyze_format_diagnostics(source, wrong_type, kind="lang")
     assert [d for d in result.diagnostics if d.category == "placeholder"]
+
+
+@pytest.mark.parametrize(
+    ("source", "translated", "expected"),
+    [
+        ("but also more... contained", "但更\ue908\ue909方便", "U+E908、U+E909"),
+        ("**What it does:** x", "**功能：**\x06為", "U+0006"),
+        ("No, I think?", "不\u200b，我想？", "U+200B"),
+    ],
+)
+def test_unreadable_characters_in_the_translation_are_pointed_out(
+    source, translated, expected
+):
+    result = analyze_format_diagnostics(source, translated, kind="lang")
+    assert result.has_advisory("hidden_character")
+    assert expected in "".join(result.summary_lines)
+    assert not result.has_issues  # 只提示，不阻擋儲存與輸出
+
+
+@pytest.mark.parametrize(
+    ("source", "translated"),
+    [
+        ("\ue001 Mana", "\ue001 魔力"),  # 模組自己的圖示字型
+        ("One\n\tTwo", "一\n\t二……"),
+        ("", "第一頁\f第二頁"),  # 沒有原文，無從判斷
+        ("Family 👨\u200d👩", "家庭 👨\u200d👩"),
+    ],
+)
+def test_ordinary_characters_are_not_reported(source, translated):
+    result = analyze_format_diagnostics(source, translated, kind="lang")
+    assert not result.has_advisory("hidden_character")
