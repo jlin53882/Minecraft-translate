@@ -40,6 +40,19 @@ _RULES = (
         _VARIANT_ENTRY.format(row="OLD"),
     ),
     ("variant_translation", "BEFORE DELETE", "1", _VARIANT_ENTRY.format(row="OLD")),
+    # 連鎖刪除時上一條查不到已刪掉的 entry_variant，所以在刪除其他原文時就先檢查
+    (
+        "entry_variant",
+        "BEFORE DELETE",
+        "EXISTS (SELECT 1 FROM main.variant_translation WHERE variant_id=OLD.id)",
+        "OLD.entry_id",
+    ),
+    (
+        "entry_variant",
+        "BEFORE UPDATE",
+        "(OLD.entry_id IS NOT NEW.entry_id OR OLD.en_us IS NOT NEW.en_us)",
+        "OLD.entry_id",
+    ),
     (
         "entry",
         "BEFORE UPDATE",

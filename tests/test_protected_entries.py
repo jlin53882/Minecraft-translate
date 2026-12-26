@@ -101,6 +101,38 @@ def test_moving_or_deleting_is_blocked_inside_the_write_transaction(db, sql):
     assert _state(db) == before
 
 
+def test_translated_other_originals_of_a_protected_entry_cannot_be_deleted(db):
+    protected, other = (_rows(db)[key].id for key in "ab")
+    path = db.path
+    listing = path.with_name(PROTECTED_LIST_NAME)
+    db.close()
+    text = listing.read_text(encoding="utf-8")
+    listing.unlink()
+    plain = TranslationDB(path)
+    with plain._tx() as conn:
+        for vid, entry_id in ((1, protected), (2, other)):
+            conn.execute(
+                "INSERT INTO entry_variant (id, entry_id, en_us) VALUES (?,?,'Cog')",
+                (vid, entry_id),
+            )
+            conn.execute(
+                "INSERT INTO variant_translation (variant_id, source, zh_tw) "
+                "VALUES (?,3,'齒輪')",
+                (vid,),
+            )
+    plain.close()
+    listing.write_text(text, encoding="utf-8")
+    guarded = TranslationDB(path)
+    try:
+        with pytest.raises(ProtectedEntryError), guarded._tx() as conn:
+            conn.execute("DELETE FROM entry_variant WHERE id=1")
+        with guarded._tx() as conn:
+            conn.execute("DELETE FROM entry_variant WHERE id=2")
+        assert guarded._q("SELECT variant_id FROM variant_translation") == [(1,)]
+    finally:
+        guarded.close()
+
+
 def test_other_entries_and_identical_rescans_still_work(db):
     _scan(db, [("a", "鐵齒輪"), ("b", "鐵輪"), ("c", "鐵齒輪")])
     db.save_manual(_rows(db)["b"].id, "鐵製齒輪", propagate=False)
