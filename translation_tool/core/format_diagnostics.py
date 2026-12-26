@@ -10,6 +10,7 @@ token-only compatibility policy.
 from __future__ import annotations
 
 import re
+import unicodedata
 from bisect import bisect_left, bisect_right
 from collections import Counter
 from collections.abc import Callable, Iterable
@@ -61,7 +62,10 @@ AdvisoryCategory = Literal[
     "format_uncertain",
     "argument_conversion",
     "literal_percent",
+    "hidden_character",
 ]
+# 看不見的零寬字元（不含會影響字形連接的 ZWJ／ZWNJ）
+_ZERO_WIDTH = frozenset("\u200b\u2060\ufeff\ufffd")
 # 非阻擋提示的類別與畫面標籤（不影響 ``has_issues``、AI 重試與寫入檢查）
 ADVISORY_LABELS: dict[str, str] = {
     "reset": "樣式重設需確認",
@@ -70,6 +74,7 @@ ADVISORY_LABELS: dict[str, str] = {
     "format_uncertain": "格式無法可靠解析",
     "argument_conversion": "參數格式改為 %s",
     "literal_percent": "新增字面百分號",
+    "hidden_character": "看不見或無法顯示的字元",
 }
 
 
@@ -158,6 +163,24 @@ class FormatDiagnostic:
         )
 
 
+def hidden_characters(source: str, target: str) -> tuple[str, ...]:
+    """譯文中原文沒有的控制字元、私用區字元與零寬字元，以 ``U+XXXX`` 表示。
+
+    常見來源是複製其他字型專用的符號（以私用區字元代替「……」），或損壞的跳脫字元。
+    原文也有的不算：模組用私用區字元當圖示。沒有原文時無從判斷，不提示。
+    """
+    if not source or (target.isascii() and target.isprintable()):
+        return ()
+    found = {
+        char
+        for char in target
+        if (char in _ZERO_WIDTH or unicodedata.category(char) in {"Cc", "Co"})
+        and char not in "\n\r\t"
+        and char not in source
+    }
+    return tuple(f"U+{ord(char):04X}" for char in sorted(found))
+
+
 @dataclass(frozen=True)
 class FormatDiagnosticsResult:
     """Immutable result shared by translation, repair, DB and UI consumers."""
@@ -206,6 +229,13 @@ class FormatDiagnosticsResult:
                     "literal_percent",
                     f"譯文多了 {self.added_literal_percent} 個字面百分號「%%」：經過格式化時"
                     "顯示為 %；若這段文字不經格式化直接顯示，會出現兩個百分號",
+                )
+            )
+        if hidden := hidden_characters(self.source_text, self.target_text):
+            items.append(
+                FormatAdvisory(
+                    "hidden_character",
+                    f"譯文有原文沒有的字元 {'、'.join(hidden)}：一般字型看不到或顯示成方框",
                 )
             )
         return tuple(items)

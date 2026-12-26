@@ -82,7 +82,7 @@ def _pair_notes(
     notes.extend(
         f"需人工確認：{item.display}"
         for item in result.advisory_items
-        if item.category == "reset"
+        if item.category in {"reset", "hidden_character"}
     )
     notes.extend(
         f"需人工確認：【{ADVISORY_LABELS[category]}】{note}"

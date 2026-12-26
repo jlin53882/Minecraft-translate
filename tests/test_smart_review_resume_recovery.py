@@ -8,6 +8,7 @@ from dataclasses import replace
 
 import pytest
 
+from tests.smart_review_history_support import make_snapshots
 from translation_tool.core.openai_codex_client import ChatGPTAPIError
 from translation_tool.translation_db import KIND_LANG, TranslationDB, WriteBackItem
 from translation_tool.translation_db.models import SmartReviewSnapshot
@@ -350,7 +351,7 @@ def test_new_run_passes_selected_version_to_history_reader(tmp_path, monkeypatch
         skip_valid_history=True,
     )
 
-    assert seen["max_runs"] == 2
+    assert seen["targets"] is not None
     assert seen["version"] == "1.21.1"
     db.close()
 
@@ -982,3 +983,197 @@ def test_new_run_reuses_snapshot_valid_results_without_provider_call(
     assert second.metrics["plan_mode"] == "exact_execution"
     assert second.processed_count == second.selected_count == 2
     db.close()
+
+
+def test_alternating_between_modules_does_not_resend_unchanged_entries(
+    tmp_path, monkeypatch
+):
+    """輪流校對多個模組後再回到第一個：沒有變動的條目不重送；改了一筆只送那一筆。"""
+    db = TranslationDB(tmp_path / "modules.db")
+    mods = ("alpha", "beta", "gamma", "delta")
+    db.write_back(
+        "1.21.1",
+        [
+            WriteBackItem(KIND_LANG, mod, f"{mod}.{n}", f"Text {mod} {n}", f"{mod}{n}")
+            for mod in mods
+            for n in range(3)
+        ],
+        fill_other_versions=False,
+    )
+    sent: list[list[str]] = []
+
+    def fake_call(**kwargs):
+        items = kwargs["payload"]["items"]
+        sent.append([item["id"] for item in items])
+        return _response(items)
+
+    monkeypatch.setattr(
+        "translation_tool.translation_db.smart_review_provider.call_gemini_requests",
+        fake_call,
+    )
+
+    def review(mod, model="gemini-test"):
+        sent.clear()
+        run_smart_review(
+            db,
+            model_name=model,
+            api_key="test-key",
+            version="1.21.1",
+            mod_id=mod,
+            limit=10,
+            batch_size=10,
+            use_recent_history=True,
+            skip_valid_history=True,
+        )
+        return sum(map(len, sent))
+
+    assert [review(mod) for mod in mods] == [3, 3, 3, 3]
+    assert [review(mod) for mod in mods] == [0, 0, 0, 0]
+    # 換過模型再換回來，也找得到原本那個模型的結果
+    assert [review("alpha", "other-model") for _ in range(3)] == [3, 0, 0]
+    assert review("alpha") == 0
+
+    entry = next(
+        row for row in db.list_entries("1.21.1", limit=None)[0] if row.key == "alpha.0"
+    )
+    db._conn.execute(
+        "UPDATE translation SET zh_tw='改過' WHERE entry_id=?", (entry.id,)
+    )
+    db._conn.execute("UPDATE effective SET zh_tw='改過' WHERE entry_id=?", (entry.id,))
+    db._conn.commit()
+    assert review("alpha") == 1
+    assert review("beta") == 0
+    db.close()
+
+
+def test_changing_one_term_only_resends_entries_that_use_it(tmp_path, monkeypatch):
+    """改一個已審核術語：只有參考到它的條目重送，其他條目沿用。"""
+    db = TranslationDB(tmp_path / "term.db")
+    db.write_back(
+        "1.21.1",
+        [
+            WriteBackItem(KIND_LANG, "demo", "block.demo.crusher", "Crusher", "粉碎機"),
+            WriteBackItem(
+                KIND_LANG, "demo", "tip.a", "Place the Crusher here", "放置粉碎機"
+            ),
+            WriteBackItem(KIND_LANG, "demo", "tip.b", "Needs more power", "需要能量"),
+        ],
+        fill_other_versions=False,
+    )
+    ids = {row.key: row.id for row in db.list_entries("1.21.1", limit=None)[0]}
+    term = ids["block.demo.crusher"]
+
+    def review_term(text):
+        db.save_manual(term, text, propagate=False)
+        db.review_manual(term, expected_zh_tw=text, propagate=False)
+
+    sent: list[str] = []
+
+    def fake_call(**kwargs):
+        items = kwargs["payload"]["items"]
+        sent.extend(item["source_text"] for item in items)
+        return _response(items)
+
+    monkeypatch.setattr(
+        "translation_tool.translation_db.smart_review_provider.call_gemini_requests",
+        fake_call,
+    )
+
+    def review():
+        sent.clear()
+        run_smart_review(
+            db,
+            model_name="gemini-test",
+            api_key="test-key",
+            version="1.21.1",
+            limit=10,
+            batch_size=10,
+            use_recent_history=True,
+            skip_valid_history=True,
+        )
+        return sorted(sent)
+
+    review_term("粉碎機")
+    assert review() == ["Needs more power", "Place the Crusher here"]
+    assert review() == []
+    review_term("碎石機")
+    assert review() == ["Place the Crusher here"]
+    # 改回原譯名是新的版次，同樣只影響參考到它的條目
+    review_term("粉碎機")
+    assert review() == ["Place the Crusher here"]
+    assert review() == []
+    db.close()
+
+
+@pytest.mark.parametrize(("chunk_size", "chunks_read"), [(2, 3), (100, None)])
+def test_history_reading_stops_at_the_candidate_cap_inside_one_run(
+    tmp_path, monkeypatch, chunk_size, chunks_read
+):
+    """單一批次超過上限時在批次中途停止，不再讀後面的分片。"""
+    from translation_tool.translation_db import smart_review_history as history
+
+    monkeypatch.setattr(history, "REUSE_MAX_CANDIDATES", 5)
+    store = SmartReviewHistoryStore(tmp_path / "cap.db", storage_chunk_size=chunk_size)
+    snapshots = make_snapshots(12)
+    store.create_run(
+        snapshots,
+        provider="gemini",
+        model="test-model",
+        version="1.21.1",
+        requested_limit=12,
+        batch_size=12,
+    )
+    store.recover_abandoned_runs()
+    read = []
+    original = store.repository.read_chunk_unlocked
+    monkeypatch.setattr(
+        store.repository,
+        "read_chunk_unlocked",
+        lambda run_id, index: read.append(index) or original(run_id, index),
+    )
+
+    consulted, candidates = store.recent_candidate_payloads(
+        max_runs=20,
+        targets=history.ReuseTargets(
+            snapshots, provider="gemini", model="test-model", include_context=False
+        ),
+    )
+
+    assert (consulted, len(candidates)) == (1, 5)
+    if chunks_read is not None:
+        assert len(read) == chunks_read
+
+
+def test_runs_of_other_versions_are_not_all_parsed(tmp_path, monkeypatch):
+    from translation_tool.translation_db import smart_review_history as history
+
+    monkeypatch.setattr(history, "REUSE_MAX_MANIFESTS", 3)
+    store = SmartReviewHistoryStore(tmp_path / "files.db")
+    snapshots = make_snapshots(1)
+    for _ in range(6):
+        store.create_run(
+            snapshots,
+            provider="gemini",
+            model="test-model",
+            version="1.20.1",
+            requested_limit=1,
+            batch_size=1,
+        )
+    store.recover_abandoned_runs()
+    opened = []
+    original = store.repository.read_json_path
+    monkeypatch.setattr(
+        store.repository,
+        "read_json_path",
+        lambda path: opened.append(path) or original(path),
+    )
+
+    consulted, candidates = store.recent_candidate_payloads(
+        max_runs=20,
+        version="1.21.1",
+        targets=history.ReuseTargets(
+            snapshots, provider="gemini", model="test-model", include_context=False
+        ),
+    )
+
+    assert (consulted, candidates, len(opened)) == (0, [], 3)

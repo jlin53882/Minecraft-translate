@@ -1,19 +1,21 @@
 """可恢復智慧校對的歷史規劃。
 
-這裡只做純規劃，不呼叫 provider，也不修改翻譯。新 run 最多讀取兩份
-可解析的 JSON manifest；精確執行模式只有在完整 CAS（含 local context）快照
+這裡只做純規劃，不呼叫 provider，也不修改翻譯。精確執行模式只有在完整 CAS（含 local context）快照
 完全相同時才可重用。快速預估模式可以略過 context，只能作為估算。
 """
 
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any
 
 from translation_tool.translation_db.models import SmartReviewSnapshot
+from translation_tool.translation_db.smart_review_escalation import (
+    ADJACENT_FINGERPRINT,
+)
 from translation_tool.translation_db.smart_review_rules import (
     smart_review_rules_fingerprint,
 )
@@ -127,6 +129,10 @@ def payload_fingerprint(
     """讀取歷史候選的原始快照，兼容 schema v1 舊資料。"""
     original = candidate.get("original_snapshot")
     source = original if isinstance(original, Mapping) else candidate
+    if include_context and "context" not in source:
+        # 快照欄位不含 context，送審時的證據存在候選本身；漏掉它會讓有證據的條目
+        # 每次都被當成已變動而重送，證據消失時又看不出來
+        source = {**source, "context": candidate.get("context")}
     keys = _SNAPSHOT_KEYS if include_context else _SNAPSHOT_KEYS[:-1]
     return tuple(
         _fingerprint_value(
@@ -148,7 +154,12 @@ def _candidate_result(
     decision = candidate.get("decision")
     if decision not in {"no_change", "suggest_revision", "needs_context"}:
         return None
+    response = candidate.get("response")
+    adjacent = (
+        response.get(ADJACENT_FINGERPRINT) if isinstance(response, Mapping) else None
+    )
     return {
+        **({ADJACENT_FINGERPRINT: adjacent} if adjacent else {}),
         "id": str(ordinal),
         "decision": decision,
         "suggested_zh_tw": candidate.get("suggested_zh_tw") or "",
@@ -357,6 +368,49 @@ def _rules_are_current(candidate: Mapping[str, Any]) -> bool:
     return candidate["_history_rules"] == smart_review_rules_fingerprint()
 
 
+class ReuseTargets:
+    """新批次要在歷史中尋找的條目，供讀取歷史時篩選並決定何時可以停止。
+
+    ``done`` 為真代表每個條目都找到快照相同、可重用的完成結果，再往回讀不會改變規劃。
+    """
+
+    def __init__(
+        self,
+        snapshots: Sequence[SmartReviewSnapshot],
+        *,
+        provider: str | None,
+        model: str | None,
+        include_context: bool,
+    ) -> None:
+        self._entries = {(item.kind, item.mod_id, item.key) for item in snapshots}
+        self._pending = {
+            snapshot_fingerprint(item, include_context=include_context)
+            for item in snapshots
+        }
+        self._provider = provider
+        self._model = model
+        self._include_context = include_context
+
+    @property
+    def done(self) -> bool:
+        return not self._pending
+
+    def accept(self, candidate: Mapping[str, Any]) -> bool:
+        """候選屬於要找的條目時回傳 True，並記下已找到的完成結果。"""
+        original = candidate.get("original_snapshot")
+        source = original if isinstance(original, Mapping) else candidate
+        entry = (source.get("kind"), source.get("mod_id"), source.get("entry_key"))
+        if entry not in self._entries:
+            return False
+        if _history_matches_request(
+            candidate, provider=self._provider, model=self._model
+        ) and _candidate_result(candidate, 0):
+            self._pending.discard(
+                payload_fingerprint(candidate, include_context=self._include_context)
+            )
+        return True
+
+
 _HistoryIndex = dict[tuple[Any, ...], list[Mapping[str, Any]]]
 
 
@@ -398,13 +452,16 @@ def plan_new_smart_review(
     compare_context: bool | None = None,
     plan_input: SmartReviewPlanInput | None = None,
     mode: SmartReviewPlanMode | None = None,
+    evidence_is_stale: Callable[[SmartReviewSnapshot, dict[str, Any]], bool]
+    | None = None,
 ) -> SmartReviewPlan:
-    """依最近歷史規劃可重用結果，限制由呼叫端保證為最近兩份 manifest。
+    """依最近歷史規劃可重用結果，讀取範圍由 ``ReuseTargets`` 限制。
 
     ``FAST_ESTIMATE`` 僅適用於不會送出模型請求的預估，讓預估不必為數萬筆
     候選建立完整 local context；``EXACT_EXECUTION`` 才能作為實際送出依據。
     ``compare_context`` 保留給既有呼叫端，``False`` 等同快速預估、``True``
-    等同精確執行。
+    等同精確執行。``evidence_is_stale`` 檢查 context 以外的判斷依據（相鄰鍵）是否已變，
+    只對即將沿用的結果呼叫；快速預估不查，實際執行時才會確定。
     """
     if plan_input is not None:
         provider = plan_input.provider
@@ -433,15 +490,19 @@ def plan_new_smart_review(
             snapshot.ordinal,
             skip_valid_history=skip_valid_history,
         )
-        if reason == "applied_skipped":
-            applied_skipped += 1
-        elif reason == "no_change_skipped":
-            no_change_skipped += 1
-        elif reason == "rerun_valid":
+        if reason == "rerun_valid":
             invalidated += 1
         elif reason == "rules_changed":
             # 只計入規則沒變就會重用的項目；依目前選項本來就要重跑的不算規則造成
             rules_changed += 1
+        if result and evidence_is_stale and evidence_is_stale(snapshot, result):
+            invalidated += 1
+            to_process.append(snapshot)
+            continue
+        if reason == "applied_skipped":
+            applied_skipped += 1
+        elif reason == "no_change_skipped":
+            no_change_skipped += 1
 
         if result is None:
             to_process.append(snapshot)
@@ -470,6 +531,7 @@ def plan_new_smart_review(
 
 
 __all__ = [
+    "ReuseTargets",
     "SmartReviewPlan",
     "SmartReviewPlanInput",
     "SmartReviewPlanMode",

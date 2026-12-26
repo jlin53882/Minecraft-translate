@@ -13,6 +13,7 @@ from __future__ import annotations
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from functools import partial
 from typing import Any
 
 from translation_tool.core.common_batch_executor import CommonBatchExecutor
@@ -22,10 +23,15 @@ from translation_tool.translation_db.models import (
 )
 from translation_tool.translation_db.schema import SRC_AI
 from translation_tool.translation_db.smart_review_escalation import (
+    adjacent_evidence_is_stale,
     escalate_needs_context_results,
 )
-from translation_tool.translation_db.smart_review_history import SmartReviewHistoryStore
+from translation_tool.translation_db.smart_review_history import (
+    REUSE_MAX_RUNS,
+    SmartReviewHistoryStore,
+)
 from translation_tool.translation_db.smart_review_planner import (
+    ReuseTargets,
     SmartReviewPlanInput,
     SmartReviewPlanMode,
     plan_new_smart_review,
@@ -762,7 +768,7 @@ def run_smart_review(
         message=(
             f"已讀取目前候選 {len(snapshots):,} 筆，"
             + (
-                "正在讀取目前版本最近兩份歷史 JSON…"
+                "正在讀取目前版本的歷史 JSON…"
                 if plan_input.use_recent_history
                 else "正在建立精確執行計畫…"
             )
@@ -776,7 +782,7 @@ def run_smart_review(
                 progress,
                 phase="history_loading",
                 message=(
-                    f"正在讀取第 {run_count}/2 份歷史 JSON…"
+                    f"正在讀取第 {run_count} 份歷史 JSON…"
                     f"已讀取 {candidate_count:,} 筆候選。"
                 ),
                 selected=len(snapshots),
@@ -785,8 +791,14 @@ def run_smart_review(
         history_runs_consulted, historical_candidates = SmartReviewHistoryStore(
             db.path
         ).recent_candidate_payloads(
-            max_runs=2,
+            max_runs=REUSE_MAX_RUNS,
             version=plan_input.version,
+            targets=ReuseTargets(
+                snapshots,
+                provider=plan_input.provider,
+                model=plan_input.model,
+                include_context=True,
+            ),
             progress=history_progress,
         )
     _report_preparation(
@@ -807,6 +819,7 @@ def run_smart_review(
         history_runs_consulted=history_runs_consulted,
         plan_input=plan_input,
         mode=SmartReviewPlanMode.EXACT_EXECUTION,
+        evidence_is_stale=partial(adjacent_evidence_is_stale, db),
     )
     batch_size = max(
         1,
