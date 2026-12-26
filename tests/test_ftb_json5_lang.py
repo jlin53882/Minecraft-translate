@@ -153,7 +153,12 @@ def test_existing_chinese_lines_are_kept_and_rescanned(pack, db, tmp_path):
 
 def test_damaged_language_files_are_reported_and_never_overwritten(pack, db, tmp_path):
     english = pack / LANG / "en_us/chapters/one.json5"
-    for content in ('{"quest.1A.title": "Cut', '{"quest.1A.title": 5}', "[]"):
+    for content in (
+        '{"quest.1A.title": "Cut',
+        '{"quest.1A.title": 5}',
+        "[]",
+        '{"quest.1A.title": "One", "other": "a", "other": "b"}',
+    ):
         english.write_text(content, encoding="utf-8")
         scan = scan_pack_sources(pack, VERSION)
         assert [issue["reason"] for issue in scan.issues] == ["json5_parse_failed"]

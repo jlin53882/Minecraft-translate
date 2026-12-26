@@ -25,13 +25,23 @@ _JSON5_ONLY = re.compile(
 _TEXT_FIELDS = ("title", "subtitle", "description")
 
 
+def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    values = dict(pairs)
+    if len(values) != len(pairs):
+        keys = [key for key, _value in pairs]
+        repeated = sorted({key for key in keys if keys.count(key) > 1})
+        raise ValueError(f"重複的鍵：{'、'.join(repeated)}")
+    return values
+
+
 def parse_json5(text: str) -> Any:
-    """解析 FTB Quests 寫出的 JSON5：註解、結尾逗號與沒有引號的鍵；其他寫法丟出 ``ValueError``。"""
+    """解析 FTB Quests 寫出的 JSON5：註解、結尾逗號與沒有引號的鍵；其他寫法與重複的鍵丟出 ``ValueError``。"""
     without_comments = _COMMENT.sub(lambda m: m[1] or " ", text.removeprefix("\ufeff"))
     return json.loads(
         _JSON5_ONLY.sub(
             lambda m: m[1] or (f'"{m[2]}"' if m[2] else ""), without_comments
-        )
+        ),
+        object_pairs_hook=_unique_keys,
     )
 
 
