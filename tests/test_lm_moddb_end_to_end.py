@@ -232,15 +232,22 @@ def test_missing_translation_table_stops_before_the_model(lab: Lab):
     assert after == before_output
 
 
-def test_missing_table_stops_even_without_a_target_version(lab: Lab):
+@pytest.mark.parametrize(
+    "damage",
+    ["DROP TABLE translation", "ALTER TABLE meta RENAME COLUMN value TO other"],
+)
+def test_incomplete_database_stops_even_without_a_target_version(lab: Lab, damage: str):
     """啟用資料庫但沒選版本：正常的資料庫只是用不到，結構不完整時仍要停止。"""
     lab.version = ""
     lab.replies[A] = "模型籃"
     lab.run()
     assert lab.requests == [{A, C, D}]
     lab.clear_cache()
-    _execute(lab.database, "DROP TABLE translation")
-    with pytest.raises(DatabaseUnavailableError, match="translation"):
+    triggers = _rows(
+        lab.database, "SELECT name FROM sqlite_schema WHERE type='trigger'"
+    )
+    _execute(lab.database, *(f"DROP TRIGGER {name}" for (name,) in triggers), damage)
+    with pytest.raises(DatabaseUnavailableError, match="結構不完整"):
         lab.run()
     assert lab.requests == []
 

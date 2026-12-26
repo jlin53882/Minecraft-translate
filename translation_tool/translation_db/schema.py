@@ -1613,6 +1613,14 @@ def inspect_structure(conn: sqlite3.Connection) -> DatabaseCheck:
             return DatabaseCheck(DB_FOREIGN)
         if "meta" not in names:
             return DatabaseCheck(DB_INCOMPLETE, "缺少資料表 meta")
+        meta_columns = {r[1] for r in conn.execute("PRAGMA table_info(meta)")}
+        lost = [f"meta.{c}" for c in ("key", "value") if c not in meta_columns]
+        if lost:  # 讀不到版本，後面的檢查都無從做起
+            return (
+                DatabaseCheck(DB_INCOMPLETE, _missing_text(lost))
+                if mostly_ours
+                else DatabaseCheck(DB_FOREIGN)
+            )
         row = conn.execute(
             "SELECT value FROM meta WHERE key='schema_version'"
         ).fetchone()

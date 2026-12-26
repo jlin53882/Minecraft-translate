@@ -101,6 +101,8 @@ def test_missing_table_is_refused_without_repair(database: Path, table: str):
 @pytest.mark.parametrize(
     ("table", "column"),
     [
+        ("meta", "key"),
+        ("meta", "value"),
         ("entry", "en_us"),
         ("translation", "zh_tw"),
         ("translation", "review_status"),
