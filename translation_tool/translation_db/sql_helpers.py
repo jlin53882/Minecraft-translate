@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from translation_tool.core.lm_format_policy import (
-    KEY_CONTEXT_MAX_CHARS,
     KEY_CONTEXT_SPACES,
     LANG_KINDS,
     NAME_USAGES,
@@ -33,7 +32,7 @@ def usage_key_sql(kind: str, en_us: str, key: str) -> str:
     )
     return (
         f"CASE WHEN {kind} NOT IN ({kinds}) OR {core} = '' OR NOT (1{single}) THEN '' "
-        f"WHEN length({core}) <= {KEY_CONTEXT_MAX_CHARS} OR instr({key}, '.') = 0 "
+        f"WHEN instr({key}, '.') = 0 "
         f"THEN NULLIF({key}, '') "
         f"ELSE CASE substr({key}, 1, instr({key}, '.') - 1) {names} ELSE {key} END END"
     )

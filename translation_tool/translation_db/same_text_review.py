@@ -33,7 +33,12 @@ from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from translation_tool.core.lm_format_policy import KEY_CONTEXT_MAX_CHARS, usage_key
+from translation_tool.core.lm_format_policy import (
+    KEY_CONTEXT_MAX_CHARS,
+    LANG_KINDS,
+    lang_fragment_edges,
+    usage_key,
+)
 
 from .content_identity import (
     PACK_KINDS,
@@ -320,16 +325,19 @@ def reuse_scope(kind: str, mod_id: str, key: str, en_us: str) -> tuple[str, ...]
 
     句子與片語不受限（空範圍）。語言檔的單詞意思取決於用途（:func:`usage_key`），限同一個
     模組的同一種用途；很短的原文（單位、方位、冠詞、縮寫）還要逐字相同，大小寫不同就不是
-    同一個詞。條目編輯區的「相同原文」建議不受此限，仍可逐筆參考。
+    同一個詞。拼句片段（`` to``）的前後空白是分隔字元，空白不同也不互相套用。
+    條目編輯區的「相同原文」建議不受此限，仍可逐筆參考。
     """
+    edges = lang_fragment_edges(en_us) if kind in LANG_KINDS else None
     usage = usage_key(kind, en_us, key)
     if usage == "":
-        return ()
+        return edges or ()
     core = en_us.strip()
     return (
         content_mod_value(kind, mod_id),
         usage or key,
         core if len(core) <= KEY_CONTEXT_MAX_CHARS else "",
+        *(edges or ()),
     )
 
 
@@ -680,7 +688,8 @@ def _collect(
 def _current_target(conn: sqlite3.Connection, item: SameTextApplyItem) -> tuple | None:
     return conn.execute(
         "SELECT e.en_us, ft.zh_tw, ft.source, "
-        f"{effective_review_sql('ft', True)}, tt.revision, e.kind, e.mod_id, e.key "
+        f"{effective_review_sql('ft', True)}, tt.revision, e.kind, e.mod_id, e.key, "
+        f"{reference_locale_sql('e')} "
         "FROM entry e LEFT JOIN effective ft ON ft.entry_id = e.id "
         "LEFT JOIN translation tt ON tt.entry_id = e.id AND tt.source = ft.source "
         "WHERE e.id = ?",
@@ -694,7 +703,7 @@ def _current_canonical(
     return conn.execute(
         "SELECT ft.zh_tw, ft.checker, "
         f"{effective_review_sql('ft', True)}, tt.revision, e.en_us, "
-        "e.kind, e.mod_id, e.key "
+        f"e.kind, e.mod_id, e.key, {reference_locale_sql('e')} "
         "FROM effective ft JOIN entry e ON e.id = ft.entry_id "
         "LEFT JOIN translation tt ON tt.entry_id = ft.entry_id AND tt.source = ft.source "
         "WHERE ft.entry_id = ?",
@@ -719,9 +728,12 @@ def _canonical_unchanged(
     item: SameTextApplyItem, canonical: tuple, target: tuple
 ) -> bool:
     """統一譯文的來源條目仍是同一段已審核譯文（revision 也沒變），原文與目標寬鬆相同，
-    且在同一個沿用範圍（:func:`reuse_scope`）。"""
+    來源語系相同，且在同一個沿用範圍（:func:`reuse_scope`）。"""
+    locale = _member_locale(target[5], str(target[8]))
     return (
-        _fast_loose(canonical[4]) == _fast_loose(target[0])
+        locale is not None
+        and locale == _member_locale(canonical[5], str(canonical[8]))
+        and _fast_loose(canonical[4]) == _fast_loose(target[0])
         and reuse_scope(*canonical[5:8], canonical[4])
         == reuse_scope(*target[5:8], target[0])
         and canonical[0] == item.zh_tw

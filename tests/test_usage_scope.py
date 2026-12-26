@@ -7,7 +7,11 @@ import itertools
 import pytest
 
 from app.services_impl.moddb_translate_merge import select_merged_rows
-from translation_tool.core.lm_format_policy import build_payload_item, usage_key
+from translation_tool.core.lm_format_policy import (
+    build_payload_item,
+    usage_key,
+    with_fragment_edges,
+)
 from translation_tool.core.lm_moddb_context import attach_reviewed_glossary
 from translation_tool.core.official_locale import (
     reviewed_translation_for_item,
@@ -104,7 +108,8 @@ def _reused(db, key, en, *, kind=KIND_LANG, mod="foo"):
         (KIND_LANG, "Lead", "block.foo.lead", "object"),
         (KIND_LANG, "Lead", "gui.foo.lead", "gui.foo.lead"),
         (KIND_LANG, "Lead", "item", "item"),
-        (KIND_LANG, "Ice", "item.foo.ice", "item.foo.ice"),
+        (KIND_LANG, "Tin", "item.foo.tin", "object"),
+        (KIND_LANG, "Tin", "gui.foo.tin", "gui.foo.tin"),
         (KIND_KUBEJS_LANG, "Power", "enchantment.foo.power", "enchantment"),
         (KIND_LANG, "Lead", "", None),
         (KIND_PATCHOULI, "Lead", "", ""),
@@ -213,15 +218,20 @@ def test_names_and_sentences_are_still_reused(db):
             _lang("block.foo.crusher", "Crusher", "粉碎機"),
             _lang("item.foo.crusher", "Crusher", ""),
             _lang("block.bar.crusher", "Crusher", "碎石機", "bar"),
+            _lang("block.foo.tin", "Tin", "錫"),
+            _lang("item.foo.tin", "Tin", ""),
             _lang("gui.foo.a", "Needs more power", "需要更多能量"),
             _lang("tooltip.bar.b", "Needs more power", "", "bar"),
         ],
     )
     _review(db, "block.foo.crusher", "粉碎機")
     _review(db, "gui.foo.a", "需要更多能量")
+    _review(db, "block.foo.tin", "錫")
+    assert _reused(db, "item.foo.tin", "Tin")[0] == "錫"
     assert _reused(db, "item.foo.crusher", "Crusher")[0] == "粉碎機"
     assert _reused(db, "tooltip.foo.c", "Needs more power")[0] == "需要更多能量"
     groups = {g.en_us: g for g in db.list_same_text_groups(VERSION)}
+    assert len(groups["Tin"].members) == 2
     assert {m.mod_id for m in groups["Crusher"].members} == {"foo"}  # 不跨模組
     assert {m.mod_id for m in groups["Needs more power"].members} == {"foo", "bar"}
 
@@ -272,3 +282,73 @@ def test_smart_review_twins_need_the_same_usage(db):
         assert not found["gui.foo.battery.charge"].twin_entry_ids
     assert db.count_smart_review_candidates(version=VERSION) == 3
     assert db.count_untranslated_merged(VERSION) == 0
+
+
+def _apply_all(db, group):
+    canonical = group.default_candidate
+    return db.apply_same_text_canonical(
+        [
+            SameTextApplyItem(
+                m.entry_id,
+                canonical.zh_tw,
+                canonical.entry_id,
+                canonical.revision,
+                m.en_us,
+                m.zh_tw,
+                m.source,
+                m.reviewed,
+                m.revision,
+            )
+            for m in group.members
+            if m.entry_id != canonical.entry_id
+        ]
+    )
+
+
+@pytest.mark.parametrize(
+    ("fragment", "plain"), [(" to", "to"), (" nand ", "nand"), (" %s s", "%s s")]
+)
+def test_spacing_around_a_fragment_is_part_of_the_text(db, fragment, plain):
+    """拼句片段的前後空白是分隔字元：空白不同的不列為同文，空白相同的仍可統一。"""
+    db.ingest(
+        VERSION,
+        [
+            _lang("gui.foo.to", plain, ""),
+            _lang("gui.foo.to", fragment, "", PACK, KIND_KUBEJS_LANG),
+        ],
+    )
+    _review(db, "gui.foo.to", "至")
+    assert db.list_same_text_groups(VERSION) == []
+
+    other = "foo@Other@bbbbbbbbbbbb"
+    db.ingest(VERSION, [_lang("gui.foo.to", fragment, "", other, KIND_KUBEJS_LANG)])
+    _review(db, "gui.foo.to", " 至", other)
+    (group,) = db.list_same_text_groups(VERSION)
+    assert {m.mod_id for m in group.members} == {PACK, other}
+
+
+@pytest.mark.parametrize("kind", [KIND_LANG, KIND_KUBEJS_LANG])
+def test_model_output_gets_the_fragment_spacing_back(kind):
+    item = {"_kind": kind, "source_text": " to", "text": " to"}
+    assert with_fragment_edges(item, "至") == " 至"
+
+
+def test_source_locale_is_checked_again_when_applying(db):
+    """預覽之後重新掃描改了來源語系：不再是同一種語言的原文，略過不寫。"""
+    keys = ("block.foo.crusher", "item.foo.crusher")
+    items = [_lang(k, "Crusher", "", PACK, KIND_KUBEJS_LANG) for k in keys]
+    db.ingest(VERSION, items)
+    _review(db, keys[0], "粉碎機", PACK)
+    (group,) = db.list_same_text_groups(VERSION)
+
+    db._conn.execute(
+        "UPDATE entry_origin SET source_locale='pt_br' WHERE entry_id=?",
+        (_row(db, keys[1], PACK).id,),
+    )
+    db._conn.commit()
+    result = _apply_all(db, group)
+    assert (result.applied, result.stale) == (0, 1)
+
+    db._conn.execute("UPDATE entry_origin SET source_locale='en_us'")
+    db._conn.commit()
+    assert _apply_all(db, group).applied == 1

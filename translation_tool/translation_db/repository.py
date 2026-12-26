@@ -390,7 +390,7 @@ def _reviewed_exact_quality_ok(en_us: str, zh_tw: str, kind: str) -> bool:
         return True
     return (
         status == "whitespace"
-        and kind == KIND_LANG
+        and kind in LANG_KINDS
         and lang_fragment_edges(en_us) is not None
     )
 

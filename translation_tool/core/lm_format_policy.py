@@ -26,8 +26,8 @@ STRUCTURED_KINDS = frozenset(
 )
 # 模組 jar 與 KubeJS 的語言檔：鍵是「類別.模組.名稱」，看得出用途
 LANG_KINDS = (KIND_LANG, KIND_KUBEJS_LANG)
-# 語言檔中不含空白的原文（單詞、縮寫、`` to``）意思取決於用途，見 ``usage_key``：
-# 去掉前後空白後不超過這個字數的（``min``、``N``）只認同一個鍵。固定值，不隨掃描設定變動。
+# 去掉前後空白後不超過這個字數的語言檔原文是縮寫或拼句片段（``min``、``N``、`` to``）。
+# 固定值，不隨掃描設定變動。
 KEY_CONTEXT_MAX_CHARS = 3
 # 命名遊戲內容的鍵類別 → 用途：同一個模組裡同類別的同名內容是同一個名稱。
 # 其他類別（介面、提示、設定…）的同一個單詞常有不同意思，只認同一個鍵。
@@ -185,8 +185,9 @@ def usage_key(kind: str | None, text: object, key: object) -> str | None:
     """原文的用途：用途不同的相同原文不共用譯文（``Lead`` 可以是鉛，也可以是領先）。
 
     - 不取決於用途的原文（句子、片語、語言檔以外的類型）回傳空字串，可以跨鍵共用；
-    - 很短的原文，或鍵的類別不是遊戲內容名稱（``NAME_USAGES``）時，用途就是鍵本身；
-    - 其他單詞以鍵的類別為用途，同一個模組的方塊與物品同名時仍共用；
+    - 鍵的類別是遊戲內容名稱（``NAME_USAGES``）時以類別為用途，同一個模組的方塊與物品
+      同名時仍共用（``Tin`` 錫）；
+    - 其他單詞與縮寫（介面、提示、設定…的 ``min``、``N``）的用途就是鍵本身；
     - 需要鍵卻沒有鍵時回傳 None：無法判斷用途，不可共用。
 
     SQL 版本是 ``translation_db.sql_helpers.usage_key_sql``，兩邊必須一致。
@@ -195,8 +196,6 @@ def usage_key(kind: str | None, text: object, key: object) -> str | None:
         return ""
     if not isinstance(key, str) or not key:
         return None
-    if len(str(text).strip(KEY_CONTEXT_SPACES)) <= KEY_CONTEXT_MAX_CHARS:
-        return key
     category, dot, _rest = key.partition(".")
     return NAME_USAGES.get(category, key) if dot else key
 
@@ -209,7 +208,7 @@ def _fragment_edges(item: dict[str, Any], source: object) -> tuple[str, str] | N
     中間沒有空白、且很短（``KEY_CONTEXT_MAX_CHARS``）或整段是字母數字的才算片段；掃描補回的
     時間格式（``is_duration_value``）也算。
     """
-    if kind_for_item(item) != KIND_LANG or not isinstance(source, str):
+    if kind_for_item(item) not in LANG_KINDS or not isinstance(source, str):
         return None
     core = source.strip()
     if not core or core == source:
