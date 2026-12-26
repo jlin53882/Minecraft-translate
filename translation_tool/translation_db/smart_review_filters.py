@@ -327,8 +327,10 @@ class SmartReviewCandidateSelectionMixin:
             ("idx_entry_en",),
         ):
             twin_entry_source = "entry e INDEXED BY idx_entry_en"
-        for start in range(0, len(groups), _SMART_REVIEW_TWIN_GROUP_CHUNK_SIZE):
-            chunk = groups[start : start + _SMART_REVIEW_TWIN_GROUP_CHUNK_SIZE]
+        # 用途由程式在讀出後區分；只差用途的群組查詢條件相同，合併後只查一次
+        texts = list(dict.fromkeys(group[:7] for group in groups))
+        for start in range(0, len(texts), _SMART_REVIEW_TWIN_GROUP_CHUNK_SIZE):
+            chunk = texts[start : start + _SMART_REVIEW_TWIN_GROUP_CHUNK_SIZE]
             cte_prefix = selection.reference_cte.rstrip()
             if cte_prefix:
                 cte_prefix += ", "
