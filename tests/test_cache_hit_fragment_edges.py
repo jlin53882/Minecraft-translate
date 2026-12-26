@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import orjson
 import pytest
 
 from translation_tool.core import lm_translator
@@ -13,6 +12,7 @@ from translation_tool.core.lm_translator_shared_cache import (
     cache_hit_output_text,
     fast_split_items_by_cache,
 )
+from translation_tool.utils import json_bytes
 
 
 def _item(path, source, **extra):
@@ -107,7 +107,7 @@ def test_directory_translation_writes_padded_cache_hit_without_model(
     lang_file = input_root / "assets" / "demo" / "lang" / "en_us.json"
     lang_file.parent.mkdir(parents=True, exist_ok=True)
     source = {"gui.m.joiner": " and ", "gui.m.sword": "Iron Sword"}
-    lang_file.write_bytes(orjson.dumps(source))
+    lang_file.write_bytes(json_bytes.dumps(source))
 
     monkeypatch.setattr(lm_translator, "validate_api_keys", lambda: None)
     monkeypatch.setattr(lm_translator, "reload_translation_cache", lambda: None)
@@ -158,7 +158,7 @@ def test_directory_translation_writes_padded_cache_hit_without_model(
         )
     )
 
-    payload = orjson.loads(next(out_root.rglob("*.json")).read_bytes())
+    payload = json_bytes.loads(next(out_root.rglob("*.json")).read_bytes())
     assert payload == {"gui.m.joiner": " 與 ", "gui.m.sword": "鐵劍"}
     assert sent == []  # 全部命中快取，沒有項目送模型
     assert cache["gui.m.joiner"]["dst"] == "與"  # 不批次改寫磁碟上的快取

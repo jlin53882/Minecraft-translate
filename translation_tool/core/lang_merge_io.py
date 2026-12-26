@@ -10,7 +10,7 @@ import zipfile
 from abc import ABC, abstractmethod
 from typing import Any
 
-import orjson as json
+from translation_tool.utils import json_bytes
 
 from ..utils.cancellation import raise_if_cancelled
 from ..utils.log_unit import log_warning
@@ -62,11 +62,11 @@ class DirReader(ABC):
         if not cleaned:
             return {}
         try:
-            return json.loads(cleaned)
-        except json.JSONDecodeError:
+            return json_bytes.loads(cleaned)
+        except json_bytes.JSONDecodeError:
             pass
         try:
-            # orjson 不接受字串裡未跳脫的 tab／換行與註解，但遊戲照樣讀得到；
+            # json_bytes 不接受字串裡未跳脫的 tab／換行與註解，但遊戲照樣讀得到；
             # 改用寬鬆解析，與 Mod DB 掃描器一致
             return loads_game_json(cleaned)
         except Exception as e:

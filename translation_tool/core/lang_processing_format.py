@@ -11,7 +11,8 @@ from collections.abc import Callable
 from typing import Any
 
 import opencc  # 導入 OpenCC 庫
-import orjson as json
+
+from translation_tool.utils import json_bytes
 
 from ..utils.log_unit import log_debug
 from ..utils.text_processor import apply_replace_rules
@@ -154,9 +155,7 @@ def dump_json_bytes(obj: Any) -> bytes:
     Returns:
         bytes: JSON 格式的位元組資料。
     """
-    # 遵循既有程式風格：使用 orjson
-    # OPT_INDENT_2 選項用於增加 2 個空格的縮排，使 JSON 易讀。
-    return json.dumps(obj, option=json.OPT_INDENT_2)
+    return json_bytes.dumps(obj)
 
 
 # --------------------------------------------------------------------------

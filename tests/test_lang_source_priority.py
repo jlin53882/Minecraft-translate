@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import orjson
 import pytest
 
 from translation_tool.core import lang_merge_content, lang_merge_pipeline, lang_merger
 from translation_tool.core.lang_merge_io import register_lang_source
+from translation_tool.utils import json_bytes
 
 
 def _register(*paths: str) -> dict[str, str]:
@@ -87,8 +87,8 @@ def test_mod_with_json_and_lang_outputs_json_from_the_json_sources(
 ):
     lang_dir = tmp_path / "in" / "assets" / "demo" / "lang"
     lang_dir.mkdir(parents=True)
-    (lang_dir / "en_us.json").write_bytes(orjson.dumps({"item.demo.a": "A"}))
-    (lang_dir / "zh_cn.json").write_bytes(orjson.dumps({"item.demo.a": "简体甲"}))
+    (lang_dir / "en_us.json").write_bytes(json_bytes.dumps({"item.demo.a": "A"}))
+    (lang_dir / "zh_cn.json").write_bytes(json_bytes.dumps({"item.demo.a": "简体甲"}))
     # 舊版 .lang 與 .json 並存：key 是 1.12 時代的寫法，且排序上會晚於 .json
     (lang_dir / "en_us.lang").write_text("item.demo.legacy=Legacy\n", encoding="utf-8")
     (lang_dir / "zh_cn.lang").write_text("item.demo.legacy=旧版\n", encoding="utf-8")
@@ -100,7 +100,7 @@ def test_mod_with_json_and_lang_outputs_json_from_the_json_sources(
     assert all(not u.get("error") for u in updates)
     lang_out = out / "lang_output" / "assets" / "demo" / "lang"
     assert not list(lang_out.glob("*.lang"))
-    data = orjson.loads((lang_out / "zh_tw.json").read_bytes())
+    data = json_bytes.loads((lang_out / "zh_tw.json").read_bytes())
     assert data == {"item.demo.a": "TW:简体甲"}
 
 

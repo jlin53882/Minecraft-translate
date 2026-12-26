@@ -10,8 +10,9 @@ import os
 from collections.abc import Generator
 from typing import Any
 
-import orjson as json
 from opencc import OpenCC
+
+from translation_tool.utils import json_bytes
 
 # 導入我們自訂的工具
 from ..utils.config_manager import config
@@ -78,9 +79,9 @@ def compare_variants_generator(
                 continue
 
             with open(cn_file_path, "rb") as f:
-                cn_data = json.loads(f.read())
+                cn_data = json_bytes.loads(f.read())
             with open(tw_file_path, "rb") as f:
-                tw_data = json.loads(f.read())
+                tw_data = json_bytes.loads(f.read())
 
             common_keys = cn_data.keys() & tw_data.keys()
             report = {}
@@ -113,11 +114,7 @@ def compare_variants_generator(
                 output_path = os.path.join(output_dir, rel_path)
                 os.makedirs(os.path.dirname(output_path), exist_ok=True)
                 with open(output_path, "wb") as f:
-                    f.write(
-                        json.dumps(
-                            report, option=json.OPT_INDENT_2 | json.OPT_APPEND_NEWLINE
-                        )
-                    )
+                    f.write(json_bytes.dumps(report, newline=True))
 
                 yield {
                     "progress": progress,

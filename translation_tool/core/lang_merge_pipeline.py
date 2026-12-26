@@ -11,7 +11,7 @@ import re
 from functools import lru_cache
 from typing import Any
 
-import orjson as json
+from translation_tool.utils import json_bytes
 
 from ..utils.log_unit import log_error, log_exception, log_info, log_warning
 from ..utils.text_processor import apply_replace_rules, recursive_translate_dict
@@ -221,7 +221,7 @@ def _process_single_mod(
         if target_has_tw:
             try:
                 with open(final_output_path, "rb") as f:
-                    final_tw = json.loads(f.read())
+                    final_tw = json_bytes.loads(f.read())
             except Exception as exc:  # noqa: BLE001 - 既有輸出讀不出來時從空白重建，但要留下是哪個檔
                 log_warning(
                     f"{log_prefix}既有輸出 zh_tw.json 無法讀取，將從空白內容重建："

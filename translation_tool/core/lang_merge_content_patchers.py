@@ -46,9 +46,7 @@ def patch_localized_content_json_impl(
             }
 
         translated_data = recursive_translate_dict_fn(cn_data, rules)
-        new_content_bytes = json_module.dumps(
-            translated_data, option=json_module.OPT_INDENT_2
-        )
+        new_content_bytes = json_module.dumps(translated_data)
 
         should_write = True
         log_msg = None
@@ -64,9 +62,7 @@ def patch_localized_content_json_impl(
                     existing_data = None
 
                 if existing_data is not None:
-                    existing_normalized_bytes = json_module.dumps(
-                        existing_data, option=json_module.OPT_INDENT_2
-                    )
+                    existing_normalized_bytes = json_module.dumps(existing_data)
                     if new_content_bytes == existing_normalized_bytes:
                         should_write = False
             except Exception as e:  # noqa: BLE001 - 錯誤已記錄或回報給呼叫端，不中斷整批流程

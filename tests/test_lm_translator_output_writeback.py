@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import orjson
 import pytest
 
 from translation_tool.core import lm_translator, lm_translator_shared_cache
@@ -12,6 +11,7 @@ from translation_tool.translation_db import (
     ScanItem,
     TranslationDB,
 )
+from translation_tool.utils import json_bytes
 
 
 def test_translate_directory_generator_cache_hit_writes_output_json(
@@ -22,7 +22,7 @@ def test_translate_directory_generator_cache_hit_writes_output_json(
 
     lang_file = input_root / "assets" / "demo_mod" / "lang" / "en_us.json"
     lang_file.parent.mkdir(parents=True, exist_ok=True)
-    lang_file.write_bytes(orjson.dumps({"a": "hello"}))
+    lang_file.write_bytes(json_bytes.dumps({"a": "hello"}))
 
     monkeypatch.setattr(lm_translator, "validate_api_keys", lambda: None)
     monkeypatch.setattr(lm_translator, "reload_translation_cache", lambda: None)
@@ -72,7 +72,7 @@ def test_translate_directory_generator_cache_hit_writes_output_json(
     outputs = list(out_root.rglob("*.json"))
     assert len(outputs) == 1
 
-    payload = orjson.loads(outputs[0].read_bytes())
+    payload = json_bytes.loads(outputs[0].read_bytes())
     assert payload["a"] == "你好"
 
 
@@ -97,7 +97,7 @@ def test_translate_directory_generator_advancement_cache_hit_round_trip(
             }
         },
     }
-    advancement_file.write_bytes(orjson.dumps(source))
+    advancement_file.write_bytes(json_bytes.dumps(source))
 
     monkeypatch.setattr(lm_translator, "validate_api_keys", lambda: None)
     monkeypatch.setattr(lm_translator, "reload_translation_cache", lambda: None)
@@ -163,7 +163,7 @@ def test_translate_directory_generator_advancement_cache_hit_round_trip(
     output_file = out_root / advancement_file.relative_to(input_root)
     assert output_file.exists()
     assert not list(out_root.rglob("*.lang"))
-    payload = orjson.loads(output_file.read_bytes())
+    payload = json_bytes.loads(output_file.read_bytes())
     assert payload["display"]["title"]["translate"] == "advancements.demo.start"
     assert payload["display"]["title"]["fallback"] == "從這裡開始"
     assert payload["display"]["title"]["extra"][0] == {"text": " 現在", "bold": True}
@@ -197,7 +197,7 @@ def test_translate_directory_generator_advancement_db_hit_round_trip(
             "description": "Description text",
         },
     }
-    advancement_file.write_bytes(orjson.dumps(source))
+    advancement_file.write_bytes(json_bytes.dumps(source))
 
     db = TranslationDB(db_path)
     db.ingest(
@@ -257,7 +257,7 @@ def test_translate_directory_generator_advancement_db_hit_round_trip(
     output_file = out_root / advancement_file.relative_to(input_root)
     assert output_file.exists()
     assert not list(out_root.rglob("*.lang"))
-    payload = orjson.loads(output_file.read_bytes())
+    payload = json_bytes.loads(output_file.read_bytes())
     assert payload["display"]["title"]["fallback"] == "從這裡開始"
     assert payload["display"]["title"]["extra"][0] == {
         "text": " 現在",
@@ -295,7 +295,7 @@ def test_translate_directory_generator_advancement_ai_result_preserves_json(
             }
         },
     }
-    advancement_file.write_bytes(orjson.dumps(source))
+    advancement_file.write_bytes(json_bytes.dumps(source))
 
     monkeypatch.setattr(lm_translator, "validate_api_keys", lambda: None)
     monkeypatch.setattr(lm_translator, "reload_translation_cache", lambda: None)
@@ -344,7 +344,7 @@ def test_translate_directory_generator_advancement_ai_result_preserves_json(
     output_file = out_root / advancement_file.relative_to(input_root)
     assert output_file.exists()
     assert not list(out_root.rglob("*.lang"))
-    payload = orjson.loads(output_file.read_bytes())
+    payload = json_bytes.loads(output_file.read_bytes())
     assert payload["criteria"] == source["criteria"]
     assert payload["display"]["title"]["text"] == "從這裡開始"
     assert payload["display"]["title"]["translate"] == "advancements.demo.start"

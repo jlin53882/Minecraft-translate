@@ -32,7 +32,7 @@ class TestExtractItemsOrder:
             time.sleep(0.05 * (7 - position))  # 先開始的檔案最後完成
             return real_loads(data, *args, **kwargs)
 
-        monkeypatch.setattr(scan.json, "loads", slow_first)
+        monkeypatch.setattr(scan.json_bytes, "loads", slow_first)
 
         file_cache, items = {}, []
         for file_cache, items in scan.extract_items_parallel(

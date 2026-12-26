@@ -3,10 +3,9 @@ from __future__ import annotations
 import zipfile
 from pathlib import Path
 
-import orjson
-
 from translation_tool.core import lang_merge_content
 from translation_tool.core.lang_merge_io import ZipReader
+from translation_tool.utils import json_bytes
 
 
 def test_patch_localized_content_json_converts_zh_cn_json_to_pretty_zh_tw(
@@ -18,7 +17,7 @@ def test_patch_localized_content_json_converts_zh_cn_json_to_pretty_zh_tw(
     with zipfile.ZipFile(zip_path, "w") as zf:
         zf.writestr(
             "assets/demo/docs/zh_cn.extra.json",
-            orjson.dumps({"title": "简体内容", "body": "Only English"}),
+            json_bytes.dumps({"title": "简体内容", "body": "Only English"}),
         )
 
     with zipfile.ZipFile(zip_path, "r") as zf:
@@ -33,7 +32,7 @@ def test_patch_localized_content_json_converts_zh_cn_json_to_pretty_zh_tw(
         )
 
     assert result["success"] is True
-    payload = orjson.loads(out_path.read_bytes())
+    payload = json_bytes.loads(out_path.read_bytes())
     assert payload == {"title": "簡體內容", "body": "Only English"}
 
 

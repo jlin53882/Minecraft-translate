@@ -7,13 +7,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import orjson
-
 from translation_tool.core import (
     lang_merge_content,
     lang_merge_pipeline,
     lang_merger,
 )
+from translation_tool.utils import json_bytes
 
 PENDING_DIR = "待翻譯"
 FILTERED_DIR = "待翻譯整理需翻譯"
@@ -25,7 +24,7 @@ def _write_folder_fixture(folder: Path) -> None:
     (folder / "assets" / "demo" / "docs").mkdir(parents=True, exist_ok=True)
 
     (folder / "assets" / "demo" / "lang" / "en_us.json").write_bytes(
-        orjson.dumps(
+        json_bytes.dumps(
             {
                 "item.demo.title": "English Title",
                 "item.demo.pending": "Only English",
@@ -33,7 +32,7 @@ def _write_folder_fixture(folder: Path) -> None:
         )
     )
     (folder / "assets" / "demo" / "lang" / "zh_cn.json").write_bytes(
-        orjson.dumps(
+        json_bytes.dumps(
             {
                 "item.demo.title": "简体说明",
                 "item.demo.pending": "Only English",
@@ -41,7 +40,7 @@ def _write_folder_fixture(folder: Path) -> None:
         )
     )
     (folder / "assets" / "demo" / "docs" / "zh_cn.extra.json").write_bytes(
-        orjson.dumps({"title": "简体内容", "body": "Only English"})
+        json_bytes.dumps({"title": "简体内容", "body": "Only English"})
     )
 
 
@@ -139,10 +138,10 @@ def test_merge_folder_basic_outputs_stable(tmp_path: Path, monkeypatch) -> None:
     assert filtered_pending_path.exists(), f"缺少 {filtered_pending_path}"
     assert localized_json_path.exists(), f"缺少 {localized_json_path}"
 
-    zh_tw_data = orjson.loads(zh_tw_path.read_bytes())
-    pending_data = orjson.loads(pending_path.read_bytes())
-    filtered_pending_data = orjson.loads(filtered_pending_path.read_bytes())
-    localized_data = orjson.loads(localized_json_path.read_bytes())
+    zh_tw_data = json_bytes.loads(zh_tw_path.read_bytes())
+    pending_data = json_bytes.loads(pending_path.read_bytes())
+    filtered_pending_data = json_bytes.loads(filtered_pending_path.read_bytes())
+    localized_data = json_bytes.loads(localized_json_path.read_bytes())
 
     assert zh_tw_data == {"item.demo.title": "TW:简体说明"}
     assert pending_data == {"item.demo.pending": "Only English"}

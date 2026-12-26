@@ -2,9 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import orjson
-
 from translation_tool.core import lm_translator
+from translation_tool.utils import json_bytes
 
 
 def test_translate_directory_generator_dry_run_writes_preview_files(
@@ -15,7 +14,7 @@ def test_translate_directory_generator_dry_run_writes_preview_files(
 
     lang_file = input_root / "assets" / "demo_mod" / "lang" / "en_us.json"
     lang_file.parent.mkdir(parents=True, exist_ok=True)
-    lang_file.write_bytes(orjson.dumps({"a": "hello"}))
+    lang_file.write_bytes(json_bytes.dumps({"a": "hello"}))
 
     # Avoid touching real API key validation / cache persistence
     monkeypatch.setattr(lm_translator, "validate_api_keys", lambda: None)
@@ -64,8 +63,8 @@ def test_translate_directory_generator_dry_run_writes_preview_files(
     assert preview_path.exists()
     assert cache_hit_preview_path.exists()
 
-    preview = orjson.loads(preview_path.read_bytes())
+    preview = json_bytes.loads(preview_path.read_bytes())
     assert preview and preview[0]["path"] == "a"
 
-    cache_preview = orjson.loads(cache_hit_preview_path.read_bytes())
+    cache_preview = json_bytes.loads(cache_hit_preview_path.read_bytes())
     assert isinstance(cache_preview, list)

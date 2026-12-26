@@ -3,14 +3,13 @@ from __future__ import annotations
 import zipfile
 from pathlib import Path
 
-import orjson
-
 from translation_tool.core import (
     lang_merge_content,
     lang_merge_pipeline,
     lang_merge_zip_io,
     lang_merger,
 )
+from translation_tool.utils import json_bytes
 
 PENDING_DIR = "待翻譯"
 FILTERED_DIR = "待翻譯整理需翻譯"
@@ -20,7 +19,7 @@ def _write_zip_fixture(zip_path: Path) -> None:
     with zipfile.ZipFile(zip_path, "w") as zf:
         zf.writestr(
             "assets/demo/lang/en_us.json",
-            orjson.dumps(
+            json_bytes.dumps(
                 {
                     "item.demo.title": "English Title",
                     "item.demo.pending": "Only English",
@@ -29,7 +28,7 @@ def _write_zip_fixture(zip_path: Path) -> None:
         )
         zf.writestr(
             "assets/demo/lang/zh_cn.json",
-            orjson.dumps(
+            json_bytes.dumps(
                 {
                     "item.demo.title": "简体说明",
                     "item.demo.pending": "Only English",
@@ -38,7 +37,7 @@ def _write_zip_fixture(zip_path: Path) -> None:
         )
         zf.writestr(
             "assets/demo/docs/zh_cn.extra.json",
-            orjson.dumps({"title": "简体内容", "body": "Only English"}),
+            json_bytes.dumps({"title": "简体内容", "body": "Only English"}),
         )
 
 
@@ -138,10 +137,10 @@ def test_merge_zip_baseline_fixture_outputs_are_stable(
     assert filtered_pending_path.exists()
     assert localized_json_path.exists()
 
-    zh_tw_data = orjson.loads(zh_tw_path.read_bytes())
-    pending_data = orjson.loads(pending_path.read_bytes())
-    filtered_pending_data = orjson.loads(filtered_pending_path.read_bytes())
-    localized_data = orjson.loads(localized_json_path.read_bytes())
+    zh_tw_data = json_bytes.loads(zh_tw_path.read_bytes())
+    pending_data = json_bytes.loads(pending_path.read_bytes())
+    filtered_pending_data = json_bytes.loads(filtered_pending_path.read_bytes())
+    localized_data = json_bytes.loads(localized_json_path.read_bytes())
 
     assert zh_tw_data == {"item.demo.title": "TW:简体说明"}
     assert pending_data == {"item.demo.pending": "Only English"}

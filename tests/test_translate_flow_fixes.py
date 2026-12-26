@@ -13,13 +13,12 @@ import re
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-import orjson as json
 import pytest
 import requests
 
 from translation_tool.core import lm_api_client
 from translation_tool.core import lm_translator_shared_loop as loop_mod
-from translation_tool.utils import cache_shards
+from translation_tool.utils import cache_shards, json_bytes
 
 # ---------------------------------------------------------------------------
 # C-2：API retry
@@ -450,8 +449,8 @@ def test_timestamp_shard_gets_sequence_suffix_when_name_collides(tmp_path):
 
     names = sorted(p.name for p in type_dir.glob("lang_??????????-*.json"))
     assert names == ["lang_0101010101-1.json", "lang_0101010101-2.json"]
-    assert json.loads((type_dir / names[0]).read_bytes()) == {"a": 1}
-    assert json.loads((type_dir / names[1]).read_bytes()) == {"b": 2}
+    assert json_bytes.loads((type_dir / names[0]).read_bytes()) == {"a": 1}
+    assert json_bytes.loads((type_dir / names[1]).read_bytes()) == {"b": 2}
 
 
 def test_oversized_write_goes_to_timestamp_shard_whole(tmp_path):
@@ -465,7 +464,7 @@ def test_oversized_write_goes_to_timestamp_shard_whole(tmp_path):
     files = list(type_dir.glob("lang_??????????-*.json"))
     assert len(files) == 1
     assert re.match(r"lang_\d{10}-1\.json", files[0].name)
-    assert len(json.loads(files[0].read_bytes())) == 25
+    assert len(json_bytes.loads(files[0].read_bytes())) == 25
     assert not (type_dir / "lang_00002.json").exists()
 
 
@@ -473,8 +472,8 @@ def test_timestamp_shards_are_loadable_and_do_not_break_active_detection(tmp_pat
     """時間戳分片檔名含 '-'，不可被誤判為編號分片。"""
     type_dir = tmp_path / "lang"
     type_dir.mkdir()
-    (type_dir / "lang_00003.json").write_bytes(json.dumps({"x": 1}))
-    (type_dir / "lang_0630123456-1.json").write_bytes(json.dumps({"y": 2}))
+    (type_dir / "lang_00003.json").write_bytes(json_bytes.dumps({"x": 1}))
+    (type_dir / "lang_0630123456-1.json").write_bytes(json_bytes.dumps({"y": 2}))
 
     active = cache_shards._get_active_shard_path(
         type_dir=type_dir, cache_type="lang", active_shard_file=".active"
@@ -625,8 +624,10 @@ def test_freshness_legacy_untracked_shards_keep_name_order_and_lose_to_tracked(
 ):
     type_dir = tmp_path / "lang"
     type_dir.mkdir()
-    (type_dir / "lang_00001.json").write_bytes(json.dumps({"K": "legacy1", "L": 1}))
-    (type_dir / "lang_00002.json").write_bytes(json.dumps({"K": "legacy2"}))
+    (type_dir / "lang_00001.json").write_bytes(
+        json_bytes.dumps({"K": "legacy1", "L": 1})
+    )
+    (type_dir / "lang_00002.json").write_bytes(json_bytes.dumps({"K": "legacy2"}))
     assert _load(tmp_path)["K"] == "legacy2"
     _save(type_dir, {"K": "new"}, force_new_shard=True)
     assert _load(tmp_path)["K"] == "new"
@@ -678,7 +679,7 @@ def test_numbered_metadata_failure_rolls_back_shard_data(tmp_path):
     ):
         _save(type_dir, {"K": "C"}, force_new_shard=False)
 
-    assert json.loads(numbered.read_bytes()) == {"K": "A"}  # 已還原
+    assert json_bytes.loads(numbered.read_bytes()) == {"K": "A"}  # 已還原
     assert (type_dir / cache_shards.SHARD_ORDER_FILE).read_bytes() == order_before
     assert _load(tmp_path)["K"] == "B"  # 磁碟狀態與序號一致，不出現舊值蓋新值
     assert not list(type_dir.glob("*.tmp"))

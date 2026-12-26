@@ -64,9 +64,9 @@ def test_loaded_rules_stay_json_serializable(tmp_path, monkeypatch):
     rules = _loaded_rules(tmp_path, monkeypatch)
     rules[0]["to"] = "X"
     assert json.loads(json.dumps(rules)) == [{"from": "hello", "to": "X"}]
-    import orjson
+    from translation_tool.utils import json_bytes
 
-    assert orjson.loads(orjson.dumps(rules)) == [{"from": "hello", "to": "X"}]
+    assert json_bytes.loads(json_bytes.dumps(rules)) == [{"from": "hello", "to": "X"}]
 
 
 def test_tracked_rule_is_not_shared_between_replace_rules():

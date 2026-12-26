@@ -501,9 +501,7 @@ def process_content_or_copy_file_impl(
                 source_data,
                 lambda value: recursive_translate_dict_fn(value, rules),
             )
-            output_bytes = json_module.dumps(
-                transformed, option=json_module.OPT_INDENT_2
-            )
+            output_bytes = json_module.dumps(transformed)
             target = safe_join(custom_output_root, pending_name, custom_resource_path)
         else:
             output_bytes = reader.read_bytes(input_path)
@@ -891,9 +889,7 @@ def process_content_or_copy_file_impl(
                         f"{log_prefix} JSON 檔案已 S2TW 轉換、格式化並複製完成。"
                     )
 
-                final_bytes = json_module.dumps(
-                    final_data, option=json_module.OPT_INDENT_2
-                )
+                final_bytes = json_module.dumps(final_data)
                 should_write = True
                 if os.path.exists(final_output_path):
                     try:
@@ -901,7 +897,7 @@ def process_content_or_copy_file_impl(
                             existing_bytes = f.read()
                         existing_normalized_data = json_module.loads(existing_bytes)
                         existing_normalized_bytes = json_module.dumps(
-                            existing_normalized_data, option=json_module.OPT_INDENT_2
+                            existing_normalized_data
                         )
                         if existing_normalized_bytes == final_bytes:
                             should_write = False
