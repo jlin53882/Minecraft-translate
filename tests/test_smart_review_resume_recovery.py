@@ -1142,3 +1142,38 @@ def test_history_reading_stops_at_the_candidate_cap_inside_one_run(
     assert (consulted, len(candidates)) == (1, 5)
     if chunks_read is not None:
         assert len(read) == chunks_read
+
+
+def test_history_of_other_versions_is_not_read_without_limit(tmp_path, monkeypatch):
+    from translation_tool.translation_db import smart_review_history as history
+
+    monkeypatch.setattr(history, "REUSE_MAX_FILES", 3)
+    store = SmartReviewHistoryStore(tmp_path / "files.db")
+    snapshots = make_snapshots(1)
+    for _ in range(6):
+        store.create_run(
+            snapshots,
+            provider="gemini",
+            model="test-model",
+            version="1.20.1",
+            requested_limit=1,
+            batch_size=1,
+        )
+    store.recover_abandoned_runs()
+    opened = []
+    original = store.repository.read_json_path
+    monkeypatch.setattr(
+        store.repository,
+        "read_json_path",
+        lambda path: opened.append(path) or original(path),
+    )
+
+    consulted, candidates = store.recent_candidate_payloads(
+        max_runs=20,
+        version="1.21.1",
+        targets=history.ReuseTargets(
+            snapshots, provider="gemini", model="test-model", include_context=False
+        ),
+    )
+
+    assert (consulted, candidates, len(opened)) == (0, [], 3)

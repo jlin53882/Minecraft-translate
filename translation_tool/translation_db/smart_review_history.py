@@ -72,6 +72,7 @@ from translation_tool.utils.config_manager import get_smart_review_settings
 # 新批次重用歷史時最多往回讀幾次校對、幾筆候選；條目都找到結果時會提早停止
 REUSE_MAX_RUNS = 20
 REUSE_MAX_CANDIDATES = 200_000
+REUSE_MAX_FILES = 100  # 含其他版本與無法解析的檔案，避免為了找目前版本讀完全部歷史
 
 
 def _run_version(payload: Mapping[str, Any]) -> str:
@@ -587,6 +588,18 @@ class SmartReviewHistoryStore:
         """讀取單一批次摘要，不把候選全部放進歷史卡片。"""
         return self._query.get_run(run_id)
 
+    def _read_run_of_version(
+        self, path: Path, version: str | None
+    ) -> dict[str, Any] | None:
+        """讀取一份批次檔；損壞、沒有 id 或不是指定版本時回傳 ``None``。"""
+        try:
+            payload = self.repository.read_json_path(path)
+            if not isinstance(payload, dict) or not payload.get("id"):
+                return None
+        except (OSError, ValueError, TypeError, KeyError):
+            return None
+        return None if version and _run_version(payload) != version else payload
+
     def recent_candidate_payloads(
         self,
         *,
@@ -603,7 +616,8 @@ class SmartReviewHistoryStore:
 
         指定 ``targets`` 時只回傳要找的條目，全部找到可重用的結果，或已讀滿
         ``REUSE_MAX_CANDIDATES`` 筆時提早停止；分片批次不會再讀後面的分片，舊版單檔批次
-        仍要先解析整個檔案。
+        仍要先解析整個檔案。含其他版本在內最多開啟 ``REUSE_MAX_FILES`` 個檔案；每個程序
+        第一次讀取前的中斷批次復原另外掃描全部批次，不受這些上限影響。
         """
         bounded = max(0, int(max_runs))
         if bounded == 0:
@@ -615,14 +629,12 @@ class SmartReviewHistoryStore:
         # 這是唯讀查詢；recovery 已在上方完成，不能讓讀取 10 萬筆歷史候選
         # 的時間持有跨程序寫入鎖，否則會阻塞套用、歷史分頁與續跑。
         with self._history_lock.process_lock:
-            for _key, path, _stamp in self._query.ranked_run_files():
-                try:
-                    payload = self.repository.read_json_path(path)
-                    if not isinstance(payload, dict) or not payload.get("id"):
-                        continue
-                except (OSError, ValueError, TypeError, KeyError):
-                    continue
-                if version_filter and _run_version(payload) != version_filter:
+            files = self._query.ranked_run_files()
+            if targets is not None:
+                files = files[:REUSE_MAX_FILES]
+            for _key, path, _stamp in files:
+                payload = self._read_run_of_version(path, version_filter)
+                if payload is None:
                     continue
                 consulted += 1
                 items = self.repository.candidate_items_unlocked(path.stem, payload)
