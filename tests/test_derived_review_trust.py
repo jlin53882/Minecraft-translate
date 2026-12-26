@@ -233,6 +233,47 @@ def test_translation_run_reuse_keeps_the_copied_mark(db):
     assert _exact(db, database_version="26.1") == set()
 
 
+def _reuse_reviewed(db, version):
+    return db.reuse_reviewed_translations(
+        version, entry_ids=[r.id for r in db.list_entries(version, limit=None)[0]]
+    )
+
+
+def test_reused_copy_with_a_non_manual_source_stays_reviewed(db):
+    """抄本蓋在「跨版本沿用」的譯文上時，再沿用到別的版本仍是已審核，不會被自動改掉。"""
+
+    def review_in(version, text):
+        _ingest(db, "item.foo.b", version=version)
+        entry_id = _row(db, "item.foo.b", version).id
+        db.save_manual(entry_id, text, propagate=False)
+        db.review_manual(entry_id, expected_zh_tw=text, propagate=False)
+        return entry_id
+
+    first = review_in("1.20.1", "舊譯文")
+    _ingest(db, "item.foo.a", "item.foo.b")
+    assert _reuse_reviewed(db, VERSION).applied == 1
+    _review(db, "item.foo.a", WRONG)
+    assert _unify(db, WRONG).applied == 1
+    copy = _row(db, "item.foo.b")
+    assert (copy.source, copy.checker) == (SRC_CROSS_VERSION, SAME_TEXT_CHECKER)
+    # 其他版本文字一致才會在批次翻譯前沿用
+    db.save_manual(first, WRONG, propagate=False)
+    db.set_priority((SRC_CROSS_VERSION, SRC_MANUAL))
+    _ingest(db, "item.foo.b", version="26.1")
+
+    assert db.reuse_from_other_versions("26.1") == 1
+
+    row = _row(db, "item.foo.b", "26.1")
+    assert (row.source, row.zh_tw) == (SRC_CROSS_VERSION, WRONG)
+    assert (row.checker, row.review_status) == (SAME_TEXT_CHECKER, "reviewed")
+    # 之後只剩另一個版本有逐筆審核的不同譯文：已審核的目標只計數，不改寫
+    db.clear_manual_review(copy.id, expected_zh_tw=WRONG)
+    review_in("1.19.2", RIGHT)
+    result = _reuse_reviewed(db, "26.1")
+    assert (result.applied, result.skipped_reviewed) == (0, 1)
+    assert _row(db, "item.foo.b", "26.1").zh_tw == WRONG
+
+
 def test_second_smart_review_look_does_not_cite_copies(db):
     """智慧校對第二次判斷附上的相鄰鍵也不用抄本；逐筆確認後才附上譯文。"""
     _ingest(db, "item.foo.a", "config.speed")

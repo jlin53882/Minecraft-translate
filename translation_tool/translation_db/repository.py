@@ -6143,14 +6143,17 @@ class TranslationDB(
 
         來源版本的譯文特殊字元與原文不一致時不沿用（那筆照常交給 AI）。
 
-        只填沒有任何譯文的條目（可限定模組與類型）；沿用時保留原本的來源與「同文統一」標記。回傳補上的條目數。
+        只填沒有任何譯文的條目（可限定模組與類型）；沿用時保留原本的來源，「同文統一」抄來的譯文
+        連同標記與審核狀態一起保留。回傳補上的條目數。
         """
         where, extra = self._untranslated_where(mod_ids, kind)
         with self._tx() as conn:
             rows = conn.execute(
                 "SELECT e.id, f2.source, f2.zh_tw, e.en_us, e.kind, "
                 f"CASE WHEN f2.checker='{SAME_TEXT_CHECKER}' THEN f2.checker "
-                "ELSE '' END FROM entry e "
+                "ELSE '' END, "
+                f"CASE WHEN f2.checker='{SAME_TEXT_CHECKER}' "
+                "THEN f2.review_status END FROM entry e "
                 "LEFT JOIN effective f ON f.entry_id = e.id "
                 f"JOIN entry e2 ON {same_content_sql('e', 'e2')} "
                 "AND e2.mc_version <> e.mc_version "
@@ -6162,19 +6165,20 @@ class TranslationDB(
             ).fetchall()
             # 譯文已確認一致；來源標記取目前優先序最高者（不可用代碼大小，人工不該被降成 AI）
             order = {s: i for i, s in enumerate(self.priority)}
-            best: dict[int, tuple[int, int, str, str]] = {}
-            for eid, source, zh_tw, en_us, entry_kind, copied in rows:
+            best: dict[int, tuple[int, int, str, str, str | None]] = {}
+            for eid, source, zh_tw, en_us, entry_kind, copied, review in rows:
                 if en_us and translation_issues(en_us, zh_tw, kind=entry_kind):
                     continue  # 來源版本的譯文格式已壞：不沿用，讓這筆留給 AI 重翻
                 rank = order.get(source, 99)
                 if eid not in best or rank < best[eid][0]:
-                    best[eid] = (rank, source, zh_tw, copied)
+                    best[eid] = (rank, source, zh_tw, copied, review)
             touched: list[int] = []
-            for eid, (_rank, source, zh_tw, copied) in best.items():
+            for eid, (_rank, *values) in best.items():
                 cur = conn.execute(
                     "INSERT OR IGNORE INTO translation "
-                    "(entry_id, source, zh_tw, checker) VALUES (?,?,?,?)",
-                    (eid, source, zh_tw, copied),
+                    "(entry_id, source, zh_tw, checker, review_status) "
+                    "VALUES (?,?,?,?,?)",
+                    (eid, *values),
                 )
                 if cur.rowcount:
                     touched.append(eid)
