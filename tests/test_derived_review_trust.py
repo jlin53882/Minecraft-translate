@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from app.views.moddb.review_scope_dialog import compute_impact
 from translation_tool.translation_db import KIND_LANG, ScanItem, TranslationDB
 from translation_tool.translation_db.same_text_review import SameTextApplyItem
 from translation_tool.translation_db.schema import (
@@ -167,3 +168,63 @@ def test_overwritten_module_translation_is_marked_as_copied(db):
     assert _unify(db, RIGHT).applied == 1
     row = _row(db, "item.foo.b")
     assert (row.source, row.checker) == (SRC_JAR_TW, SAME_TEXT_CHECKER)
+
+
+@pytest.mark.parametrize("module_translation", ["", "鐵製齒輪"])
+def test_a_copy_confirmed_unchanged_becomes_evidence(db, module_translation):
+    """譯文不必改，逐筆確認後就算依據；還原審核後又回到抄本。"""
+    _ingest(db, "item.foo.a")
+    _ingest(db, "item.foo.b", tw=module_translation)
+    _review(db, "item.foo.a", RIGHT)
+    assert _unify(db, RIGHT).applied == 1
+    db.clear_manual_review(_row(db, "item.foo.a").id, expected_zh_tw=RIGHT)
+    copy = _row(db, "item.foo.b")
+    assert (copy.review_status, copy.checker) == ("reviewed", SAME_TEXT_CHECKER)
+    assert _exact(db) == set()
+
+    impact = compute_impact(db, copy, copy.zh_tw, False)
+    assert impact.kind == "ready" and impact.preview[0].included
+    assert db.review_manual(copy.id, expected_zh_tw=RIGHT, propagate=False)
+    row = _row(db, "item.foo.b")
+    assert (row.zh_tw, row.review_status) == (RIGHT, "reviewed")
+    assert row.checker != SAME_TEXT_CHECKER
+    assert _exact(db) == {RIGHT}
+    assert compute_impact(db, row, row.zh_tw, False).kind == "none"
+
+    (history_id,) = db._conn.execute(
+        "SELECT MAX(id) FROM history WHERE entry_id=? AND action='review'", (row.id,)
+    ).fetchone()
+    assert db.revert(history_id) == 1
+    assert _row(db, "item.foo.b").checker == SAME_TEXT_CHECKER
+    assert _exact(db) == set()
+
+
+def _review_module_row(db, key):
+    """模組自帶譯文逐筆審核（來源不變）。"""
+    row = _row(db, key)
+    assert row.source == SRC_JAR_TW
+    db.review_manual(row.id, expected_zh_tw=row.zh_tw, propagate=False)
+
+
+def test_reviewed_module_translation_ranks_above_more_copies(db):
+    _ingest(db, "item.foo.a", tw=WRONG)
+    _ingest(db, "item.foo.b", "tooltip.foo.c")
+    _review_module_row(db, "item.foo.a")
+    assert _unify(db, WRONG).applied == 2
+    db.clear_manual_review(_row(db, "item.foo.a").id, expected_zh_tw=WRONG)
+    _ingest(db, "tooltip.foo.d", tw=RIGHT)
+    _review_module_row(db, "tooltip.foo.d")
+
+    (group,) = db.list_same_text_groups(VERSION)
+    assert [c.zh_tw for c in group.candidates] == [RIGHT, WRONG]
+    assert group.default_candidate.zh_tw == RIGHT
+
+
+def test_translation_run_reuse_keeps_the_copied_mark(db):
+    """批次翻譯前的跨版本沿用也不會讓抄本變成依據。"""
+    _copied_wrong_translation(db)
+    _ingest(db, "item.foo.b", version="26.1")
+    assert db.reuse_from_other_versions("26.1") == 1
+    row = _row(db, "item.foo.b", "26.1")
+    assert (row.zh_tw, row.checker) == (WRONG, SAME_TEXT_CHECKER)
+    assert _exact(db, database_version="26.1") == set()

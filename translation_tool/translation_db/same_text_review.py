@@ -262,35 +262,36 @@ def _is_manual(member: SameTextMember) -> bool:
 
 
 def _candidates(members: Sequence[SameTextMember]) -> tuple[CanonicalCandidate, ...]:
-    """成員中已審核的譯文，依「人工來源優先、成員數多、已審核成員多」排序。
+    """成員中已審核的譯文，依「有逐筆審核、人工來源、成員數多、已審核成員多」排序。
 
-    先前「同文統一」抄來的譯文不算人工來源：更正原本的條目後，預設建議是更正後的譯文，
+    只有「同文統一」抄本支持的譯文排在最後：更正原本的條目後，預設建議是更正後的譯文，
     不會因為舊的抄本比較多而改回去。
     """
     by_text: dict[str, list[SameTextMember]] = {}
     for member in members:
         if member.zh_tw:
             by_text.setdefault(member.zh_tw, []).append(member)
-    out: list[CanonicalCandidate] = []
+    ranked: list[tuple[tuple[bool, bool, int, int, str], CanonicalCandidate]] = []
     for text, same in by_text.items():
         reviewed = [m for m in same if m.reviewed and m.revision is not None]
         if not reviewed:
             continue
         # 代表條目：人工來源優先，再依條目編號，結果與掃描順序無關
         rep = min(reviewed, key=lambda m: (not _is_manual(m), m.copied, m.entry_id))
-        out.append(
-            CanonicalCandidate(
-                text,
-                rep.entry_id,
-                int(rep.revision or 0),
-                len(same),
-                len(reviewed),
-                _is_manual(rep),
-                rep.source,
-            )
+        manual = _is_manual(rep)
+        only_copies = all(m.copied for m in reviewed)
+        candidate = CanonicalCandidate(
+            text,
+            rep.entry_id,
+            int(rep.revision or 0),
+            len(same),
+            len(reviewed),
+            manual,
+            rep.source,
         )
-    out.sort(key=lambda c: (not c.manual, -c.member_count, -c.reviewed_count, c.zh_tw))
-    return tuple(out)
+        order = (only_copies, not manual, -len(same), -len(reviewed), text)
+        ranked.append((order, candidate))
+    return tuple(candidate for _order, candidate in sorted(ranked, key=lambda r: r[0]))
 
 
 def _texts_inconsistent(texts: Sequence[str]) -> bool:
