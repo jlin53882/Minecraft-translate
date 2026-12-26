@@ -120,7 +120,11 @@ def test_effective_translation_follows_source_priority(db):
 def test_old_schema_without_variant_tables_lists_nothing(tmp_path):
     path = tmp_path / "old.db"
     old = TranslationDB(path)
-    old._conn.executescript("DROP TABLE variant_translation; DROP TABLE entry_variant;")
+    old._conn.executescript(
+        "DROP TABLE variant_history; DROP TABLE variant_translation; "
+        "DROP TABLE entry_variant; "
+        "UPDATE meta SET value='17' WHERE key='schema_version';"
+    )
     old._conn.commit()
     old.close()
     ro = TranslationDB(path, readonly=True)

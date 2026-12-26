@@ -374,6 +374,7 @@ def _database_without_source_locales(tmp_path, seed=None):
             conn.execute(f"DROP TRIGGER {trigger}")
         conn.execute("DROP INDEX IF EXISTS idx_entry_origin_locale")
         conn.execute("ALTER TABLE entry_origin DROP COLUMN source_locale")
+        conn.execute("UPDATE meta SET value='15' WHERE key='schema_version'")
         # 舊版旗標：唯讀開啟不重算，改逐列判斷
         conn.execute("UPDATE meta SET value='19' WHERE key='quality_schema_version'")
     return path
