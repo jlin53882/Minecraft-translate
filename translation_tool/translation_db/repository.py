@@ -32,10 +32,9 @@ from typing import Any
 
 from translation_tool.core.lang_merge_dict import contains_cjk
 from translation_tool.core.lm_format_policy import (
-    KEY_CONTEXT_MAX_CHARS,
-    KEY_CONTEXT_SPACES,
+    LANG_KINDS,
     lang_fragment_edges,
-    needs_key_context,
+    usage_key,
 )
 from translation_tool.core.source_locale import reviewed_locale_compatible
 from translation_tool.translation_db import (
@@ -165,6 +164,7 @@ from translation_tool.translation_db.sql_helpers import (
     source_locale_match_sql,
     source_locale_sql,
     translation_review_sql,
+    usage_key_sql,
 )
 from translation_tool.translation_db.variant_edit_ops import VariantEditsMixin
 from translation_tool.utils.cache_registry import register_cache
@@ -232,19 +232,6 @@ def _matches_quality_row(
 
 
 _ENTRY_COLS = "e.id, e.kind, e.mc_version, e.mod_id, e.key, e.en_us"
-# 同原文合併中依鍵分組的條目（lm_format_policy.needs_key_context 的 SQL 版本）：
-# 語言檔中去掉前後空白後 1～KEY_CONTEXT_MAX_CHARS 字、不含空白的原文（空白字元同 KEY_CONTEXT_SPACES）
-_KEY_CONTEXT_SPACE_SQL = " || ".join(f"char({ord(ch)})" for ch in KEY_CONTEXT_SPACES)
-_KEY_CONTEXT_CORE = f"trim(e.en_us, {_KEY_CONTEXT_SPACE_SQL})"
-_KEY_CONTEXT_GROUP_SQL = (
-    f"CASE WHEN e.kind = 'lang' AND length({_KEY_CONTEXT_CORE}) "
-    f"BETWEEN 1 AND {KEY_CONTEXT_MAX_CHARS} "
-    + "".join(
-        f"AND instr({_KEY_CONTEXT_CORE}, char({ord(ch)})) = 0 "
-        for ch in KEY_CONTEXT_SPACES
-    )
-    + "THEN e.key END"
-)
 _CHUNK = 400  # SQLite 變數上限相容的批次大小
 # 條目最近一次人工活動的時間（逐筆彙總歷史；entry_activity 是它的觸發器維護版本）
 _VERSION_CONDITION = "e.mc_version = ?"  # _filter_sql 的第一個條件
@@ -337,14 +324,17 @@ def _select_reviewed_exact_rows(
     先用同種類（``rows``）的唯一對照；同種類沒有該原文時，才退回同模組／版本 lang
     （``lang_rows``）的唯一對照。同種類有候選但譯法不唯一時不重用，也不退回 lang。
 
-    意思取決於鍵的短原文（``needs_key_context``）依「原文＋鍵」各自成組，不同鍵的譯法
-    不算衝突、也不互相沿用。修剪後譯法唯一的組回傳每種原樣譯文各一筆（依查詢順序），
+    語言檔的單詞依「原文＋用途」（``usage_key``）各自成組，不同用途的譯法不算衝突、
+    也不互相沿用。其他種類（手冊、任務…）看不出單詞的用途，退回 lang 時只採用遊戲內容
+    的名稱（方塊、物品…），不採用介面文字的單詞。修剪後譯法唯一的組回傳每種原樣譯文各一筆（依查詢順序），
     前後空白不同時由翻譯入口決定是否重用，這裡不先折疊。
     """
     source_keys = {term_canonical_key(source) for source in source_texts}
 
     def group(
         candidates_rows: Sequence[tuple[int, str, str, str]],
+        *,
+        named_only: bool = False,
     ) -> dict[tuple[str, str], list[dict[str, str]]]:
         grouped: dict[tuple[str, str], list[dict[str, str]]] = {}
         for _entry_id, key, en_us, zh_tw in candidates_rows:
@@ -356,13 +346,17 @@ def _select_reviewed_exact_rows(
             source_key = term_canonical_key(en_us)
             if source_key not in source_keys:
                 continue
-            key_part = key if needs_key_context(kind, en_us) else ""
-            grouped.setdefault((source_key, key_part), []).append(
+            usage = usage_key(kind, en_us, key)
+            if usage is None or (
+                named_only and usage_key(KIND_LANG, en_us, key) == key
+            ):
+                continue
+            grouped.setdefault((source_key, usage), []).append(
                 {"key": key, "en_us": en_us, "zh_tw": zh_tw}
             )
         return grouped
 
-    by_source = group(lang_rows)
+    by_source = group(lang_rows, named_only=kind not in LANG_KINDS)
     # 同種類優先：該原文在同種類有候選時，整個以同種類的候選取代 lang 的候選
     by_source.update(group(rows))
 
@@ -396,7 +390,7 @@ def _reviewed_exact_quality_ok(en_us: str, zh_tw: str, kind: str) -> bool:
         return True
     return (
         status == "whitespace"
-        and kind == KIND_LANG
+        and kind in LANG_KINDS
         and lang_fragment_edges(en_us) is not None
     )
 
@@ -5822,7 +5816,7 @@ class TranslationDB(
         """未翻譯條目依「類型、內容模組識別、原文」合併後的組數（範圍說明的快速估算）。
 
         與機翻的相同原文合併（``app/services_impl/moddb_translate_merge.py``）同一組欄位，
-        語言檔中很短的原文同樣另外依鍵分組（``needs_key_context``）；但不區分來源語系，
+        語言檔的單詞同樣另外依用途分組（``usage_key``）；但不區分來源語系，
         也不扣除可沿用其他版本的條目，所以是估算值；精確筆數由預覽計算。
         """
         where, extra = self._untranslated_where(mod_ids, kind)
@@ -5830,7 +5824,7 @@ class TranslationDB(
             "SELECT COUNT(*) FROM (SELECT 1 FROM entry e "
             "LEFT JOIN effective f ON f.entry_id = e.id "
             f"WHERE {where} GROUP BY e.kind, {content_mod_sql('e')}, e.en_us, "
-            f"{_KEY_CONTEXT_GROUP_SQL})"
+            f"{usage_key_sql('e.kind', 'e.en_us', 'e.key')})"
         )
         return self._cached_count(sql, [version, *extra])
 

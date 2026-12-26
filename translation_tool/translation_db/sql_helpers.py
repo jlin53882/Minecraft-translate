@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+from translation_tool.core.lm_format_policy import (
+    KEY_CONTEXT_SPACES,
+    LANG_KINDS,
+    NAME_USAGES,
+)
 from translation_tool.translation_db.schema import SRC_MANUAL
 
 
@@ -9,6 +14,28 @@ def like_pattern(text: str) -> str:
     """把使用者輸入轉成含 ESCAPE 反斜線的 LIKE 字面比對模式。"""
     escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
     return f"%{escaped}%"
+
+
+def usage_key_sql(kind: str, en_us: str, key: str) -> str:
+    """原文用途（``lm_format_policy.usage_key``）的 SQL 運算式；參數是欄位的 SQL 片段。
+
+    沒有鍵的條目回傳 NULL；資料庫的條目一定有鍵，所以只作為防呆。
+    """
+    spaces = " || ".join(f"char({ord(ch)})" for ch in KEY_CONTEXT_SPACES)
+    core = f"trim({en_us}, {spaces})"
+    kinds = ",".join(f"'{value}'" for value in LANG_KINDS)
+    single = "".join(
+        f" AND instr({core}, char({ord(ch)})) = 0" for ch in KEY_CONTEXT_SPACES
+    )
+    names = " ".join(
+        f"WHEN '{category}' THEN '{usage}'" for category, usage in NAME_USAGES.items()
+    )
+    return (
+        f"CASE WHEN {kind} NOT IN ({kinds}) OR {core} = '' OR NOT (1{single}) THEN '' "
+        f"WHEN instr({key}, '.') = 0 "
+        f"THEN NULLIF({key}, '') "
+        f"ELSE CASE substr({key}, 1, instr({key}, '.') - 1) {names} ELSE {key} END END"
+    )
 
 
 def effective_review_sql(

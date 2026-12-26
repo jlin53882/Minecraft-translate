@@ -154,7 +154,7 @@ def test_character_payload_estimate_includes_fixed_item_overhead():
 
 def test_estimate_includes_json_wrapper_and_fixed_input():
     tracker = BatchBudgetTracker("lang")
-    est = tracker.estimate(_items(4, "a" * 40), CFG, fixed_input_tokens=100)
+    est = tracker.estimate(_items(4, "a " * 20), CFG, fixed_input_tokens=100)
 
     value = 4 * 40 * CFG.token_estimator.item_ascii_tokens_per_char
     assert est.count == 4

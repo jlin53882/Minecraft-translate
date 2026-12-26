@@ -12,6 +12,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from translation_tool.core.lm_format_policy import usage_key
 from translation_tool.core.source_locale import normalize_source_locale
 from translation_tool.translation_db.content_identity import (
     content_key_sql,
@@ -27,6 +28,7 @@ from translation_tool.translation_db.sql_helpers import (
     effective_review_sql,
     like_pattern,
     source_locale_sql,
+    usage_key_sql,
 )
 
 _SMART_REVIEW_TWIN_GROUP_CHUNK_SIZE = 128
@@ -38,8 +40,9 @@ def _effective_review_sql(alias: str = "f") -> str:
 
 
 def _smart_review_row_group(row: Sequence[Any]) -> tuple[Any, ...]:
-    """回傳候選列用來判斷同文的版本、內容與生效狀態。"""
-    return (row[2], row[3], row[1], row[5], row[6], row[7], row[8])
+    """回傳候選列用來判斷同文的版本、內容、生效狀態與用途（``usage_key``）。"""
+    usage = usage_key(row[1], row[5], row[4])
+    return (row[2], row[3], row[1], row[5], row[6], row[7], row[8], usage)
 
 
 def _smart_review_locale_group(
@@ -61,7 +64,7 @@ def _dedupe_same_text_rows(
     rows: Sequence[tuple[Any, ...]],
     source_locales: Mapping[int, str | None] | None = None,
 ) -> list[tuple[tuple[Any, ...], tuple[int, ...]]]:
-    """同版本、模組、種類且原文、目前譯文狀態與來源語系都相同的條目只保留第一筆。
+    """同版本、模組、種類且原文、用途、目前譯文狀態與來源語系都相同的條目只保留第一筆。
 
     已知來源語系必須相同才可合併；unknown 沒有足夠來源身分，不能和其他
     條目合併。
@@ -118,6 +121,7 @@ _SMART_REVIEW_DEDUPE_COLUMNS = (
     "effective_source",
     "effective_review",
     "source_locale",
+    "usage",
 )
 
 
@@ -145,6 +149,7 @@ def _smart_review_candidate_cte(
         f"({selection.effective_review}) AS effective_review, "
         f"{source_locale_sql('e')} "
         "AS source_locale, "
+        f"{usage_key_sql('e.kind', 'e.en_us', 'e.key')} AS usage, "
         "t.revision AS effective_revision, tm.zh_tw AS manual_zh_tw, "
         "tm.checker AS manual_checker, tm.review_status AS manual_review_status, "
         "tm.revision AS manual_revision "
@@ -340,7 +345,8 @@ class SmartReviewCandidateSelectionMixin:
                 "FROM json_each(?)), candidate_rows AS ("
                 "SELECT e.id, e.mc_version, e.mod_id, e.kind, e.en_us, "
                 "f.zh_tw AS f_zh_tw, f.source AS f_source, "
-                f"({selection.effective_review}) AS effective_review FROM "
+                f"({selection.effective_review}) AS effective_review, "
+                f"{usage_key_sql('e.kind', 'e.en_us', 'e.key')} AS usage FROM "
                 # CROSS JOIN 固定由頁面群組出發：讓規劃器自選順序時會從 f.source 的
                 # 數萬列起頭、每列重掃 json_each，頁面越多越慢（數秒到數十秒）
                 + "selected_groups g CROSS JOIN "
@@ -354,13 +360,13 @@ class SmartReviewCandidateSelectionMixin:
                 + selection.reference_join
                 + f"WHERE {selection.where_sql}) "
                 + "SELECT id, mc_version, mod_id, kind, en_us, f_zh_tw, "
-                "f_source, effective_review FROM candidate_rows"
+                "f_source, effective_review, usage FROM candidate_rows"
             )
             # json_each 將有界頁面的群組值當成小型查詢輸入，避免為每個群組
             # 展開大量 OR 條件或在補查階段重新排序整個候選集。
             params = (json.dumps(chunk, ensure_ascii=False), *selection.params)
             for row in self._q(query, tuple(params)):
-                group = tuple(row[1:])
+                group = tuple(row[1:])  # 用途不同的條目落在別的群組，不會被取用
                 group_ids.setdefault(group, set()).add(int(row[0]))
 
         completed: list[tuple[tuple[Any, ...], tuple[int, ...]]] = []

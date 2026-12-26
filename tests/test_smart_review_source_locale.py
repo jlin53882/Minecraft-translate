@@ -29,7 +29,7 @@ from translation_tool.translation_db.smart_review_run import (
 )
 
 
-def _snap(ordinal: int, locale: str | None = None, text: str = "Hello"):
+def _snap(ordinal: int, locale: str | None = None, text: str = "Hello World"):
     return SmartReviewSnapshot(
         run_id="r",
         ordinal=ordinal,
@@ -56,7 +56,7 @@ def test_default_payload_is_unchanged_golden():
                 "mc_version": "1.20.1",
                 "mod_id": "m",
                 "key": "k1",
-                "source_text": "Hello",
+                "source_text": "Hello World",
                 "current_translation": "你好",
                 "context": [],
             }
@@ -152,7 +152,7 @@ def test_dedupe_does_not_merge_different_locales():
             "1.20.1",
             "m",
             f"k{entry_id}",
-            "Hello",
+            "Hello World",
             "你好",
             1,
             "unreviewed",
@@ -190,11 +190,11 @@ def db(tmp_path):
     database.write_back(
         "1.20.1",
         [
-            WriteBackItem(KIND_LANG, "m", "a_pt", "Olá", "你好"),
-            WriteBackItem(KIND_LANG, "m", "b_pt", "Olá", "你好"),
-            WriteBackItem(KIND_LANG, "m", "c_de", "Olá", "你好"),
-            WriteBackItem(KIND_LANG, "m", "d_plain", "Olá", "你好"),
-            WriteBackItem(KIND_LANG, "m", "e_plain", "Olá", "你好"),
+            WriteBackItem(KIND_LANG, "m", "a_pt", "Olá Mundo", "你好"),
+            WriteBackItem(KIND_LANG, "m", "b_pt", "Olá Mundo", "你好"),
+            WriteBackItem(KIND_LANG, "m", "c_de", "Olá Mundo", "你好"),
+            WriteBackItem(KIND_LANG, "m", "d_plain", "Olá Mundo", "你好"),
+            WriteBackItem(KIND_LANG, "m", "e_plain", "Olá Mundo", "你好"),
         ],
         fill_other_versions=False,
     )
@@ -228,8 +228,8 @@ def test_sql_and_python_dedupe_keep_known_default_locales_distinct(db):
     db.write_back(
         "1.20.1",
         [
-            WriteBackItem(KIND_LANG, "default-locale", "en", "Hello", "你好"),
-            WriteBackItem(KIND_LANG, "default-locale", "cn", "Hello", "你好"),
+            WriteBackItem(KIND_LANG, "default-locale", "en", "Hello World", "你好"),
+            WriteBackItem(KIND_LANG, "default-locale", "cn", "Hello World", "你好"),
         ],
         fill_other_versions=False,
     )

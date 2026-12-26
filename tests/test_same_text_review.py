@@ -89,22 +89,22 @@ def test_groups_list_only_inconsistent_same_source_entries(db):
     db.ingest(
         VERSION,
         [
-            _item("a", "Cancel", "取消"),
-            _item("b", "Cancel", "取消"),  # 一致的群組不列
-            _item("c", "Close", "關閉"),
-            _item("d", "Close", "閉合"),
-            _item("e", "Open", "開啟"),
-            _item("f", "Open", ""),  # 一種譯文＋尚未翻譯
-            _item("g", "Alone", "單獨"),
-            _item("h", "Empty", ""),
-            _item("i", "Empty", ""),  # 全部未翻譯：沒有不一致可言
+            _item("a", "Cancel Order", "取消"),
+            _item("b", "Cancel Order", "取消"),  # 一致的群組不列
+            _item("c", "Close Door", "關閉"),
+            _item("d", "Close Door", "閉合"),
+            _item("e", "Open Door", "開啟"),
+            _item("f", "Open Door", ""),  # 一種譯文＋尚未翻譯
+            _item("g", "All Alone", "單獨"),
+            _item("h", "Empty Slot", ""),
+            _item("i", "Empty Slot", ""),  # 全部未翻譯：沒有不一致可言
         ],
     )
     groups = _groups(db)
-    assert sorted(g.en_us for g in groups) == ["Close", "Open"]
-    close = next(g for g in groups if g.en_us == "Close")
+    assert sorted(g.en_us for g in groups) == ["Close Door", "Open Door"]
+    close = next(g for g in groups if g.en_us == "Close Door")
     assert close.distinct_translations == 2 and close.untranslated == 0
-    opened = next(g for g in groups if g.en_us == "Open")
+    opened = next(g for g in groups if g.en_us == "Open Door")
     assert opened.distinct_translations == 1 and opened.untranslated == 1
 
 
@@ -127,9 +127,9 @@ def test_lang_and_kubejs_lang_interoperate_other_kinds_group_by_themselves(db):
     db.ingest(
         VERSION,
         [
-            _item("a", "Sonho", "夢"),
-            _pack_item(PACK_A, "k", "Sonho", "夢想"),
-            _item("p1", "Sonho", "夢境", kind="patchouli"),
+            _item("a", "Sonho Bom", "夢"),
+            _pack_item(PACK_A, "k", "Sonho Bom", "夢想"),
+            _item("p1", "Sonho Bom", "夢境", kind="patchouli"),
         ],
     )
     assert len(_groups(db)) == 1  # patchouli 只有一筆，自己不成群組
@@ -140,14 +140,14 @@ def test_lang_and_kubejs_lang_interoperate_other_kinds_group_by_themselves(db):
 
 
 def test_long_sources_are_skipped_and_every_kind_is_scanned(db):
-    long_text = "x" * 81
+    long_text = "x y" * 27  # 81 字
     db.ingest(
         VERSION,
         [
             _item("a", long_text, "甲"),
             _item("b", long_text, "乙"),
-            _item("c", "Same", "同", kind="guide"),
-            _item("d", "Same", "相同", kind="guide"),
+            _item("c", "Same Text", "同", kind="guide"),
+            _item("d", "Same Text", "相同", kind="guide"),
         ],
     )
     (group,) = _groups(db)  # 只剩 guide：沒有類型例外
@@ -160,10 +160,10 @@ def test_source_locale_isolates_groups_and_unknown_is_not_merged(db):
     db.ingest(
         VERSION,
         [
-            _pack_item(PACK_A, "k1", "Sonho", "夢", locale="pt_br"),
-            _pack_item(PACK_A, "k2", "Sonho", "夢想", locale="es_es"),
-            _pack_item(PACK_A, "k3", "Sonho", "夢境", locale="pt_br"),
-            _pack_item(PACK_A, "k4", "Sonho", "夢幻", locale="es_es"),
+            _pack_item(PACK_A, "k1", "Sonho Bom", "夢", locale="pt_br"),
+            _pack_item(PACK_A, "k2", "Sonho Bom", "夢想", locale="es_es"),
+            _pack_item(PACK_A, "k3", "Sonho Bom", "夢境", locale="pt_br"),
+            _pack_item(PACK_A, "k4", "Sonho Bom", "夢幻", locale="es_es"),
         ],
     )
     groups = _groups(db)
@@ -180,9 +180,9 @@ def test_pack_scope_limits_pack_content_but_not_jar_lang(db):
     db.ingest(
         VERSION,
         [
-            _item("a", "Sonho", "夢"),
-            _pack_item(PACK_A, "k", "Sonho", "夢想"),
-            _pack_item(PACK_B, "k", "Sonho", "夢境"),
+            _item("a", "Sonho Bom", "夢"),
+            _pack_item(PACK_A, "k", "Sonho Bom", "夢想"),
+            _pack_item(PACK_B, "k", "Sonho Bom", "夢境"),
         ],
     )
     (everything,) = _groups(db)
@@ -196,18 +196,18 @@ def test_mod_filter_and_source_text_filter(db):
     db.ingest(
         VERSION,
         [
-            _item("a", "Cancel", "取消", mod="foo"),
-            _item("b", "Cancel", "撤銷", mod="foo"),
-            _item("c", "Cancel", "取消", mod="bar"),
-            _item("d", "Close", "關閉", mod="foo"),
-            _item("e", "Close", "閉合", mod="foo"),
+            _item("a", "Cancel Order", "取消", mod="foo"),
+            _item("b", "Cancel Order", "撤銷", mod="foo"),
+            _item("c", "Cancel Order", "取消", mod="bar"),
+            _item("d", "Close Door", "關閉", mod="foo"),
+            _item("e", "Close Door", "閉合", mod="foo"),
         ],
     )
     assert len(_groups(db)) == 2
-    (scoped,) = _groups(db, mod_ids=["bar", "foo"], en_us="  cancel ")
-    assert scoped.en_us == "Cancel"
+    (scoped,) = _groups(db, mod_ids=["bar", "foo"], en_us="  cancel order ")
+    assert scoped.en_us == "Cancel Order"
     assert len(scoped.members) == 3
-    (only_foo,) = _groups(db, mod_ids=["foo"], en_us="cancel")
+    (only_foo,) = _groups(db, mod_ids=["foo"], en_us="cancel order")
     assert len(only_foo.members) == 2
 
 
@@ -215,9 +215,9 @@ def test_only_reviewed_translations_are_canonical_candidates(db):
     db.ingest(
         VERSION,
         [
-            _item("a", "Close", "關閉"),
-            _item("b", "Close", "閉合"),
-            _item("c", "Close", "關上"),
+            _item("a", "Close Door", "關閉"),
+            _item("b", "Close Door", "閉合"),
+            _item("c", "Close Door", "關上"),
         ],
     )
     (group,) = _groups(db)
@@ -233,10 +233,10 @@ def test_default_candidate_prefers_most_members_then_manual(db):
     db.ingest(
         VERSION,
         [
-            _item("a", "Close", "關閉"),
-            _item("b", "Close", "關閉"),
-            _item("c", "Close", "閉合"),
-            _item("d", "Close", "關上", source=SRC_JAR_TW),
+            _item("a", "Close Door", "關閉"),
+            _item("b", "Close Door", "關閉"),
+            _item("c", "Close Door", "閉合"),
+            _item("d", "Close Door", "關上", source=SRC_JAR_TW),
         ],
     )
     _review(db, "a", "關閉")
@@ -246,7 +246,7 @@ def test_default_candidate_prefers_most_members_then_manual(db):
     assert group.default_candidate.member_count == 2
     # 成員數相同時人工來源優先
     _review(db, "b", "關閉")
-    db.ingest(VERSION, [_item("e", "Close", "閉合")])
+    db.ingest(VERSION, [_item("e", "Close Door", "閉合")])
     _review(db, "e", "閉合")
     (group,) = _groups(db)
     counts = {c.zh_tw: c.member_count for c in group.candidates}
@@ -258,9 +258,9 @@ def test_apply_writes_reviewed_manual_rows_and_keeps_old_translations(db):
     db.ingest(
         VERSION,
         [
-            _item("a", "Close", "關閉"),
-            _item("b", "Close", "閉合", source=SRC_JAR_TW),
-            _item("c", "Close", ""),
+            _item("a", "Close Door", "關閉"),
+            _item("b", "Close Door", "閉合", source=SRC_JAR_TW),
+            _item("c", "Close Door", ""),
         ],
     )
     _review(db, "a", "關閉")
@@ -305,7 +305,9 @@ def test_canonical_that_drops_format_tokens_is_not_applied(db):
 
 
 def test_reviewed_members_need_explicit_overwrite(db):
-    db.ingest(VERSION, [_item("a", "Close", "關閉"), _item("b", "Close", "閉合")])
+    db.ingest(
+        VERSION, [_item("a", "Close Door", "關閉"), _item("b", "Close Door", "閉合")]
+    )
     _review(db, "a", "關閉")
     _review(db, "b", "閉合")
     (group,) = _groups(db)
@@ -328,9 +330,9 @@ def test_stale_target_or_canonical_is_skipped(db):
     db.ingest(
         VERSION,
         [
-            _item("a", "Close", "關閉"),
-            _item("b", "Close", "閉合"),
-            _item("c", "Close", "關上"),
+            _item("a", "Close Door", "關閉"),
+            _item("b", "Close Door", "閉合"),
+            _item("c", "Close Door", "關上"),
         ],
     )
     a = _review(db, "a", "關閉")
@@ -355,9 +357,9 @@ def test_apply_is_one_history_batch_and_revertible(db):
     db.ingest(
         VERSION,
         [
-            _item("a", "Close", "關閉"),
-            _item("b", "Close", "閉合"),
-            _item("c", "Close", ""),
+            _item("a", "Close Door", "關閉"),
+            _item("b", "Close Door", "閉合"),
+            _item("c", "Close Door", ""),
         ],
     )
     _review(db, "a", "關閉")
@@ -376,7 +378,9 @@ def test_apply_is_one_history_batch_and_revertible(db):
 
 
 def test_revert_restores_an_overwritten_reviewed_translation(db):
-    db.ingest(VERSION, [_item("a", "Close", "關閉"), _item("b", "Close", "閉合")])
+    db.ingest(
+        VERSION, [_item("a", "Close Door", "關閉"), _item("b", "Close Door", "閉合")]
+    )
     _review(db, "a", "關閉")
     _review(db, "b", "閉合")
     (group,) = _groups(db)
@@ -460,10 +464,10 @@ def test_written_rows_carry_a_recognisable_checker(db):
     db.ingest(
         VERSION,
         [
-            _item("a", "Close", "關閉"),
-            _item("b", "Close", "閉合"),
-            _item("c", "Close", "關上"),
-            _item("d", "Close", "合上", source=SRC_JAR_TW),
+            _item("a", "Close Door", "關閉"),
+            _item("b", "Close Door", "閉合"),
+            _item("c", "Close Door", "關上"),
+            _item("d", "Close Door", "合上", source=SRC_JAR_TW),
         ],
     )
     _review(db, "a", "關閉")
@@ -483,10 +487,10 @@ def test_manual_candidates_rank_before_member_count(db):
     db.ingest(
         VERSION,
         [
-            _item("a", "Close", "關閉", source=SRC_JAR_TW),
-            _item("b", "Close", "關閉", source=SRC_JAR_TW),
-            _item("c", "Close", "關閉", source=SRC_JAR_TW),
-            _item("d", "Close", "閉合"),
+            _item("a", "Close Door", "關閉", source=SRC_JAR_TW),
+            _item("b", "Close Door", "關閉", source=SRC_JAR_TW),
+            _item("c", "Close Door", "關閉", source=SRC_JAR_TW),
+            _item("d", "Close Door", "閉合"),
         ],
     )
     for key in "abc":
@@ -507,33 +511,37 @@ def test_groups_split_into_inconsistent_and_fill_categories(db):
     db.ingest(
         VERSION,
         [
-            _item("a", "Close", "關閉"),
-            _item("b", "Close", "閉合"),
-            _item("c", "Open", "開啟"),
-            _item("d", "Open", ""),
+            _item("a", "Close Door", "關閉"),
+            _item("b", "Close Door", "閉合"),
+            _item("c", "Open Door", "開啟"),
+            _item("d", "Open Door", ""),
         ],
     )
     cats = {g.en_us: g.category for g in _groups(db)}
-    assert cats == {"Close": CATEGORY_INCONSISTENT, "Open": CATEGORY_FILL}
+    assert cats == {"Close Door": CATEGORY_INCONSISTENT, "Open Door": CATEGORY_FILL}
 
 
 def test_canonical_source_text_change_makes_the_batch_stale(db):
-    db.ingest(VERSION, [_item("a", "Close", "關閉"), _item("b", "Close", "閉合")])
+    db.ingest(
+        VERSION, [_item("a", "Close Door", "關閉"), _item("b", "Close Door", "閉合")]
+    )
     a = _review(db, "a", "關閉")
     (group,) = _groups(db)
     items = _apply_items(group, "關閉")
     with db._tx() as conn:  # 統一譯文的來源條目換了原文（譯文與 revision 都沒變）
-        conn.execute("UPDATE entry SET en_us='Shut' WHERE id=?", (a,))
+        conn.execute("UPDATE entry SET en_us='Shut Door' WHERE id=?", (a,))
     result = db.apply_same_text_canonical(items)
     assert (result.applied, result.stale) == (0, 1)
     # 只差大小寫與空白仍視為同一句
     with db._tx() as conn:
-        conn.execute("UPDATE entry SET en_us=' CLOSE ' WHERE id=?", (a,))
+        conn.execute("UPDATE entry SET en_us=' CLOSE DOOR ' WHERE id=?", (a,))
     assert db.apply_same_text_canonical(items).applied == 1
 
 
 def test_duplicate_entries_in_one_batch_are_applied_once(db):
-    db.ingest(VERSION, [_item("a", "Close", "關閉"), _item("b", "Close", "閉合")])
+    db.ingest(
+        VERSION, [_item("a", "Close Door", "關閉"), _item("b", "Close Door", "閉合")]
+    )
     _review(db, "a", "關閉")
     (group,) = _groups(db)
     items = _apply_items(group, "關閉")
@@ -549,9 +557,9 @@ def test_pack_scope_also_limits_other_kinds_with_a_pack_identity(db):
     db.ingest(
         VERSION,
         [
-            _item("s1", "Hello", "你好", mod=PACK_A, kind="kubejs_script"),
-            _item("s2", "Hello", "哈囉", mod=PACK_A, kind="kubejs_script"),
-            _item("s3", "Hello", "嗨", mod=PACK_B, kind="kubejs_script"),
+            _item("s1", "Hello World", "你好", mod=PACK_A, kind="kubejs_script"),
+            _item("s2", "Hello World", "哈囉", mod=PACK_A, kind="kubejs_script"),
+            _item("s3", "Hello World", "嗨", mod=PACK_B, kind="kubejs_script"),
         ],
     )
     (everything,) = _groups(db)
@@ -563,7 +571,9 @@ def test_pack_scope_also_limits_other_kinds_with_a_pack_identity(db):
 def test_result_cache_follows_the_data_generation(db, monkeypatch):
     from translation_tool.translation_db import same_text_review as module
 
-    db.ingest(VERSION, [_item("a", "Close", "關閉"), _item("b", "Close", "閉合")])
+    db.ingest(
+        VERSION, [_item("a", "Close Door", "關閉"), _item("b", "Close Door", "閉合")]
+    )
     calls = {"n": 0}
     real = module._scan_groups
 
@@ -588,7 +598,9 @@ def test_result_cache_follows_the_data_generation(db, monkeypatch):
 def test_result_is_not_cached_when_data_changes_during_the_scan(db, monkeypatch):
     from translation_tool.translation_db import same_text_review as module
 
-    db.ingest(VERSION, [_item("a", "Close", "關閉"), _item("b", "Close", "閉合")])
+    db.ingest(
+        VERSION, [_item("a", "Close Door", "關閉"), _item("b", "Close Door", "閉合")]
+    )
     real = module._scan_groups
 
     def scan_then_write(*args, **kwargs):
@@ -609,15 +621,17 @@ def test_mods_with_groups_matches_scanning_each_mod_alone(db):
     db.ingest(
         VERSION,
         [
-            _item("a", "Close", "關閉", mod="alpha"),
-            _item("b", "Close", "閉合", mod="alpha"),  # alpha 自己就不一致
-            _item("c", "Close", "關上", mod="beta"),  # beta 只有一筆：單獨掃描沒有群組
-            _item("d", "Open", "開啟", mod="gamma"),
-            _item("e", "Open", "打開", mod="delta"),  # 只有跨模組才不一致
-            _item("f", "Stop", "停止", mod="eps"),
-            _item("g", "Stop", "", mod="eps"),  # 一種譯文加未翻譯
-            _item("h", "Same", "相同", mod="zeta"),
-            _item("i", "Same", "相同", mod="zeta"),  # 一致：不列
+            _item("a", "Close Door", "關閉", mod="alpha"),
+            _item("b", "Close Door", "閉合", mod="alpha"),  # alpha 自己就不一致
+            _item(
+                "c", "Close Door", "關上", mod="beta"
+            ),  # beta 只有一筆：單獨掃描沒有群組
+            _item("d", "Open Door", "開啟", mod="gamma"),
+            _item("e", "Open Door", "打開", mod="delta"),  # 只有跨模組才不一致
+            _item("f", "Stop Here", "停止", mod="eps"),
+            _item("g", "Stop Here", "", mod="eps"),  # 一種譯文加未翻譯
+            _item("h", "Same Text", "相同", mod="zeta"),
+            _item("i", "Same Text", "相同", mod="zeta"),  # 一致：不列
         ],
     )
     expected = sorted(

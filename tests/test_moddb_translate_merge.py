@@ -58,30 +58,34 @@ def _pack_item(namespace: str, pack: str, key: str, en_us: str) -> ScanItem:
 
 # ------------------------------------------------------------------ 分組規則
 def test_merge_key_ignores_pack_version_but_not_kind_text_or_locale():
-    base = merge_key((1, KIND_KUBEJS_LANG, f"ars@{PACK_85}", "a", "Hat"), None)
-    assert base == merge_key((2, KIND_KUBEJS_LANG, f"ars@{PACK_86}", "b", "Hat"), None)
+    base = merge_key((1, KIND_KUBEJS_LANG, f"ars@{PACK_85}", "a", "Cinder Hat"), None)
+    assert base == merge_key(
+        (2, KIND_KUBEJS_LANG, f"ars@{PACK_86}", "b", "Cinder Hat"), None
+    )
     # 預設語系與無法確認的語系同一組（與批次分組規則一致）
     assert base == merge_key(
-        (3, KIND_KUBEJS_LANG, f"ars@{PACK_85}", "c", "Hat"), "en_us"
-    )
-    assert base != merge_key((4, KIND_KUBEJS_LANG, f"ars@{PACK_85}", "d", "hat"), None)
-    assert base != merge_key(
-        (5, KIND_KUBEJS_LANG, f"other@{PACK_85}", "e", "Hat"), None
+        (3, KIND_KUBEJS_LANG, f"ars@{PACK_85}", "c", "Cinder Hat"), "en_us"
     )
     assert base != merge_key(
-        (6, KIND_KUBEJS_LANG, f"ars@{PACK_85}", "f", "Hat"), "pt_br"
+        (4, KIND_KUBEJS_LANG, f"ars@{PACK_85}", "d", "cinder hat"), None
+    )
+    assert base != merge_key(
+        (5, KIND_KUBEJS_LANG, f"other@{PACK_85}", "e", "Cinder Hat"), None
+    )
+    assert base != merge_key(
+        (6, KIND_KUBEJS_LANG, f"ars@{PACK_85}", "f", "Cinder Hat"), "pt_br"
     )
     # 一般 lang 的 mod_id 就是模組識別；不同類型不合併
-    assert merge_key((7, KIND_LANG, "ars", "g", "Hat"), None) != base
+    assert merge_key((7, KIND_LANG, "ars", "g", "Cinder Hat"), None) != base
 
 
 def test_select_merged_rows_limit_counts_groups_and_keeps_all_twins():
     rows = [
-        (1, KIND_LANG, "foo", "a", "Gear"),
-        (2, KIND_LANG, "foo", "b", "Plate"),
-        (3, KIND_LANG, "foo", "c", "Gear"),
-        (4, KIND_LANG, "foo", "d", "Rod"),
-        (5, KIND_LANG, "foo", "e", "Plate"),
+        (1, KIND_LANG, "foo", "item.a", "Gear"),
+        (2, KIND_LANG, "foo", "item.b", "Plate"),
+        (3, KIND_LANG, "foo", "item.c", "Gear"),
+        (4, KIND_LANG, "foo", "item.d", "Rod"),
+        (5, KIND_LANG, "foo", "item.e", "Plate"),
     ]
     selection = select_merged_rows(rows, {}, limit=2)
     # 上限 2 ＝ 前兩組（Gear、Plate）；第三組 Rod 不納入，但前兩組排在後面的同組條目仍納入
@@ -202,12 +206,12 @@ def test_small_limit_reads_a_window_but_still_collects_twins(db_path, monkeypatc
     db.ingest(
         "1.21.1",
         [
-            _pack_item("ars", PACK_85, "item.ars.a", "Hat"),
+            _pack_item("ars", PACK_85, "item.ars.a", "Cinder Hat"),
             _pack_item("ars", PACK_85, "item.ars.b", "Cape"),
             _pack_item("ars", PACK_85, "item.ars.c", "Boots"),
-            _pack_item("ars", PACK_86, "item.ars.z", "Hat"),  # 窗口外的同組條目
-            _pack_item("zen", PACK_85, "item.zen.a", "Hat"),  # 不同模組，不合併
-            _known_lang_item("foo", "item.foo.a", "Hat"),
+            _pack_item("ars", PACK_86, "item.ars.z", "Cinder Hat"),  # 窗口外的同組條目
+            _pack_item("zen", PACK_85, "item.zen.a", "Cinder Hat"),  # 不同模組，不合併
+            _known_lang_item("foo", "item.foo.a", "Cinder Hat"),
             _known_lang_item("foo", "item.foo.b", "Gear"),
             # 填充列：範圍要夠大，小上限才會只讀前綴
             *(

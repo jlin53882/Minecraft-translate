@@ -119,9 +119,9 @@ def test_page_completes_twins_after_raw_page_boundary(db):
     db.write_back(
         "1.20.1",
         [
-            WriteBackItem(KIND_LANG, "late", "a_rep", "First", "第一"),
-            WriteBackItem(KIND_LANG, "late", "b_rep", "Second", "第二"),
-            WriteBackItem(KIND_LANG, "late", "z_twin", "First", "第一"),
+            WriteBackItem(KIND_LANG, "late", "a_rep", "First Step", "第一"),
+            WriteBackItem(KIND_LANG, "late", "b_rep", "Second Step", "第二"),
+            WriteBackItem(KIND_LANG, "late", "z_twin", "First Step", "第一"),
         ],
         fill_other_versions=False,
     )
@@ -141,8 +141,8 @@ def test_unbounded_page_reuses_twins_collected_from_complete_selection(db, monke
     db.write_back(
         "1.20.1",
         [
-            WriteBackItem(KIND_LANG, "unbounded", "a_rep", "First", "第一"),
-            WriteBackItem(KIND_LANG, "unbounded", "z_twin", "First", "第一"),
+            WriteBackItem(KIND_LANG, "unbounded", "a_rep", "First Step", "第一"),
+            WriteBackItem(KIND_LANG, "unbounded", "z_twin", "First Step", "第一"),
         ],
         fill_other_versions=False,
     )

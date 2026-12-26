@@ -80,9 +80,9 @@ def test_same_text_mod_menu_lists_only_mods_with_groups(db, shown):
     db.ingest(
         version,
         [
-            _item("a", "Close", "關閉", mod="alpha"),
-            _item("b", "Close", "閉合", mod="alpha"),
-            _item("c", "Open", "開啟", mod="beta"),  # beta 沒有同文群組
+            _item("a", "Close Door", "關閉", mod="alpha"),
+            _item("b", "Close Door", "閉合", mod="alpha"),
+            _item("c", "Open Door", "開啟", mod="beta"),  # beta 沒有同文群組
         ],
     )
     _review(db, version, "a", "關閉", mod="alpha")
@@ -108,13 +108,13 @@ def test_same_text_mod_menu_lists_only_mods_with_groups(db, shown):
 
 
 def test_version_diff_mod_menu_lists_only_mods_with_differences(db, shown):
-    db.ingest("1.20.1", [_item("a", "Bright", "", mod="alpha")])
+    db.ingest("1.20.1", [_item("a", "Bright Light", "", mod="alpha")])
     _review(db, "1.20.1", "a", "亮色", mod="alpha")
     db.ingest(
         "26.1",
         [
-            _item("a", "Bright", "光亮", mod="alpha"),  # 與參考版本不同：有差異
-            _item("b", "Dark", "暗色", mod="beta"),  # beta 沒有參考：沒有差異
+            _item("a", "Bright Light", "光亮", mod="alpha"),  # 與參考版本不同：有差異
+            _item("b", "Dark Light", "暗色", mod="beta"),  # beta 沒有參考：沒有差異
         ],
     )
     dialog = object.__new__(vdd.VersionDiffDialog)
