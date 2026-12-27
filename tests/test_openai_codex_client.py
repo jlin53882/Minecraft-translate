@@ -833,6 +833,10 @@ def test_sse_retry_then_success_uses_same_batch_and_pinned_profile(monkeypatch):
 
     # 此測試驗證批次間節流等待，明確還原預設間隔（conftest 預設為 0）。
     monkeypatch.setattr(main, "_DEFAULT_BATCH_SLEEP", 4.0)
+    # 固定配額登記的時鐘：否則機器忙碌時，兩次讀取之間經過的時間會讓等待秒數變少
+    monkeypatch.setattr(
+        main.get_model_quota_registry(), "_request_clock", lambda: 1000.0
+    )
 
     active_profile = {"id": "profile-a"}
     token_requests = []
@@ -937,9 +941,7 @@ def test_sse_retry_then_success_uses_same_batch_and_pinned_profile(monkeypatch):
     assert [call["json"]["input"] for call in posts] == [
         posts[0]["json"]["input"]
     ] * len(posts)
-    assert waits[0] == pytest.approx(1)
-    assert waits[1] == pytest.approx(4, abs=0.01)
-    assert len(waits) == 2
+    assert waits == [1, 4]
     assert len(posts) == 3
     assert all(response.closed for response in stream_responses)
 

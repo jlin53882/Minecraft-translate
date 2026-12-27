@@ -112,6 +112,7 @@ from translation_tool.translation_db.models import (
     WriteBackItem,
     WriteBackStats,
 )
+from translation_tool.translation_db.protected_entries import ProtectedEntries
 from translation_tool.translation_db.quality import (
     format_quality_comparison,
     format_tokens,
@@ -538,6 +539,8 @@ class TranslationDB(
     _quality_page_cache: tuple[tuple, list[tuple], int] | None = None
     # 連線上已有品質旗標欄位：寫入交易提交前要重算待重算的條目（見 ``quality_flags``）
     _has_quality_flags = False
+    # 可寫連線才有：資料庫旁的禁止改寫清單（見 ``protected_entries``）
+    _protected: ProtectedEntries | None = None
 
     def __init__(
         self,
@@ -577,6 +580,7 @@ class TranslationDB(
             if not readonly:
                 init_schema(self._conn)
                 self._has_quality_flags = quality_flags.has_column(self._conn)
+                self._protected = ProtectedEntries(self._conn, self.path)
             self.has_review_state = "review_status" in {
                 row[1] for row in self._conn.execute("PRAGMA table_info(translation)")
             }
@@ -621,9 +625,14 @@ class TranslationDB(
 
     def set_priority(self, priority: tuple[int, ...]) -> None:
         """改變來源優先序（例如新登錄了自訂來源）；有變動就重建生效譯文。"""
+        previous = self.priority, self._rank
         self.priority = tuple(priority)
         self._rank = rank_sql(self.priority, "t.source")
-        self._sync_priority()
+        try:
+            self._sync_priority()
+        except BaseException:
+            self.priority, self._rank = previous
+            raise
         self.source_catalog = self._load_source_catalog()
 
     def _load_source_catalog(self) -> SourceCatalog:
@@ -740,9 +749,12 @@ class TranslationDB(
                         "ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1"
                     )
                 self._conn.commit()
-            except BaseException:
+            except BaseException as exc:
                 # 提交前的任何失敗（含品質旗標重算）都回復，不留開啟中的交易
                 self._conn.rollback()
+                blocked = self._protected.explain(exc) if self._protected else None
+                if blocked is not None:
+                    raise blocked from exc
                 raise
             finally:
                 self._write_transaction = False
@@ -934,6 +946,12 @@ class TranslationDB(
         ):
             return
         with self._tx() as conn:
+            if self._protected and row and row[0] != want:
+                self._protected.require_same_choice(
+                    conn,
+                    self._priority_order(self._stored_priority(conn)),
+                    self._priority_order(),
+                )
             self._rebuild_effective(conn)
             conn.execute(
                 "INSERT INTO meta (key, value) VALUES ('priority', ?) "

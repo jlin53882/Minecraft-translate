@@ -878,6 +878,10 @@ def test_one_batch_combines_quality_candidates_into_one_retry(
 def test_quality_retry_uses_the_configured_batch_interval(monkeypatch, configure_batch):
     config = configure_batch(retry=False)
     config["lm_translator"]["rate_limit"] = {"sleep_seconds_between_batches": 3.5}
+    # 固定配額登記的時鐘：否則機器忙碌時，兩次讀取之間經過的時間會讓等待秒數變少
+    monkeypatch.setattr(
+        main.get_model_quota_registry(), "_request_clock", lambda: 1000.0
+    )
     waits = []
     monkeypatch.setattr(main, "interruptible_sleep", waits.append)
     item = _item("Use %s\nnext", 0)
@@ -893,7 +897,7 @@ def test_quality_retry_uses_the_configured_batch_interval(monkeypatch, configure
 
     assert status == "AUTO"
     assert len(calls) == 2
-    assert any(wait == pytest.approx(3.5, abs=0.01) for wait in waits)
+    assert 3.5 in waits
 
 
 def test_batch_input_fit_reserves_retry_prompt_only_when_enabled(
