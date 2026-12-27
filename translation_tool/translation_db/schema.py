@@ -391,6 +391,8 @@ def connect(path: str | Path, *, readonly: bool = False) -> sqlite3.Connection:
 
 def init_schema(conn: sqlite3.Connection) -> None:
     """建立或更新翻譯資料庫的 schema、索引與目前 schema version。"""
+    from translation_tool.translation_db import history_archive
+
     conn.executescript(_DDL)
     row = conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
     if row is None:
@@ -408,6 +410,7 @@ def init_schema(conn: sqlite3.Connection) -> None:
         )
         _install_content_index(conn)
         _install_schema_v3_objects(conn)
+        history_archive.install_new(conn)
         conn.commit()
         _install_smart_review_objects(conn)
         _install_derived_tables(conn)
@@ -507,6 +510,8 @@ def _run_next_migration(conn: sqlite3.Connection, version: int) -> int:
     在備份與 migration 之間插入資料。
     ``init_schema`` 開頭的 ``executescript`` 會隱式 commit，交易從這裡才開始。
     """
+    from translation_tool.translation_db import history_archive
+
     next_version = version + 1
     conn.execute("BEGIN IMMEDIATE")
     try:
@@ -516,6 +521,7 @@ def _run_next_migration(conn: sqlite3.Connection, version: int) -> int:
             return current
         _backup_for_migration(conn, next_version)
         _migrate_to(conn, next_version)
+        history_archive.follow_schema(conn)
         conn.execute(
             "UPDATE meta SET value=? WHERE key='schema_version'",
             (str(next_version),),
@@ -1380,6 +1386,11 @@ def _migrate_entry_origin_locale_repair_v17(conn: sqlite3.Connection) -> None:
 
 def _schema_backup(conn: sqlite3.Connection, version: int) -> Path | None:
     """在升到 ``version`` 前建立一致的旁側備份（記憶體資料庫沒有檔案，不備份）。"""
+    return side_backup(conn, f"pre-schema-v{version}")
+
+
+def side_backup(conn: sqlite3.Connection, label: str) -> Path | None:
+    """在 ``conn`` 的寫鎖下，於資料庫旁建立 ``<檔名>.<label>-<時間戳>.bak``。"""
     main = next(
         (row[2] for row in conn.execute("PRAGMA database_list") if row[1] == "main"),
         "",
@@ -1388,7 +1399,7 @@ def _schema_backup(conn: sqlite3.Connection, version: int) -> Path | None:
         return None
     source_path = Path(main)
     backup_path = source_path.with_name(
-        f"{source_path.name}.pre-schema-v{version}-{time.time_ns()}.bak"
+        f"{source_path.name}.{label}-{time.time_ns()}.bak"
     )
     return _create_migration_backup(conn, source_path, backup_path)
 

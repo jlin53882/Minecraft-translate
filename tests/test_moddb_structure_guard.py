@@ -9,6 +9,7 @@ import pytest
 
 from app.services_impl import moddb_service
 from app.tasks.task_session import TaskSession
+from tests.history_archive_support import drop_history_archive
 from tests.test_moddb_unavailable_output import _merge, _settings, _translated
 from translation_tool.core.lang_merge_db import open_merge_db_fill
 from translation_tool.translation_db import (
@@ -66,6 +67,7 @@ def _execute(path: Path, *statements: str) -> None:
             "SELECT name FROM sqlite_schema WHERE type='trigger'"
         ).fetchall():
             conn.execute(f"DROP TRIGGER {name}")
+        drop_history_archive(conn)
         for statement in statements:
             conn.execute(statement)
         conn.commit()

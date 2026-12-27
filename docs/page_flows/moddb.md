@@ -419,6 +419,7 @@ flowchart TD
 - 背景載入使用唯讀連線（`open_database(create=False, readonly=True)`），並在套用前比對 generation、簽章與 `data_revision`。
 - `EntriesPanel` 的 AI 異常清單狀態：`entry_ids`、`drafts`、`_flagged_batch`。每次 `_set_flagged` 會把 `_flagged_batch` 加一。
 - 修復審查草稿存放在資料庫旁的 sidecar 檔（`moddb_repair_review_store.store_path`，後綴 `.repair-review.sqlite3`）。
+- 從 `history`、`variant_history` 刪除的列由資料庫觸發器存進封存表（`translation_tool/translation_db/history_archive.py`）；封存結構異常時拒絕可寫開啟與寫入交易。
 - 譯文變更的歷史紀錄存於資料庫 `history` 表，還原時依 `history_id`（單筆）或 `batch_id`（整批）查詢（見 `translation_tool/translation_db/repository.py` 的 `revert` 與 `revert_batch_replace`）。
 
 ## 錯誤處理

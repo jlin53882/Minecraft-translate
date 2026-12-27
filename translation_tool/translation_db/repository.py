@@ -41,6 +41,7 @@ from translation_tool.translation_db import (
     change_tracker,
     effective_columns,
     entry_activity,
+    history_archive,
     option_facets,
     parallel_scan,
     quality_flags,
@@ -541,6 +542,8 @@ class TranslationDB(
     _has_quality_flags = False
     # 可寫連線才有：資料庫旁的禁止改寫清單（見 ``protected_entries``）
     _protected: ProtectedEntries | None = None
+    # 上次檢查歷史封存時的（結構版本, 啟用紀錄）；兩者都沒變就不必重查
+    _archive_checked: tuple[int, str | None] | None = None
 
     def __init__(
         self,
@@ -578,6 +581,7 @@ class TranslationDB(
             if kind == DB_VALID:
                 self._recheck_structure()
             if not readonly:
+                self._require_history_archive()
                 init_schema(self._conn)
                 self._has_quality_flags = quality_flags.has_column(self._conn)
                 self._protected = ProtectedEntries(self._conn, self.path)
@@ -612,6 +616,19 @@ class TranslationDB(
         except BaseException:
             self._conn.close()
             raise
+
+    def _require_history_archive(self) -> None:
+        """歷史封存異常時拒絕寫入：之後的初始化、清理與寫入都可能刪除歷史。"""
+        current = history_archive.fingerprint(self._conn)
+        if current == self._archive_checked:
+            return
+        if self._conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='variant_history'"
+        ).fetchone():
+            reason = history_archive.refusal(self._conn)
+            if reason:
+                raise DatabaseUnavailableError(f"{reason}：{self.path}", DB_INCOMPLETE)
+        self._archive_checked = current
 
     def _recheck_structure(self) -> None:
         """用真正要使用的連線再檢查一次：檔案可能在檢查與開啟之間被換掉或清空。"""
@@ -712,6 +729,8 @@ class TranslationDB(
         with self._lock:
             self._conn.execute("BEGIN IMMEDIATE")
             try:
+                # 開啟之後，其他程式可能停用封存或動到它的結構
+                self._require_history_archive()
                 history_id_floor = self._conn.execute(
                     "SELECT COALESCE(MAX(id), 0) FROM history"
                 ).fetchone()[0]

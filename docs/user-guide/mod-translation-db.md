@@ -13,6 +13,7 @@
 | `translation` | 掛在 entry 上的譯文，每個來源最多一筆（唯一：`entry_id + source`）；`review_status`（`unreviewed`／`reviewed`／`legacy_unknown`）與來源各自獨立，任何來源都可標為已審核；非人工來源沒有狀態時視為未審核 |
 | `effective` | 每個 entry 依已審核狀態與來源優先序選出的生效譯文，並帶出人工審核狀態；寫入時維護，讀取不必重算。另有三個由觸發器維護的衍生欄位：`mc_version`（條目版本）、`diff`（「版本不同」）、`upd`（生效來源那一筆譯文的 `updated_at`） |
 | `history` | 手動儲存、人工審核、批次取代、AI 舊譯文重翻與還原的異動記錄（保存舊人工譯文、checker、審核狀態及修訂序號；同步版本共用 `batch`）；一般每個條目只保留最新 5 筆，另外保留最近一次人工審核，尚未完成 JSON 對帳的 `smart_review_apply` marker 會暫時保留，對帳完成後才可被清理 |
+| `history_archive`、`variant_history_archive` | 從 `history`、`variant_history` 刪除的列（含刪除時間、原因與條目身分）；見下方「歷史封存」 |
 | `src_change` | 「鍵值相同但原文已變動」的歷史記錄（記錄何時偵測到，不影響查詢） |
 | `variant_history` | 其他原文的人工操作記錄（儲存、沿用、審核、解除審核、還原）；隨其他原文一起刪除，清理時存進快照、還原時寫回，路徑別名合併不併入保留條目的記錄（還原合併批次可找回） |
 | `entry_variant`、`variant_translation` | 同一個條目的**其他原文**及其譯文（結構與 `entry`、`translation` 同形，`entry.en_us` 仍是主原文）。掃描與 AI 寫回遇到原文變動時寫入，資料庫升級時也會把既有的原文變動紀錄登記進來；只供一鍵流水線與機器翻譯頁的查詢使用（含語系合併與指南流水線），條目校對頁的條目詳情與「其他原文」頁籤列出（沒有譯文的其他原文旁有「沿用目前譯文」按鈕，見下方），不參與統計；資料庫清理刪除條目、路徑別名合併時，其他原文與譯文跟著條目一起快照、還原與併入（合併時同一份其他原文、同一來源的譯文不同，以保留的條目為準，還原合併批次可找回被合併條目的那筆）。流水線開啟跨版本沿用時，其他版本原文相同的條目也查得到它 |
@@ -391,6 +392,33 @@ Schema v9 將 `history` 的一般保留政策固定為「每個條目最新 5 �
 與主資料庫一起保留與備份，不應手動當成索引刪除；若資料庫來自舊版或缺少來源語系欄位，
 應讓程式執行遷移或顯示明確錯誤，而不是靜默略過預翻譯資料庫。
 
+### 歷史封存
+
+啟用後，凡是從 `history` 或 `variant_history` 刪除的列（超出保留筆數、刪除條目或其他原文、清理、合併），都會在同一筆交易存進封存表。
+封存列保留原本的所有欄位，另有刪除時間、原因與條目的類型、版本、模組、鍵，所以條目刪除後仍可查。封存寫不進去時，原本的寫入會一起取消。
+
+全新資料庫預設啟用。既有資料庫不會自動啟用；先關閉應用程式，再用工具操作：
+
+```bash
+python tools/history_archive.py --db data/mod_translation.db status   # 查看狀態
+python tools/history_archive.py --db data/mod_translation.db check    # 另外檢查筆數與完整性
+python tools/history_archive.py --db data/mod_translation.db enable   # 備份後啟用
+python tools/history_archive.py --db data/mod_translation.db disable  # 備份後停用，保留已封存的內容
+python tools/history_archive.py --db data/mod_translation.db repair   # 備份後修復觸發器或啟用紀錄
+```
+
+| 狀態 | 意義 |
+|---|---|
+| 尚未啟用 | 沒有封存，刪除的歷史不保留 |
+| 啟用中 | 結構完整，正在封存 |
+| 已停用 | 保留舊封存，之後刪除的歷史不再封存；重新啟用時會記下停用期間 |
+| 異常（已停止寫入） | 紀錄與實際結構不一致，例如觸發器或封存表不見；拒絕以可寫方式開啟，仍可唯讀查看 |
+
+- 修復只處理觸發器與啟用紀錄，並記下可能缺漏的期間。封存表或欄位不見時要從備份還原；確定放棄遺失的內容時，先 `disable` 再 `enable`，缺漏同樣會留下紀錄。
+- 啟用前就刪除的歷史不會補回來；從舊版升級途中清掉的歷史，只在升級前自動建立的備份裡。
+- 封存和翻譯資料在同一個檔案，不能取代備份，也不會自動刪除或壓縮；一百萬列約增加 0.5 GB（推估值）。
+- 其他程式同時在用資料庫時，啟用與修復要等它釋放寫入鎖；已開啟的連線會在下一次寫入時發現結構異常並停止。
+
 ## 安全與失敗契約
 
 - **只動自己的資料庫**：開啟既有檔案前先以**唯讀**連線驗證（`meta.schema_version` + `entry` 欄位）；設定指到其他 SQLite
@@ -435,6 +463,8 @@ translation_tool/translation_db/
   resolver.py    翻譯流程用的查詢（TranslationResolver）與寫回緩衝（WriteBackBuffer）
   settings.py    讀取 translation_db 設定、開啟資料庫
   cleanup.py     資料清理：匯出檢查檔、預覽與刪除、整批還原
+  history_archive.py     歷史封存：封存表、刪除觸發器、啟用狀態與結構檢查
+  source_references.py   資料庫實際引用到的來源代碼（清除與配發自訂來源前檢查）
 translation_tool/core/lm_translator_db.py   目錄翻譯的銜接（開啟、分流、寫回）
 app/services_impl/moddb_service.py          View 取用資料庫的服務層（View 不直接 import 引擎）
 app/views/moddb_view.py + app/views/moddb/  總覽 / 條目校對 / 掃描匯入
@@ -450,7 +480,8 @@ app/views/moddb_view.py + app/views/moddb/  總覽 / 條目校對 / 掃描匯入
 ## 測試
 
 `tests/test_translation_db_core.py`（資料庫、掃描、規則）、`tests/test_lm_translator_db.py`（與目錄翻譯整合）、
-`tests/test_moddb_view.py`（各頁籤與服務層）。
+`tests/test_moddb_view.py`（各頁籤與服務層）、
+`tests/test_history_archive.py`（歷史封存）、`tests/test_source_references.py`（來源代碼引用）。
 
 ## 日誌與錯誤訊息
 
