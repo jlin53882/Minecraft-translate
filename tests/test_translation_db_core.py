@@ -384,7 +384,9 @@ def test_source_priority_picks_best_and_rebuilds(tmp_path):
         d._refresh(conn, [eid])
     assert d.get_entry(eid).zh_tw == "町宮"
     d.close()
-    d2 = TranslationDB(path, priority=(SRC_JAR_TW, SRC_SUBTITLE))  # 改優先序 → 重建
+    d2 = TranslationDB(path, priority=(SRC_JAR_TW, SRC_SUBTITLE))
+    assert d2.get_entry(eid).zh_tw == "町宮"  # 只是開啟不會改變既有資料庫的優先序
+    d2.set_priority((SRC_JAR_TW, SRC_SUBTITLE))  # 改優先序 → 重建
     assert d2.get_entry(eid).zh_tw == "自帶"
     d2.close()
 

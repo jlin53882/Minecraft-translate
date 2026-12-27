@@ -923,7 +923,8 @@ def test_delayed_moddb_overview_load_discards_stale_priority(db_path, monkeypatc
     worker_connections = []
     original_init = TranslationDB.__init__
     settings_state = {"value": moddb_service.current_settings()}
-    new_priority = tuple(reversed(settings_state["value"].priority))
+    old_priority = settings_state["value"].priority
+    new_priority = tuple(reversed(old_priority))
     assert new_priority != settings_state["value"].priority
     monkeypatch.setattr(
         moddb_service, "load_db_settings", lambda: settings_state["value"]
@@ -962,7 +963,8 @@ def test_delayed_moddb_overview_load_discards_stale_priority(db_path, monkeypatc
             assert (
                 check_conn.execute("SELECT count(*) FROM stat_cache").fetchone()[0] > 0
             )
-        assert stored_priority == ",".join(str(source) for source in new_priority)
+        # 畫面重新載入，但載入設定不會改寫資料庫共用的優先序
+        assert stored_priority == ",".join(str(source) for source in old_priority)
         with pytest.raises(sqlite3.ProgrammingError):
             worker_connections[0]._conn.execute("SELECT 1")
         assert worker_connections[1] is view._db

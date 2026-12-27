@@ -14,6 +14,7 @@
 | `effective` | 每個 entry 依已審核狀態與來源優先序選出的生效譯文，並帶出人工審核狀態；寫入時維護，讀取不必重算。另有三個由觸發器維護的衍生欄位：`mc_version`（條目版本）、`diff`（「版本不同」）、`upd`（生效來源那一筆譯文的 `updated_at`） |
 | `history` | 手動儲存、人工審核、批次取代、AI 舊譯文重翻與還原的異動記錄（保存舊人工譯文、checker、審核狀態及修訂序號；同步版本共用 `batch`）；一般每個條目只保留最新 5 筆，另外保留最近一次人工審核，尚未完成 JSON 對帳的 `smart_review_apply` marker 會暫時保留，對帳完成後才可被清理 |
 | `history_archive`、`variant_history_archive` | 從 `history`、`variant_history` 刪除的列（含刪除時間、原因與條目身分）；見下方「歷史封存」 |
+| `protected_entry`、`protected_variant`、`protected_entry_log` | 啟用資料庫內保護後才有：不可改寫的條目與其他原文、當時的生效內容，以及清單的變更紀錄；見下方「保護清單」 |
 | `src_change` | 「鍵值相同但原文已變動」的歷史記錄（記錄何時偵測到，不影響查詢） |
 | `variant_history` | 其他原文的人工操作記錄（儲存、沿用、審核、解除審核、還原）；隨其他原文一起刪除，清理時存進快照、還原時寫回，路徑別名合併不併入保留條目的記錄（還原合併批次可找回） |
 | `entry_variant`、`variant_translation` | 同一個條目的**其他原文**及其譯文（結構與 `entry`、`translation` 同形，`entry.en_us` 仍是主原文）。掃描與 AI 寫回遇到原文變動時寫入，資料庫升級時也會把既有的原文變動紀錄登記進來；只供一鍵流水線與機器翻譯頁的查詢使用（含語系合併與指南流水線），條目校對頁的條目詳情與「其他原文」頁籤列出（沒有譯文的其他原文旁有「沿用目前譯文」按鈕，見下方），不參與統計；資料庫清理刪除條目、路徑別名合併時，其他原文與譯文跟著條目一起快照、還原與併入（合併時同一份其他原文、同一來源的譯文不同，以保留的條目為準，還原合併批次可找回被合併條目的那筆）。流水線開啟跨版本沿用時，其他版本原文相同的條目也查得到它 |
@@ -40,6 +41,14 @@ KubeJS／FTB 的 lang 內容，模組識別是「命名空間@整合包資料夾
 
 來源代碼：0 AI 機翻、1 模組自帶繁中、2 簡中轉繁（OpenCC `s2twp`）、3 釘宮翻譯組、4 i18n 轉換、5 自訂補充、6 人工、7 AI補譯修正（修復用的暫存來源）、8 跨版本沿用（沿用其他版本已審核譯文時另寫的一列，不覆寫目標原本的譯文與來源）。舊設定名稱「町宮字幕組」仍解析為來源 3。
 預設優先序：人工 > 釘宮翻譯組 > 自訂 > 自帶繁中 > i18n > 簡中轉繁 > AI（來源 7、8 不在預設優先序內；來源 8 的譯文寫入時就是已審核，所以先於其他來源的未審核譯文）。已審核人工譯文與舊資料中具 checker 的譯文維持校驗優先；未審核的人工譯文依一般來源優先序排序；審核狀態獨立於來源，已審核的譯文先於其他來源的未審核譯文。
+
+優先序存在資料庫裡，所有開啟它的程式共用：
+
+- 開啟既有資料庫不會改變優先序。設定頁的順序和資料庫不同時，資料庫位置列會提示；先按「預覽套用後的差異」看會換掉多少譯文、來源與審核狀態，
+  再按「套用到資料庫」。預覽後資料或設定有變動就要重新預覽。
+- 儲存設定時，新輸入的來源名稱會登錄為自訂來源，並接在資料庫優先序的最後。沒有列在設定裡的自訂來源也會保留在最後。
+- 資料庫沒有優先序紀錄時，以設定建立一份並納入所有已登錄或仍被引用的自訂來源；紀錄無法解讀時停止寫入，直到重新套用。
+- 最近 200 次變更（時間、原因、前後順序、換掉的筆數）記在 `meta.priority_log`。
 
 ### 掃描匯入的並行方式
 
@@ -368,7 +377,7 @@ SHA-256 驗證目前來源仍是掃描時的檔案；來源遺失、內容變動
 | `cross_version` | `true` | 允許沿用其他版本、原文相同的譯文 |
 | `write_back` | `true` | 翻譯結果寫入資料庫 |
 | `sync_manual` | `true` | 手動儲存時同步其他版本（頁面上也可個別關閉） |
-| `priority` | 見上 | 來源優先序（每行一個顯示名稱或穩定代碼，例如 `builtin:subtitle`、`custom:100`）；設定頁顯示來源名稱，`config.json` 會將已登錄來源保存為穩定代碼；舊名稱仍依資料庫登錄解析 |
+| `priority` | 見上 | 來源優先序（每行一個顯示名稱或穩定代碼，例如 `builtin:subtitle`、`custom:100`）；要在設定頁套用後才會改變資料庫；設定頁顯示來源名稱，`config.json` 會將已登錄來源保存為穩定代碼；舊名稱仍依資料庫登錄解析 |
 
 ### Schema 升級
 
@@ -416,8 +425,41 @@ python tools/history_archive.py --db data/mod_translation.db repair   # 備份�
 
 - 修復只處理觸發器與啟用紀錄，並記下可能缺漏的期間。封存表或欄位不見時要從備份還原；確定放棄遺失的內容時，先 `disable` 再 `enable`，缺漏同樣會留下紀錄。
 - 啟用前就刪除的歷史不會補回來；從舊版升級途中清掉的歷史，只在升級前自動建立的備份裡。
+- 封存表缺少刪除時間、原因或條目身分的欄位時，這些內容無法從其他地方補回，重新啟用也會被拒絕，只能從備份還原。
 - 封存和翻譯資料在同一個檔案，不能取代備份，也不會自動刪除或壓縮；一百萬列約增加 0.5 GB（推估值）。
 - 其他程式同時在用資料庫時，啟用與修復要等它釋放寫入鎖；已開啟的連線會在下一次寫入時發現結構異常並停止。
+
+### 保護清單
+
+清單內的條目不能被任何操作改寫：人工編輯、審核、批次、智慧校對、掃描、清理、合併與還原都一樣。有兩種放法：
+
+| 方式 | 誰會遵守 |
+|---|---|
+| 資料庫旁的 `protected_entries.txt`（一行一個條目編號，`#` 之後是註解） | 支援清單檔的程式版本；檔案移走就沒有保護 |
+| 存進資料庫（用下面的工具啟用） | 所有能開啟這個資料庫的程式，包括較舊的版本與一般 SQLite 工具 |
+
+```bash
+python tools/protection.py --db data/mod_translation.db status                    # 狀態與完整核對
+python tools/protection.py --db data/mod_translation.db preview --list ids.txt    # 新增、移除、衝突與預覽碼
+python tools/protection.py --db data/mod_translation.db enable --list ids.txt --reason "首次啟用" --confirm <預覽碼>
+python tools/protection.py --db data/mod_translation.db update --list ids.txt --reason "新增條目" --confirm <預覽碼>
+python tools/protection.py --db data/mod_translation.db disable --reason "改用新清單"
+```
+
+`status` 與 `preview` 只讀取。其他命令會先建立完整備份，並在同一筆交易完成；失敗時維持原狀。請先關閉應用程式。
+
+| 狀態 | 意思 |
+|---|---|
+| 尚未啟用／已停用 | 只看旁邊有沒有清單檔；停用會保留舊清單與變更紀錄 |
+| 資料庫內保護中 | 以資料庫內的清單為準；旁邊的清單檔可以不存在，內容不同時拒絕以可寫方式開啟 |
+| 異常（已停止寫入） | 觸發器、資料表、啟用紀錄或內容和清單記錄不符；仍可唯讀開啟 |
+
+- 清單記錄條目身分、生效譯文、來源與審核狀態；譯文相同但換了來源也算改變。沒有譯文的條目也能保護，之後不能替它補譯文。
+- 要修改清單內的條目，先用 `update` 換成不含它的清單，改完再加回來。
+- 觸發器或啟用紀錄遺失時，用 `preview` 與 `update`（都省略 `--list`）沿用原清單修復。清單本身少了內容時不能沿用，要用 `--list` 指定完整的清單。
+- 內容和清單記錄不同，或原清單不完整而無法比對時，`update` 會停止；確認目前內容正確才加上 `--accept-changed`，否則從備份還原。
+- 清單變更後，已開啟的程式會在下一次寫入時停止並要求重新開啟資料庫。旁邊若有舊的清單檔，要一起更新或移走。
+- 保護擋不住刻意移除觸發器或替換資料表的工具；這類改動會在下一次可寫開啟時被發現。
 
 ## 安全與失敗契約
 
@@ -464,6 +506,10 @@ translation_tool/translation_db/
   settings.py    讀取 translation_db 設定、開啟資料庫
   cleanup.py     資料清理：匯出檢查檔、預覽與刪除、整批還原
   history_archive.py     歷史封存：封存表、刪除觸發器、啟用狀態與結構檢查
+  entry_protection.py    資料庫內的保護清單：資料表、永久觸發器、核對、預覽與變更
+  protected_entries.py   可寫連線上的保護檢查（清單檔或資料庫內清單）與錯誤說明
+  protected_rules.py     兩種保護共用的觸發規則
+  source_priority.py     資料庫共用的來源優先序：讀取、寫入、紀錄與差異統計
   source_references.py   資料庫實際引用到的來源代碼（清除與配發自訂來源前檢查）
 translation_tool/core/lm_translator_db.py   目錄翻譯的銜接（開啟、分流、寫回）
 app/services_impl/moddb_service.py          View 取用資料庫的服務層（View 不直接 import 引擎）
@@ -481,7 +527,9 @@ app/views/moddb_view.py + app/views/moddb/  總覽 / 條目校對 / 掃描匯入
 
 `tests/test_translation_db_core.py`（資料庫、掃描、規則）、`tests/test_lm_translator_db.py`（與目錄翻譯整合）、
 `tests/test_moddb_view.py`（各頁籤與服務層）、
-`tests/test_history_archive.py`（歷史封存）、`tests/test_source_references.py`（來源代碼引用）。
+`tests/test_history_archive.py`（歷史封存）、`tests/test_source_references.py`（來源代碼引用）、
+`tests/test_protected_entries.py`（各寫入入口的保護）、`tests/test_entry_protection.py`（資料庫內保護清單）、
+`tests/test_source_priority.py`（共用優先序）。
 
 ## 日誌與錯誤訊息
 

@@ -11,6 +11,7 @@ from app.services_impl.moddb_source_service import (
     priority_database_identity,
     priority_display_lines,
     priority_has_custom_sources,
+    register_configured_sources,
 )
 from app.ui import kit
 from app.ui.snack import show_snack
@@ -536,6 +537,7 @@ def save_config_from_view_with_outcome(
         view, new_config, save_config_json_fn, show_feedback=show_feedback
     ):
         return SaveOutcome.WRITE_FAILED
+    register_configured_sources(new_config)
     if not _reload_after_confirmed_write(view, show_feedback=show_feedback):
         return SaveOutcome.SAVED_RELOAD_FAILED
     if registry is not None:

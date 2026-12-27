@@ -41,10 +41,13 @@ from translation_tool.translation_db import (
     change_tracker,
     effective_columns,
     entry_activity,
+    entry_protection,
     history_archive,
     option_facets,
     parallel_scan,
+    protected_entries,
     quality_flags,
+    source_priority,
     stat_summary,
     variant_edits,
     variant_listing,
@@ -159,6 +162,7 @@ from translation_tool.translation_db.schema import (
 )
 from translation_tool.translation_db.smart_review import SmartReviewMixin
 from translation_tool.translation_db.source_catalog import SourceCatalog
+from translation_tool.translation_db.source_references import referenced_source_codes
 from translation_tool.translation_db.sql_helpers import (
     effective_review_sql,
     is_effectively_reviewed,
@@ -540,8 +544,12 @@ class TranslationDB(
     _quality_page_cache: tuple[tuple, list[tuple], int] | None = None
     # 連線上已有品質旗標欄位：寫入交易提交前要重算待重算的條目（見 ``quality_flags``）
     _has_quality_flags = False
-    # 可寫連線才有：資料庫旁的禁止改寫清單（見 ``protected_entries``）
+    # 可寫連線才有：禁止改寫的條目清單（見 ``protected_entries``）
     _protected: ProtectedEntries | None = None
+    # 開啟時的保護清單啟用紀錄；交易開始時不同就代表清單被換過
+    _protection_marker: str | None = None
+    # 這條連線是否跟著資料庫共用的來源優先序（否則 ``priority`` 是呼叫端的任務快照）
+    _follows_priority = False
     # 上次檢查歷史封存時的（結構版本, 啟用紀錄）；兩者都沒變就不必重查
     _archive_checked: tuple[int, str | None] | None = None
 
@@ -549,13 +557,19 @@ class TranslationDB(
         self,
         path: str | Path,
         *,
-        priority: tuple[int, ...] = DEFAULT_PRIORITY,
+        priority: tuple[int, ...] | None = None,
         readonly: bool = False,
         create: bool = True,
         sync_priority: bool = True,
     ) -> None:
+        """開啟資料庫；既有資料庫的來源優先序不會因為開啟而改變。
+
+        可寫連線一律沿用資料庫已儲存的優先序，``priority`` 只用來初始化還沒有紀錄的資料庫；
+        要變更請用 :meth:`set_priority`。唯讀或 ``sync_priority=False`` 的連線把 ``priority`` 當成
+        自己讀取時的快照（省略時同樣沿用資料庫的值），寫回時仍以資料庫共用的優先序選出生效譯文。
+        """
         self.path = Path(path)
-        self.priority = tuple(priority)
+        self.priority = tuple(priority or DEFAULT_PRIORITY)
         self.readonly = readonly
         self._lock = threading.RLock()
         self._probe_lock = threading.Lock()
@@ -581,10 +595,7 @@ class TranslationDB(
             if kind == DB_VALID:
                 self._recheck_structure()
             if not readonly:
-                self._require_history_archive()
-                init_schema(self._conn)
-                self._has_quality_flags = quality_flags.has_column(self._conn)
-                self._protected = ProtectedEntries(self._conn, self.path)
+                self._prepare_for_writing()
             self.has_review_state = "review_status" in {
                 row[1] for row in self._conn.execute("PRAGMA table_info(translation)")
             }
@@ -610,8 +621,9 @@ class TranslationDB(
                     "CREATE TEMP VIEW entry_origin AS "
                     "SELECT *, NULL AS source_locale FROM main.entry_origin"
                 )
-            if not readonly and sync_priority:
-                self._sync_priority()
+            self._start_priority(
+                follow=sync_priority and not readonly, given=priority is not None
+            )
             self.source_catalog = self._load_source_catalog()
         except BaseException:
             self._conn.close()
@@ -630,6 +642,37 @@ class TranslationDB(
                 raise DatabaseUnavailableError(f"{reason}：{self.path}", DB_INCOMPLETE)
         self._archive_checked = current
 
+    def _prepare_for_writing(self) -> None:
+        """可寫開啟：先確認封存與保護清單完好，才初始化或升級結構。"""
+        self._require_history_archive()
+        self._require_protection()
+        init_schema(self._conn)
+        self._has_quality_flags = quality_flags.has_column(self._conn)
+        self._protected = ProtectedEntries(self._conn, self.path)
+
+    def _require_protection(self) -> None:
+        """保護清單異常時拒絕寫入；要在初始化、升級與清理之前檢查。"""
+        reason = protected_entries.refusal(self._conn, self.path)
+        if reason:
+            raise DatabaseUnavailableError(f"{reason}：{self.path}", DB_INCOMPLETE)
+        self._protection_marker = entry_protection.marker(self._conn)
+
+    def _recheck_before_write(self) -> None:
+        """取得寫鎖後再確認：開啟之後，其他程式可能動過封存或保護清單。"""
+        if entry_protection.marker(self._conn) != self._protection_marker:
+            raise DatabaseUnavailableError(
+                f"保護清單已由其他程式變更，請重新開啟資料庫：{self.path}",
+                DB_INCOMPLETE,
+            )
+        checked = self._archive_checked
+        self._require_history_archive()
+        if self._archive_checked != checked:
+            # 結構有變動：保護的觸發器也可能受影響
+            reason = entry_protection.refusal(self._conn, contents=False)
+            if reason:
+                self._archive_checked = checked
+                raise DatabaseUnavailableError(f"{reason}：{self.path}", DB_INCOMPLETE)
+
     def _recheck_structure(self) -> None:
         """用真正要使用的連線再檢查一次：檔案可能在檢查與開啟之間被換掉或清空。"""
         check = inspect_structure(self._conn)
@@ -640,15 +683,100 @@ class TranslationDB(
             f"{reason}：{self.path}", check.kind if check.reason else DB_INCOMPLETE
         )
 
-    def set_priority(self, priority: tuple[int, ...]) -> None:
-        """改變來源優先序（例如新登錄了自訂來源）；有變動就重建生效譯文。"""
-        previous = self.priority, self._rank
-        self.priority = tuple(priority)
-        self._rank = rank_sql(self.priority, "t.source")
+    def _use_priority(self, priority: tuple[int, ...]) -> None:
+        self.priority = priority
+        self._rank = rank_sql(priority, "t.source")
+
+    def _start_priority(self, *, follow: bool, given: bool) -> None:
+        """決定這條連線使用的優先序：跟著資料庫、呼叫端的快照，或讀取時沿用資料庫的值。"""
+        if follow:
+            self._follow_priority()
+        elif not given:
+            self._use_priority(self._stored_priority(self._conn))
+
+    def _follow_priority(self) -> None:
+        """改用資料庫已儲存的優先序；只有還沒有紀錄，或生效譯文需要重算時才寫入。"""
+        self._follows_priority = True
+        stored = source_priority.read(self._conn)
+        if stored.codes:
+            self._use_priority(stored.codes)
+            if self._rank_version_is_current():
+                return
+            reason = "依已儲存的優先序重新計算生效譯文"
+        elif stored.exists:
+            # 看不懂就不覆寫：讀取照常，寫入由 _tx 擋下，直到使用者重新套用
+            _LOG.warning("[資料庫] %s；重新套用來源優先序之前不會寫入", stored.problem)
+            self._use_priority(self._with_custom_codes(self.priority))
+            return
+        else:
+            self._use_priority(self._with_custom_codes(self.priority))
+            reason = "初始化"
+        self._write_priority(self.priority, reason)
+
+    def _with_custom_codes(self, priority: tuple[int, ...]) -> tuple[int, ...]:
+        """補上資料庫已登錄或資料仍引用的自訂來源。"""
+        return source_priority.keep_custom_codes(
+            priority,
+            self._load_source_catalog().custom_codes,
+            referenced_source_codes(self._conn),
+        )
+
+    def _rank_version_is_current(self) -> bool:
+        row = self._one("SELECT value FROM meta WHERE key='effective_priority_version'")
+        return bool(row) and row[0] == _EFFECTIVE_PRIORITY_VERSION
+
+    def preview_priority(
+        self, priority: tuple[int, ...]
+    ) -> source_priority.PriorityPreview:
+        """改用 ``priority`` 會換掉哪些生效譯文、來源與審核狀態（只讀）。"""
+        with self._lock:
+            stored = source_priority.read(self._conn)
+            proposed = source_priority.keep_custom_codes(priority, stored.codes)
+            text, sources, review, examples = source_priority.swaps(
+                self._conn,
+                self._priority_order(self._stored_priority(self._conn)),
+                self._priority_order(proposed),
+            )
+            return source_priority.PriorityPreview(
+                current=stored.codes,
+                proposed=proposed,
+                text_changes=text,
+                source_changes=sources,
+                review_changes=review,
+                examples=examples,
+                token=self._priority_token(proposed),
+            )
+
+    def _priority_token(self, proposed: tuple[int, ...]) -> str:
+        row = self._one("SELECT value FROM meta WHERE key='priority'")
+        generation = f"{self._cache_generation()}/{entry_protection.marker(self._conn)}"
+        return source_priority.token(row[0] if row else "", proposed, generation)
+
+    def set_priority(
+        self,
+        priority: tuple[int, ...],
+        *,
+        reason: str = "",
+        expected_token: str | None = None,
+    ) -> None:
+        """變更資料庫共用的來源優先序，並重建生效譯文；這是唯一會改變它的入口。
+
+        資料庫已有的自訂來源沒列在 ``priority`` 時接在最後。``expected_token`` 是
+        :meth:`preview_priority` 的結果；取得寫鎖後不同就停止，不套用過期的預覽。
+        """
+        stored = source_priority.read(self._conn)
+        wanted = source_priority.keep_custom_codes(priority, stored.codes)
+        if (
+            expected_token is None
+            and stored.codes == wanted == self.priority
+            and self._rank_version_is_current()
+        ):
+            return
+        previous = self.priority
         try:
-            self._sync_priority()
+            self._write_priority(wanted, reason or "變更來源優先序", expected_token)
         except BaseException:
-            self.priority, self._rank = previous
+            self._use_priority(previous)
             raise
         self.source_catalog = self._load_source_catalog()
 
@@ -719,9 +847,16 @@ class TranslationDB(
 
     @contextmanager
     def _tx(
-        self, *, bump_generation_on_noop: bool = True, keep_review: bool = False
+        self,
+        *,
+        bump_generation_on_noop: bool = True,
+        keep_review: bool = False,
+        changes_priority: bool = False,
     ) -> Iterator[sqlite3.Connection]:
         """單一寫入交易（失敗自動回復）。
+
+        ``changes_priority`` 只給來源優先序的更新使用：其他交易一律採用資料庫目前的優先序，
+        紀錄無法解讀時不寫入。
 
         ``keep_review`` 用在審核、修復與還原這類自己決定審核狀態與歷史快照的流程：
         交易內改寫非人工來源的譯文時，不讓觸發器依「文字變了」自動清掉審核標記。
@@ -729,8 +864,9 @@ class TranslationDB(
         with self._lock:
             self._conn.execute("BEGIN IMMEDIATE")
             try:
-                # 開啟之後，其他程式可能停用封存或動到它的結構
-                self._require_history_archive()
+                self._recheck_before_write()
+                if not changes_priority:
+                    self._adopt_stored_priority()
                 history_id_floor = self._conn.execute(
                     "SELECT COALESCE(MAX(id), 0) FROM history"
                 ).fetchone()[0]
@@ -950,33 +1086,38 @@ class TranslationDB(
         with self._lock:
             return self._conn.execute(sql, tuple(params)).fetchone()
 
-    def _sync_priority(self) -> None:
-        """優先序與上次記錄不同時，重建所有條目的生效譯文。"""
-        want = ",".join(str(s) for s in self.priority)
-        row = self._one("SELECT value FROM meta WHERE key='priority'")
-        rank_version = self._one(
-            "SELECT value FROM meta WHERE key='effective_priority_version'"
-        )
-        if (
-            row
-            and row[0] == want
-            and rank_version
-            and rank_version[0] == _EFFECTIVE_PRIORITY_VERSION
-        ):
-            return
-        with self._tx() as conn:
-            if self._protected and row and row[0] != want:
+    def _adopt_stored_priority(self) -> None:
+        """寫入前改用資料庫目前的優先序：開啟之後，其他連線可能已經變更。"""
+        stored = source_priority.read(self._conn)
+        if stored.exists and not stored.codes:
+            raise DatabaseUnavailableError(
+                f"{stored.problem}。為避免選錯生效譯文已停止寫入，"
+                f"請到設定頁重新套用「來源優先順序」：{self.path}",
+                DB_INCOMPLETE,
+            )
+        if self._follows_priority and stored.codes and stored.codes != self.priority:
+            self._use_priority(stored.codes)
+
+    def _write_priority(
+        self, priority: tuple[int, ...], reason: str, expected_token: str | None = None
+    ) -> None:
+        """在一筆交易內寫入優先序、重建生效譯文並留下紀錄。"""
+        with self._tx(changes_priority=True) as conn:
+            if expected_token not in (None, self._priority_token(priority)):
+                raise source_priority.PriorityChangedError(
+                    "預覽之後資料庫已經改變，請重新預覽再套用"
+                )
+            before = self._stored_priority(conn)
+            if self._protected and before != priority:
                 self._protected.require_same_choice(
                     conn,
-                    self._priority_order(self._stored_priority(conn)),
-                    self._priority_order(),
+                    self._priority_order(before),
+                    self._priority_order(priority),
+                    source_priority.to_text(priority),
                 )
-            self._rebuild_effective(conn)
-            conn.execute(
-                "INSERT INTO meta (key, value) VALUES ('priority', ?) "
-                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                (want,),
-            )
+            self._use_priority(priority)
+            changed = self._rebuild_effective(conn, priority)
+            source_priority.write(conn, priority, reason, changes=changed)
             conn.execute(
                 "INSERT INTO meta (key, value) VALUES ('effective_priority_version', ?) "
                 "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -984,13 +1125,16 @@ class TranslationDB(
             )
 
     # ------------------------------------------------------------ 生效譯文
-    def _rebuild_effective(self, conn: sqlite3.Connection) -> None:
-        """依目前優先序重選所有條目的生效譯文。
+    def _rebuild_effective(
+        self, conn: sqlite3.Connection, priority: tuple[int, ...] | None = None
+    ) -> int:
+        """依 ``priority``（省略時用資料庫共用的）重選所有條目的生效譯文，回傳改寫的列數。
 
         整批改寫：暫停統計摘要與生效列衍生欄位的逐列觸發器，最後各重算一次。只改寫
         結果不同的列（沒有譯文的條目刪除、其餘以 upsert 比對後更新），結果與清空後
         全部重新插入相同，但優先序只影響部分條目時寫入量小得多。
         """
+        priority = priority or self._stored_priority(conn)
         derived = effective_columns.has_columns(conn)
         columns = "entry_id, zh_tw, source, checker, review_status"
         values = columns
@@ -1010,7 +1154,7 @@ class TranslationDB(
                 "DELETE FROM effective WHERE NOT EXISTS (SELECT 1 FROM translation t "
                 "WHERE t.entry_id=effective.entry_id AND t.zh_tw <> '')"
             )
-            conn.execute(
+            return conn.execute(
                 f"""
                 INSERT INTO effective ({columns})
                 SELECT {values} FROM (
@@ -1018,13 +1162,13 @@ class TranslationDB(
                            t.updated_at,
                            ROW_NUMBER() OVER (
                                PARTITION BY t.entry_id
-                               ORDER BY {self._priority_order()}
+                               ORDER BY {self._priority_order(priority)}
                            ) AS rn
                     FROM translation t WHERE t.zh_tw <> ''
                 ) WHERE rn = 1
                 ON CONFLICT(entry_id) DO UPDATE SET {assignments} WHERE {changed}
                 """
-            )
+            ).rowcount
 
     def _refresh(
         self,
@@ -1033,9 +1177,9 @@ class TranslationDB(
         *,
         priority: tuple[int, ...] | None = None,
     ) -> None:
-        """重新整理共用生效投影，必要時使用明確優先序。"""
+        """重新整理共用生效投影；沒有指定時使用資料庫共用的優先序，不用連線自己的快照。"""
         ids = list({int(i) for i in entry_ids})
-        priority_order = self._priority_order(priority)
+        priority_order = self._priority_order(priority or self._stored_priority(conn))
         for start in range(0, len(ids), _CHUNK):
             chunk = ids[start : start + _CHUNK]
             marks = ",".join("?" * len(chunk))
@@ -4496,9 +4640,8 @@ class TranslationDB(
         人工生效，只會白白丟掉審核標記，所以整個條目都不退回。退回的狀態以 ``review_clear`` 記錄在同一個 batch，還原人工寫入時
         一併復原（譯文與版本都沒變才復原）。
         """
-        rank_of = lambda source: conn.execute(
-            f"SELECT {rank_sql(self.priority, '?')}", (source,)
-        ).fetchone()[0]
+        rank = rank_sql(self._stored_priority(conn), "?1")
+        rank_of = lambda source: conn.execute(f"SELECT {rank}", (source,)).fetchone()[0]
         manual_rank = rank_of(SRC_MANUAL)
         for entry_id, text in changes:
             others = conn.execute(
@@ -5385,14 +5528,7 @@ class TranslationDB(
 
     def _stored_priority(self, conn: sqlite3.Connection) -> tuple[int, ...]:
         """在目前交易中讀取共用的生效來源優先序。"""
-        row = conn.execute("SELECT value FROM meta WHERE key='priority'").fetchone()
-        if row is None or not row[0]:
-            return self.priority
-        try:
-            priority = tuple(int(value) for value in row[0].split(","))
-        except (TypeError, ValueError):
-            return self.priority
-        return priority or self.priority
+        return source_priority.read(conn).codes or self.priority
 
     def replace_ai_translation(
         self,
@@ -5522,9 +5658,8 @@ class TranslationDB(
         self, conn: sqlite3.Connection, entry_id: int, source_id: int
     ) -> bool:
         """這一列退回未審核後，是否會被其他來源取代而不再生效。"""
-        rank_of = lambda source: conn.execute(
-            f"SELECT {rank_sql(self.priority, '?')}", (source,)
-        ).fetchone()[0]
+        rank = rank_sql(self._stored_priority(conn), "?1")
+        rank_of = lambda source: conn.execute(f"SELECT {rank}", (source,)).fetchone()[0]
         own_rank = rank_of(source_id)
         return any(
             self._reviewed_like(checker, status) or rank_of(source) < own_rank
@@ -6201,7 +6336,7 @@ class TranslationDB(
                 [version, *extra],
             ).fetchall()
             # 譯文已確認一致；來源標記取目前優先序最高者（不可用代碼大小，人工不該被降成 AI）
-            order = {s: i for i, s in enumerate(self.priority)}
+            order = {s: i for i, s in enumerate(self._stored_priority(conn))}
             best: dict[int, tuple[int, int, str, str, str | None]] = {}
             for eid, source, zh_tw, en_us, entry_kind, copied, review in rows:
                 if en_us and translation_issues(en_us, zh_tw, kind=entry_kind):

@@ -436,6 +436,41 @@ def test_lost_archive_content_is_never_silently_recreated(tmp_path, name):
     TranslationDB(path).close()
 
 
+@pytest.mark.parametrize("column", ["archived_at", "reason"])
+def test_lost_archive_metadata_can_only_be_restored_from_backup(
+    tmp_path, capsys, column
+):
+    path = tmp_path / "head.db"
+    TranslationDB(path).close()
+    _edit(
+        path,
+        "DROP TRIGGER history_archive_row",
+        f"ALTER TABLE history_archive DROP COLUMN {column}",
+    )
+    assert tool.main(["--db", str(path), "disable"]) == 0
+    before = path.read_bytes()
+    assert tool.main(["--db", str(path), "enable"]) == 2
+    assert f"欄位 history_archive.{column}" in capsys.readouterr().err
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("gaps", ['"x"', "[1]", '{"a": 1}'])
+def test_malformed_gap_record_is_reported_as_broken(tmp_path, gaps):
+    path = tmp_path / "gaps.db"
+    TranslationDB(path).close()
+    _edit(
+        path,
+        "UPDATE meta SET value=json_set(value, '$.gaps', json('" + gaps + "')) "
+        "WHERE key='history_archive'",
+    )
+    assert _state(path).state == history_archive.STATE_BROKEN
+    assert tool.main(["--db", str(path), "status"]) in (0, 1)
+    assert tool.main(["--db", str(path), "repair"]) in (0, 2)
+    if _state(path).state == history_archive.STATE_BROKEN:
+        with pytest.raises(DatabaseUnavailableError, match="歷史封存異常"):
+            TranslationDB(path)
+
+
 @pytest.mark.parametrize(
     "damage",
     [

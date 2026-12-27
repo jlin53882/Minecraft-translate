@@ -178,6 +178,9 @@ def _record(conn: sqlite3.Connection) -> dict | None:
         STATE_DISABLED,
     ):
         return {}
+    gaps = data.get("gaps") or []
+    if not isinstance(gaps, list) or not all(isinstance(gap, dict) for gap in gaps):
+        return {}
     return data
 
 
@@ -196,6 +199,16 @@ def _incomplete_tables(conn: sqlite3.Connection) -> list[str]:
         )
         missing += [f"欄位 {table}.{name}" for name in sorted(want - set(have))]
     return missing
+
+
+def _lost_head_columns(conn: sqlite3.Connection) -> list[str]:
+    """既有封存表缺少的封存專用欄位（時間、原因、身分）；無法從來源表補回。"""
+    lost = []
+    for table in _TABLES:
+        have = _columns(conn, table)
+        want = {item.split()[0] for item in _HEAD} | set(_extra_columns(table))
+        lost += [f"欄位 {table}.{name}" for name in sorted(want - set(have)) if have]
+    return lost
 
 
 def _broken_triggers(conn: sqlite3.Connection) -> list[str]:
@@ -345,6 +358,11 @@ def enable(conn: sqlite3.Connection) -> str:
         raise HistoryArchiveError(
             f"缺少{'、'.join(missing)}，封存內容可能已遺失，不能直接修復。"
             "請從備份還原；確定放棄遺失的部分時，先停用再重新啟用"
+        )
+    lost = _lost_head_columns(conn)
+    if lost:
+        raise HistoryArchiveError(
+            f"封存表缺少{'、'.join(lost)}，這些欄位無法補建，只能從備份還原"
         )
     now = _now()
     record = record or {}

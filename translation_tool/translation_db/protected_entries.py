@@ -1,8 +1,12 @@
-"""禁止改寫的條目清單：資料庫旁的 ``protected_entries.txt``。
+"""禁止改寫的條目清單：可寫連線上的檢查與錯誤說明。
 
-清單一行一個條目編號（``#`` 之後是註解）；沒有這個檔案就完全不影響寫入。可寫連線開啟時，
-把編號放進連線專用的暫存表並安裝暫存觸發器，所以所有批次、審核、掃描與復原都受同一道檢查，
-不必各自記得過濾，也不會在資料庫檔案留下任何結構。
+清單有兩種來源：
+
+* 資料庫內的清單（見 ``entry_protection``）：啟用後以它為準，由永久觸發器執行。旁邊若有內容不同的
+  清單檔就拒絕可寫開啟，避免以為改檔案就會生效。
+* 資料庫旁的 ``protected_entries.txt``：沒有啟用資料庫內清單時使用。一行一個條目編號（``#`` 之後是
+  註解）；沒有這個檔案就完全不影響寫入。編號放進連線專用的暫存表並安裝暫存觸發器，不會在資料庫檔案
+  留下任何結構。
 
 碰到清單內的條目時整個交易回復：不跳過、不寫入一部分，由錯誤訊息指出條目。寫入相同內容
 （例如重新掃描到一樣的譯文）不算改寫。
@@ -13,73 +17,32 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-PROTECTED_LIST_NAME = "protected_entries.txt"
-_MARK = "protected_entry_blocked"
+from translation_tool.translation_db.entry_protection import (
+    entry_count,
+    entry_ids,
+    is_enabled,
+    priority_conflict,
+)
+from translation_tool.translation_db.entry_protection import (
+    refusal as list_refusal,
+)
+from translation_tool.translation_db.protected_rules import (
+    BLOCKED,
+    EFFECTIVE_BLOCKED,
+    LIST_LOCKED,
+    PRIORITY_BLOCKED,
+    RULES,
+    SOURCE_BLOCKED,
+)
 
-# 事件 -> (資料表, 條件, 取得條目編號的運算式)；內容沒有變動的 UPDATE 不算改寫
-_TRANSLATION_CHANGED = (
-    "(OLD.zh_tw IS NOT NEW.zh_tw OR OLD.zh_cn IS NOT NEW.zh_cn "
-    "OR OLD.checker IS NOT NEW.checker "
-    "OR OLD.review_status IS NOT NEW.review_status OR OLD.source IS NOT NEW.source "
-    "OR OLD.{owner} IS NOT NEW.{owner})"
-)
-_VARIANT_ENTRY = "(SELECT entry_id FROM main.entry_variant WHERE id={row}.variant_id)"
-_RULES = (
-    ("translation", "AFTER INSERT", "1", "NEW.entry_id"),
-    (
-        "translation",
-        "BEFORE UPDATE",
-        _TRANSLATION_CHANGED.format(owner="entry_id"),
-        "OLD.entry_id",
-    ),
-    ("translation", "BEFORE DELETE", "1", "OLD.entry_id"),
-    ("variant_translation", "AFTER INSERT", "1", _VARIANT_ENTRY.format(row="NEW")),
-    (
-        "variant_translation",
-        "BEFORE UPDATE",
-        _TRANSLATION_CHANGED.format(owner="variant_id"),
-        _VARIANT_ENTRY.format(row="OLD"),
-    ),
-    ("variant_translation", "BEFORE DELETE", "1", _VARIANT_ENTRY.format(row="OLD")),
-    ("entry_variant", "AFTER INSERT", "1", "NEW.entry_id"),
-    ("entry_variant", "BEFORE DELETE", "1", "OLD.entry_id"),
-    (
-        "entry_variant",
-        "BEFORE UPDATE",
-        "(OLD.entry_id IS NOT NEW.entry_id OR OLD.en_us IS NOT NEW.en_us)",
-        "OLD.entry_id",
-    ),
-    # 改掛到清單條目底下也算改寫；上面的更新規則只看原本的擁有者
-    (
-        "entry_variant",
-        "AFTER UPDATE",
-        "OLD.entry_id IS NOT NEW.entry_id",
-        "NEW.entry_id",
-    ),
-    (
-        "translation",
-        "AFTER UPDATE",
-        "OLD.entry_id IS NOT NEW.entry_id",
-        "NEW.entry_id",
-    ),
-    (
-        "variant_translation",
-        "AFTER UPDATE",
-        "OLD.variant_id IS NOT NEW.variant_id",
-        _VARIANT_ENTRY.format(row="NEW"),
-    ),
-    (
-        "entry",
-        "BEFORE UPDATE",
-        (
-            "(OLD.id IS NOT NEW.id OR OLD.kind IS NOT NEW.kind "
-            "OR OLD.mc_version IS NOT NEW.mc_version OR OLD.mod_id IS NOT NEW.mod_id "
-            "OR OLD.key IS NOT NEW.key OR OLD.en_us IS NOT NEW.en_us)"
-        ),
-        "OLD.id",
-    ),
-    ("entry", "BEFORE DELETE", "1", "OLD.id"),
-)
+PROTECTED_LIST_NAME = "protected_entries.txt"
+
+_DERIVED_MESSAGES = {
+    EFFECTIVE_BLOCKED: "這次操作會換掉受保護條目的生效譯文",
+    PRIORITY_BLOCKED: "新的來源優先序會換掉受保護條目的生效譯文、來源或審核狀態",
+    SOURCE_BLOCKED: "這次操作會移除或改掉受保護條目使用的自訂來源",
+    LIST_LOCKED: "保護清單只能用 tools/protection.py 變更",
+}
 
 
 class ProtectedEntryError(sqlite3.IntegrityError):
@@ -92,26 +55,31 @@ class ProtectedEntries:
     def __init__(self, conn: sqlite3.Connection, db_path: Path) -> None:
         self._path = db_path.with_name(PROTECTED_LIST_NAME)
         self._blocked: int | None = None
-        ids = _read_ids(self._path)
-        self.count = len(ids)
-        if ids:
+        self.in_database = is_enabled(conn)
+        self.where = "資料庫內的保護清單" if self.in_database else self._path.name
+        ids = set() if self.in_database else read_list_file(self._path)
+        self.count = entry_count(conn) if self.in_database else len(ids)
+        if self.count:
             self._install(conn, ids)
 
     def _install(self, conn: sqlite3.Connection, ids: set[int]) -> None:
         conn.create_function("note_protected_entry", 1, self._note)
         # 讓 REPLACE 取代既有列時也觸發刪除檢查（SQLite 預設不觸發）
         conn.execute("PRAGMA recursive_triggers = ON")
-        conn.execute("CREATE TEMP TABLE protected_entry (id INTEGER PRIMARY KEY)")
-        conn.executemany(
-            "INSERT INTO temp.protected_entry (id) VALUES (?)", ((i,) for i in ids)
-        )
-        for number, (table, event, changed, entry) in enumerate(_RULES):
+        listed = "SELECT 1 FROM main.protected_entry WHERE entry_id"
+        if not self.in_database:
+            listed = "SELECT 1 FROM temp.protected_entry WHERE id"
+            conn.execute("CREATE TEMP TABLE protected_entry (id INTEGER PRIMARY KEY)")
+            conn.executemany(
+                "INSERT INTO temp.protected_entry (id) VALUES (?)", ((i,) for i in ids)
+            )
+        # 資料庫內清單另有永久觸發器；這裡的暫存觸發器用來指出是哪個條目
+        for number, (table, event, changed, entry) in enumerate(RULES):
             conn.execute(
                 f"CREATE TEMP TRIGGER protected_{number} {event} ON main.{table} "
-                f"WHEN {changed} "
-                f"AND EXISTS (SELECT 1 FROM temp.protected_entry WHERE id={entry}) "
+                f"WHEN {changed} AND EXISTS ({listed}={entry}) "
                 f"BEGIN SELECT note_protected_entry({entry}); "
-                f"SELECT RAISE(ABORT, '{_MARK}'); END"
+                f"SELECT RAISE(ABORT, '{BLOCKED}'); END"
             )
         conn.commit()
 
@@ -119,66 +87,111 @@ class ProtectedEntries:
         self._blocked = entry_id
 
     def require_same_choice(
-        self, conn: sqlite3.Connection, before: str, after: str
+        self, conn: sqlite3.Connection, before: str, after: str, value: str
     ) -> None:
-        """來源優先序由 ``before`` 換成 ``after`` 時，清單條目生效的譯文與審核狀態都要不變。
+        """來源優先序改變時，清單條目生效的內容都要不變。
 
-        兩個參數都是以 ``t`` 指譯文列的排序運算式。
+        ``before``、``after`` 是以 ``t`` 指譯文列的排序運算式；``value`` 是新優先序存進資料庫的寫法。
         """
         if not self.count:
             return
-        for table, owner, entry, join in (
-            ("translation", "entry_id", "t.entry_id", ""),
-            (
-                "variant_translation",
-                "variant_id",
-                "v.entry_id",
-                "JOIN main.entry_variant v ON v.id=t.variant_id",
-            ),
-        ):
-            row = conn.execute(
-                f"SELECT entry FROM (SELECT {entry} AS entry, t.{owner} AS owner, "
-                "t.zh_tw, t.review_status, "
-                f"ROW_NUMBER() OVER (PARTITION BY t.{owner} ORDER BY {before}) AS a, "
-                f"ROW_NUMBER() OVER (PARTITION BY t.{owner} ORDER BY {after}) AS b "
-                f"FROM main.{table} t {join} "
-                f"WHERE t.zh_tw<>'' AND {entry} IN (SELECT id FROM temp.protected_entry)"
-                ") GROUP BY owner HAVING "
-                "MAX(CASE WHEN a=1 THEN zh_tw END) IS NOT "
-                "MAX(CASE WHEN b=1 THEN zh_tw END) OR "
-                "MAX(CASE WHEN a=1 THEN review_status END) IS NOT "
-                "MAX(CASE WHEN b=1 THEN review_status END) LIMIT 1"
-            ).fetchone()
-            if row is not None:
-                raise ProtectedEntryError(
-                    f"新的來源優先序會換掉條目 {row[0]} 的生效譯文，它在禁止改寫清單"
-                    f"（{self._path.name}），所以沒有套用。請把來源優先序改回，"
-                    "或確認後從清單移除它"
-                )
+        entry = (
+            priority_conflict(conn, value)
+            if self.in_database
+            else _swapped_entry(conn, before, after)
+        )
+        if entry is not None:
+            raise ProtectedEntryError(
+                f"新的來源優先序會換掉條目 {entry} 的生效譯文，它在禁止改寫清單"
+                f"（{self.where}），所以沒有套用。請把來源優先序改回，"
+                "或確認後從清單移除它"
+            )
 
     def explain(self, error: BaseException) -> ProtectedEntryError | None:
         """把觸發器的錯誤換成指出條目與清單位置的訊息；其他錯誤回傳 ``None``。"""
-        if not isinstance(error, sqlite3.IntegrityError) or _MARK not in str(error):
+        if not isinstance(error, sqlite3.IntegrityError) or BLOCKED not in str(error):
             return None
+        derived = _DERIVED_MESSAGES.get(str(error))
+        if derived:
+            return ProtectedEntryError(
+                f"{derived}，這次操作全部沒有寫入（{self.where}）"
+            )
+        listed = "" if self._blocked is None else f" {self._blocked} "
         return ProtectedEntryError(
-            f"條目 {self._blocked} 在禁止改寫清單（{self._path.name}），"
+            f"條目{listed}在禁止改寫清單（{self.where}），"
             "這次操作全部沒有寫入。請從選取範圍排除它，或確認後從清單移除並重新開啟資料庫"
         )
 
 
-def _read_ids(path: Path) -> set[int]:
-    """讀取清單；有看不懂的行就拒絕，避免以為有保護、實際上漏掉。"""
-    if not path.is_file():
-        return set()
-    ids: set[int] = set()
+def _swapped_entry(conn: sqlite3.Connection, before: str, after: str) -> int | None:
+    """清單檔的條目中，兩種排序選出的譯文或審核狀態不同的第一筆。"""
+    for table, owner, entry, join in (
+        ("translation", "entry_id", "t.entry_id", ""),
+        (
+            "variant_translation",
+            "variant_id",
+            "v.entry_id",
+            "JOIN main.entry_variant v ON v.id=t.variant_id",
+        ),
+    ):
+        row = conn.execute(
+            f"SELECT entry FROM (SELECT {entry} AS entry, t.{owner} AS owner, "
+            "t.zh_tw, t.review_status, "
+            f"ROW_NUMBER() OVER (PARTITION BY t.{owner} ORDER BY {before}) AS a, "
+            f"ROW_NUMBER() OVER (PARTITION BY t.{owner} ORDER BY {after}) AS b "
+            f"FROM main.{table} t {join} "
+            f"WHERE t.zh_tw<>'' AND {entry} IN (SELECT id FROM temp.protected_entry)"
+            ") GROUP BY owner HAVING "
+            "MAX(CASE WHEN a=1 THEN zh_tw END) IS NOT "
+            "MAX(CASE WHEN b=1 THEN zh_tw END) OR "
+            "MAX(CASE WHEN a=1 THEN review_status END) IS NOT "
+            "MAX(CASE WHEN b=1 THEN review_status END) LIMIT 1"
+        ).fetchone()
+        if row is not None:
+            return row[0]
+    return None
+
+
+def refusal(conn: sqlite3.Connection, db_path: Path) -> str:
+    """任何寫入之前的完整核對：資料庫內清單要完好，旁邊的清單檔不可與它不同。"""
+    problem = list_refusal(conn)
+    path = db_path.with_name(PROTECTED_LIST_NAME)
+    if problem or not path.is_file() or not is_enabled(conn):
+        return problem
+    listed, stored = read_list_file(path), entry_ids(conn)
+    if listed == stored:
+        return ""
+    return (
+        f"資料庫內已啟用保護清單，但旁邊的 {path.name} 內容不同"
+        f"（檔案多 {len(listed - stored)} 筆、少 {len(stored - listed)} 筆），已停止寫入。"
+        "請用 tools/protection.py 的 preview 核對：要採用檔案就執行 update，"
+        "要沿用資料庫內的清單就把檔案移到別處"
+    )
+
+
+def read_id_list(path: Path) -> list[int]:
+    """讀取清單檔的編號；有看不懂的行就拒絕，避免以為有保護、實際上漏掉。"""
+    ids: list[int] = []
     for number, line in enumerate(path.read_text(encoding="utf-8-sig").splitlines(), 1):
         text = line.split("#", 1)[0].strip()
         if not text:
             continue
         if not (text.isascii() and text.isdigit()):
             raise ValueError(f"{path.name} 第 {number} 行不是條目編號：{text[:40]}")
-        ids.add(int(text))
+        ids.append(int(text))
     return ids
 
 
-__all__ = ["PROTECTED_LIST_NAME", "ProtectedEntries", "ProtectedEntryError"]
+def read_list_file(path: Path) -> set[int]:
+    """資料庫旁的清單檔；沒有檔案就是空的。"""
+    return set(read_id_list(path)) if path.is_file() else set()
+
+
+__all__ = [
+    "PROTECTED_LIST_NAME",
+    "ProtectedEntries",
+    "ProtectedEntryError",
+    "read_id_list",
+    "read_list_file",
+    "refusal",
+]
