@@ -109,7 +109,7 @@ flowchart TD
 - 對話框狀態：`_unsaved_dialog_open`、`_unsaved_dialog_resolved`、`_unsaved_dialog_continue`。
 - 控制項映射：`controls_map` 以設定路徑（例如 `translation_db.path`）為鍵。金鑰與模型列不在此映射中，另有 `key_fields` 與 `models_column`。
 - 資料庫位置列 `DbLocationBanner`（`app/views/config/db_location.py`）顯示實際路徑與檔案狀態，路徑與優先序欄位變更時重新檢查。「清除未使用的自訂來源」（`DbLocationBanner._on_prune`）掃描資料庫引用較耗時，經 `launch_page_operation` 在背景執行（`prune_unused_custom_sources_report`），執行期間按鈕停用並顯示忙碌文字；完成後在事件迴圈顯示結果並依路徑是否已儲存還原按鈕，失敗時寫後台日誌並顯示失敗原因。
-- 來源優先順序提示 `PriorityApplyNotice`（`app/views/config/priority_apply.py`）在位置列重新整理時以 `priority_state` 比對已儲存的設定與資料庫，順序不同或資料庫的紀錄無法解讀才顯示。「預覽套用後的差異」（`preview_configured_priority`）只讀取；「套用到資料庫」（`apply_configured_priority`）以同一份預覽寫入，預覽後設定或資料改變、或會改到受保護條目時不套用並顯示原因。
+- 來源優先順序提示 `PriorityApplyNotice`（`app/views/config/priority_apply.py`）在位置列重新整理時以 `priority_state` 比對已儲存的設定與資料庫，順序不同、資料庫的紀錄遺失或無法解讀、或含有未登錄的來源代碼才顯示。「預覽套用後的差異」（`preview_configured_priority`）只讀取；「套用到資料庫」（`apply_configured_priority`）以同一份預覽寫入，預覽後設定、資料庫檔案或資料改變、或會改到受保護條目時不套用並顯示原因。背景工作期間重新整理過，就捨棄結果並要求重新預覽。
 
 ## 錯誤處理
 

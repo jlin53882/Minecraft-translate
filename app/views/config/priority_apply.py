@@ -62,6 +62,7 @@ class PriorityApplyNotice(ft.Column):
         )
         self._preview = None
         self._busy = False
+        self._outdated = False  # 背景工作期間設定或資料庫換了，結果不能再用
         super().__init__(
             [
                 self.message,
@@ -75,15 +76,25 @@ class PriorityApplyNotice(ft.Column):
     def refresh(self) -> None:
         """依已儲存的設定重新比對；之前的預覽作廢。"""
         if self._busy:
+            self._outdated = True
             return
         self._preview = None
         self.detail.value = ""
         state = priority_state()
-        self.visible = state is not None and state.pending
+        pending = state is not None and state.pending
+        self.visible = state is not None and (pending or bool(state.unknown))
+        self.preview_btn.visible = pending
         self._sync_buttons()
         if not self.visible:
             return
-        if state.problem:
+        if state.unknown:
+            codes = "、".join(map(str, state.unknown))
+            self.detail.value = (
+                f"資料庫的順序含有未登錄的來源代碼：{codes}（已保留原值）。"
+            )
+        if not pending:
+            self.message.value = "資料庫的來源優先順序需要確認。"
+        elif state.problem:
             self.message.value = (
                 f"{state.problem}。重新套用來源優先順序之前，資料庫不會寫入。"
             )
@@ -171,8 +182,11 @@ class PriorityApplyNotice(ft.Column):
 
     def _finish(self, result, error: Exception | None, done: Callable) -> None:
         self._busy = False
-        self.preview_btn.visible = True
-        if error is None:
+        outdated, self._outdated = self._outdated, False
+        if outdated:
+            self.refresh()
+            self.detail.value = "處理期間設定已經改變，請重新預覽。"
+        elif error is None:
             done(result)
         else:
             self._preview = None

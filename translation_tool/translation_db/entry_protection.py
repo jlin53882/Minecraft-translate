@@ -209,12 +209,48 @@ def _rule_triggers() -> dict[str, str]:
             ),
             BLOCKED,
         )
+    result |= _replace_triggers()
     result["protected_entry_replaced"] = _trigger(
         "protected_entry_replaced",
         "AFTER INSERT ON entry",
         "EXISTS (SELECT 1 FROM protected_entry WHERE entry_id=NEW.id) "
         "OR EXISTS (SELECT 1 FROM protected_entry WHERE kind=NEW.kind "
         "AND mc_version=NEW.mc_version AND mod_id=NEW.mod_id AND key=NEW.key)",
+        BLOCKED,
+    )
+    return result
+
+
+def _replace_triggers() -> dict[str, str]:
+    """``OR REPLACE`` 會移走編號或身分相同的舊列，而且預設不觸發刪除檢查；在取代之前擋下。"""
+    owners = {
+        "translation": "r.entry_id",
+        "entry_variant": "r.entry_id",
+        "variant_translation": (
+            "(SELECT entry_id FROM entry_variant WHERE id=r.variant_id)"
+        ),
+    }
+    result = {}
+    for table, owner in owners.items():
+        taken = (
+            f"EXISTS (SELECT 1 FROM {table} r JOIN protected_entry p "
+            f"ON p.entry_id={owner} WHERE r.id=NEW.id)"
+        )
+        for event, when in (
+            ("INSERT", taken),
+            ("UPDATE", f"NEW.id IS NOT OLD.id AND {taken}"),
+        ):
+            name = f"protected_{table}_replaced_{event.lower()}"
+            result[name] = _trigger(name, f"BEFORE {event} ON {table}", when, BLOCKED)
+    result["protected_entry_replaced_update"] = _trigger(
+        "protected_entry_replaced_update",
+        "BEFORE UPDATE ON entry",
+        "(NEW.id IS NOT OLD.id OR NEW.kind IS NOT OLD.kind "
+        "OR NEW.mc_version IS NOT OLD.mc_version OR NEW.mod_id IS NOT OLD.mod_id "
+        "OR NEW.key IS NOT OLD.key) "
+        "AND (EXISTS (SELECT 1 FROM protected_entry WHERE entry_id=NEW.id) "
+        "OR EXISTS (SELECT 1 FROM protected_entry WHERE kind=NEW.kind "
+        "AND mc_version=NEW.mc_version AND mod_id=NEW.mod_id AND key=NEW.key))",
         BLOCKED,
     )
     return result
@@ -713,7 +749,7 @@ def apply(
     if stale is not None:
         raise ProtectionError(
             f"條目 {stale} 的生效譯文和資料庫的來源優先序不一致，"
-            "請先停用保護並用應用程式重新套用來源優先序，或從備份還原"
+            "請用 disable 停用、以應用程式開啟一次重新計算後再 enable，或從備份還原"
         )
     return plan
 
@@ -729,6 +765,9 @@ def disable(conn: sqlite3.Connection, *, reason: str) -> None:
     if known.get("state") == STATE_DISABLED and not _structure_problem(conn, record):
         raise ProtectionError("保護清單已經停用")
     before, _usable = _recorded(conn)
+    if known.get("state") != STATE_DISABLED and status(conn).problem:
+        # 生效譯文可能就是壞掉的部分：讓應用程式下次開啟時全部重新計算
+        conn.execute("DELETE FROM main.meta WHERE key='effective_priority_version'")
     _drop_triggers(conn)
     _ensure_log(conn)
     version = uuid.uuid4().hex

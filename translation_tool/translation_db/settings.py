@@ -199,19 +199,16 @@ def _read_source_state_uncached(
     try:
         conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
         try:
-            rows = dict(
-                conn.execute(
-                    "SELECT key, value FROM meta "
-                    "WHERE key IN ('custom_sources', 'priority')"
-                )
-            )
+            row = conn.execute(
+                "SELECT value FROM meta WHERE key='custom_sources'"
+            ).fetchone()
+            stored = source_priority.read(conn)
         finally:
             conn.close()
     except (sqlite3.Error, OSError):
         return {}, source_priority.parse(None)
-    stored = source_priority.parse(rows.get("priority"))
     try:
-        data = json.loads(rows.get("custom_sources") or "{}")
+        data = json.loads((row[0] if row else "") or "{}")
         registry = {str(k): int(v) for k, v in data.items() if isinstance(v, int)}
     except (ValueError, AttributeError):
         registry = {}
@@ -693,6 +690,12 @@ def _remind_unapplied_priority(settings: DbSettings, path: Path) -> None:
     stored = read_stored_priority(path).codes
     wanted = settings.configured_priority
     key = (path, stored, wanted)
+    unknown = source_priority.unknown_codes(
+        stored, settings.source_catalog.custom_codes
+    )
+    if unknown and (path, stored, unknown) not in _reminded:
+        _reminded.add((path, stored, unknown))
+        log_warning(f"⚠️ 資料庫的來源優先順序含有未登錄的來源代碼 {unknown}，已保留原值")
     if not settings.priority_lines or not stored or stored == wanted:
         return
     if key not in _reminded:

@@ -9,7 +9,12 @@ from contextlib import closing
 import pytest
 
 from tests.entry_protection_support import dump
-from translation_tool.translation_db import KIND_LANG, ScanItem, TranslationDB
+from translation_tool.translation_db import (
+    KIND_LANG,
+    ScanItem,
+    TranslationDB,
+    source_priority,
+)
 from translation_tool.translation_db.schema import (
     DEFAULT_PRIORITY,
     SRC_AI,
@@ -28,6 +33,7 @@ from translation_tool.translation_db.settings import (
 from translation_tool.translation_db.source_priority import (
     PriorityChangedError,
     read_log,
+    unknown_codes,
 )
 
 VERSION = "1.21.1"
@@ -195,14 +201,57 @@ def test_unreadable_priority_blocks_writing_until_applied_again(path, value):
     assert _priority(path) == ",".join(map(str, STORED))
 
 
-def test_missing_priority_is_rebuilt_with_every_custom_source(path):
+def test_write_during_the_preview_makes_it_stale(path, monkeypatch):
+    """預覽掃描時其他連線提交的寫入，不能算進版本碼卻沒算進差異。"""
+    real = source_priority.swaps
+    order = (SRC_AI, *(code for code in STORED if code != SRC_AI))
+
+    def swaps(*arguments):
+        result = real(*arguments)
+        other = TranslationDB(path)
+        with other._tx() as conn:
+            conn.execute(
+                "INSERT INTO translation (entry_id, source, zh_tw) VALUES (2,?,'新')",
+                (SRC_AI,),
+            )
+            other._refresh(conn, [2])
+        other.close()
+        return result
+
+    db = TranslationDB(path)
+    monkeypatch.setattr(source_priority, "swaps", swaps)
+    preview = db.preview_priority(order)
+    monkeypatch.undo()
+    before = dump(path)
+    with pytest.raises(PriorityChangedError):
+        db.set_priority(order, expected_token=preview.token)
+    db.close()
+    assert dump(path) == before
+
+
+def test_unknown_codes_are_kept_and_reported(path):
+    assert unknown_codes((*STORED, 999), (100, 101, 102)) == (999,)
+    value = ",".join(map(str, (*STORED, 999)))
+    _set_raw(path, value)
+    TranslationDB(path).close()
+    assert _priority(path) == value
+
+
+def test_missing_priority_stops_writing_until_applied_again(path):
     _set_raw(path, None)
     with closing(sqlite3.connect(path)) as conn, conn:
         conn.execute("DELETE FROM meta WHERE key='custom_sources'")
+    before = dump(path)
     db = TranslationDB(path)
+    with pytest.raises(DatabaseUnavailableError, match="沒有紀錄"), db._tx():
+        pass
+    assert dump(path) == before
     # 登錄也不見了：仍被資料引用的代碼不能消失
+    preview = db.preview_priority(DEFAULT_PRIORITY)
+    assert preview.proposed == (*DEFAULT_PRIORITY, 100, 101)
+    db.set_priority(DEFAULT_PRIORITY, expected_token=preview.token)
     assert db.priority == (*DEFAULT_PRIORITY, 100, 101)
-    assert read_log(db._conn)[-1]["reason"] == "初始化"
+    assert read_log(db._conn)[-1]["from"] is None
     db.close()
 
 

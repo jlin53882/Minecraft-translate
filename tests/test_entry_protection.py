@@ -121,6 +121,15 @@ _OUTSIDE_WRITES = [
         "INSERT OR REPLACE INTO entry (id, kind, mc_version, mod_id, key, en_us) "
         "SELECT 99, kind, mc_version, mod_id, key, 'Z' FROM entry WHERE id=1"
     ),
+    # 用相同編號取代別人的舊列：新列屬於沒有保護的條目，也不能移走清單條目的內容
+    "INSERT OR REPLACE INTO translation (id, entry_id, source, zh_tw) VALUES (1,6,0,'新')",
+    "UPDATE OR REPLACE translation SET id=1 WHERE entry_id=6",
+    "INSERT OR REPLACE INTO entry_variant (id, entry_id, en_us) VALUES (1, 6, 'Y')",
+    (
+        "UPDATE OR REPLACE entry SET mod_id='foo', key='a', "
+        "kind='lang', mc_version='1.21.1' WHERE id=6"
+    ),
+    "UPDATE OR REPLACE entry SET id=3 WHERE id=6",
     "INSERT INTO entry_variant (entry_id, en_us) VALUES (1, 'Y')",
     "UPDATE entry_variant SET en_us='Y' WHERE id=1",
     "DELETE FROM entry_variant WHERE id=1",
@@ -265,6 +274,49 @@ def test_damage_blocks_every_writer_but_not_reading(guarded, name):
     db = TranslationDB(guarded, readonly=True)
     assert db.count_entries() == 6
     db.close()
+
+
+def test_replacing_a_protected_variant_translation_is_blocked(guarded):
+    with closing(sqlite3.connect(guarded)) as conn:
+        conn.execute("INSERT INTO entry_variant (id,entry_id,en_us) VALUES (2,6,'Z')")
+        conn.commit()
+        with pytest.raises(sqlite3.IntegrityError, match="protected_entry_blocked"):
+            conn.execute(
+                "INSERT OR REPLACE INTO variant_translation "
+                "(id, variant_id, source, zh_tw) VALUES (1, 2, 0, '新')"
+            )
+
+
+def test_lost_effective_row_is_recalculated_after_disabling(guarded):
+    """直接刪掉生效譯文會停止寫入；停用、開啟重算、再啟用就能恢復，不需要備份。"""
+    before = dump(guarded)["effective"]
+    with closing(sqlite3.connect(guarded)) as conn, conn:
+        conn.execute("DELETE FROM effective WHERE entry_id=1")
+    assert _status(guarded).state == "broken"
+    with pytest.raises(DatabaseUnavailableError, match="保護清單異常"):
+        TranslationDB(guarded)
+    assert tool.main(["--db", str(guarded), "disable", "--reason", "重算"]) == 0
+    TranslationDB(guarded).close()
+    assert dump(guarded)["effective"] == before
+    assert protect(guarded, [1, 2, 3, 4, 5]) == 0
+
+
+def test_identity_that_moved_to_another_id_is_reported(guarded):
+    """停用後刪除再加回同一條目會換編號；重新啟用前的預覽要列出來。"""
+    assert tool.main(["--db", str(guarded), "disable", "--reason", "測試"]) == 0
+    with closing(sqlite3.connect(guarded)) as conn, conn:
+        conn.execute("PRAGMA foreign_keys=ON")
+        conn.execute(
+            "CREATE TEMP TABLE kept AS SELECT kind, mc_version, mod_id, key, en_us "
+            "FROM entry WHERE id=3"
+        )
+        conn.execute("DELETE FROM entry WHERE id=3")
+        conn.execute(
+            "INSERT INTO entry (id, kind, mc_version, mod_id, key, en_us) "
+            "SELECT 50, * FROM kept"
+        )
+    result = preview(guarded, [1, 2, 3, 4, 5])
+    assert result.missing == (3,)
 
 
 @pytest.mark.parametrize("name", ["rule_trigger", "changed_trigger"])

@@ -18,6 +18,7 @@ import hashlib
 import heapq
 import json
 import logging
+import os
 import re
 import sqlite3
 import threading
@@ -729,9 +730,9 @@ class TranslationDB(
         self, priority: tuple[int, ...]
     ) -> source_priority.PriorityPreview:
         """改用 ``priority`` 會換掉哪些生效譯文、來源與審核狀態（只讀）。"""
-        with self._lock:
+        with self._read_transaction():
             stored = source_priority.read(self._conn)
-            proposed = source_priority.keep_custom_codes(priority, stored.codes)
+            proposed = self._proposed_priority(priority, stored)
             text, sources, review, examples = source_priority.swaps(
                 self._conn,
                 self._priority_order(self._stored_priority(self._conn)),
@@ -747,9 +748,35 @@ class TranslationDB(
                 token=self._priority_token(proposed),
             )
 
+    @contextmanager
+    def _read_transaction(self) -> Iterator[None]:
+        """區塊內的查詢都讀同一份資料，不受其他連線同時提交的寫入影響。"""
+        with self._lock:
+            started = not self._conn.in_transaction
+            if started:
+                self._conn.execute("BEGIN")
+            try:
+                yield
+            finally:
+                if started:
+                    self._conn.rollback()
+
+    def _proposed_priority(
+        self, priority: tuple[int, ...], stored: source_priority.StoredPriority
+    ) -> tuple[int, ...]:
+        """實際會寫入的優先序：補上沒列到的自訂來源；紀錄不可用時改由登錄與資料找回。"""
+        if stored.codes:
+            return source_priority.keep_custom_codes(priority, stored.codes)
+        return self._with_custom_codes(priority)
+
     def _priority_token(self, proposed: tuple[int, ...]) -> str:
+        """這次預覽看到的資料庫檔案、優先序與資料世代。"""
         row = self._one("SELECT value FROM meta WHERE key='priority'")
-        generation = f"{self._cache_generation()}/{entry_protection.marker(self._conn)}"
+        file = os.stat(self.path)
+        generation = (
+            f"{self.path.resolve()}/{file.st_dev}/{file.st_ino}/"
+            f"{self._cache_generation()}/{entry_protection.marker(self._conn)}"
+        )
         return source_priority.token(row[0] if row else "", proposed, generation)
 
     def set_priority(
@@ -765,7 +792,7 @@ class TranslationDB(
         :meth:`preview_priority` 的結果；取得寫鎖後不同就停止，不套用過期的預覽。
         """
         stored = source_priority.read(self._conn)
-        wanted = source_priority.keep_custom_codes(priority, stored.codes)
+        wanted = self._proposed_priority(priority, stored)
         if (
             expected_token is None
             and stored.codes == wanted == self.priority
@@ -1105,7 +1132,7 @@ class TranslationDB(
         with self._tx(changes_priority=True) as conn:
             if expected_token not in (None, self._priority_token(priority)):
                 raise source_priority.PriorityChangedError(
-                    "預覽之後資料庫已經改變，請重新預覽再套用"
+                    "預覽之後設定或資料庫已經改變，請重新預覽再套用"
                 )
             before = self._stored_priority(conn)
             if self._protected and before != priority:

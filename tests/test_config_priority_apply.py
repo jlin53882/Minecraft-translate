@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import shutil
+import sqlite3
 import threading
+from contextlib import closing
 from types import SimpleNamespace
 
 import pytest
@@ -36,7 +39,7 @@ def path(tmp_path):
 def configure(path, monkeypatch):
     """以指定的來源順序作為已儲存的設定。"""
 
-    def apply(*names):
+    def apply(*names, path=path):
         config = {"translation_db": {"path": str(path), "priority": list(names)}}
         monkeypatch.setattr(
             service, "load_db_settings", lambda: load_db_settings(config)
@@ -124,9 +127,84 @@ def test_apply_after_the_settings_changed_is_refused(path, configure):
     configure("AI 機翻", "模組自帶繁中")
     preview = service.preview_configured_priority()
     configure("人工", "AI 機翻")
-    with pytest.raises(ValueError, match="設定已經改變"):
+    with pytest.raises(ValueError, match="設定或資料庫已經改變"):
         service.apply_configured_priority(preview)
     assert _effective(path) == ("自帶", SRC_JAR_TW)
+
+
+def _other_database(path, tmp_path):
+    """世代、優先序都和 ``path`` 相同，但內容不同的另一個資料庫。"""
+    other = tmp_path / "other.db"
+    shutil.copy(path, other)
+    with closing(sqlite3.connect(other)) as conn, conn:
+        conn.execute("UPDATE translation SET zh_tw='另一庫' WHERE source=?", (SRC_AI,))
+    for file in (path, other):
+        with closing(sqlite3.connect(file)) as conn, conn:
+            conn.execute("UPDATE meta SET value='0' WHERE key='ext_change_seq'")
+    return other
+
+
+def test_preview_of_one_database_is_not_applied_to_another(path, configure, tmp_path):
+    other = _other_database(path, tmp_path)
+    names = ("AI 機翻", "模組自帶繁中")
+    configure(*names)
+    preview = service.preview_configured_priority()
+    configure(*names, path=other)
+    before = dump(other)
+    with pytest.raises(ValueError, match="設定或資料庫已經改變"):
+        service.apply_configured_priority(preview)
+    assert dump(other) == before
+
+
+def test_switching_database_during_the_preview_discards_the_result(
+    path, configure, notice, tmp_path, monkeypatch
+):
+    other = _other_database(path, tmp_path)
+    names = ("AI 機翻", "模組自帶繁中")
+    configure(*names)
+    real = service.preview_configured_priority
+
+    def slow():
+        result = real()
+        configure(*names, path=other)
+        notice.refresh()
+        return result
+
+    monkeypatch.setattr(priority_apply, "preview_configured_priority", slow)
+    notice._on_preview()
+    assert "重新預覽" in notice.detail.value
+    assert notice._preview is None and not notice.apply_btn.visible
+    assert notice.visible and notice.preview_btn.visible
+
+
+def test_preview_is_available_again_after_applying_once(path, configure, notice):
+    configure("AI 機翻", "模組自帶繁中")
+    notice._on_preview()
+    notice._on_apply()
+    assert _effective(path) == ("機翻", SRC_AI)
+    assert not notice.preview_btn.visible
+    configure("模組自帶繁中", "AI 機翻")
+    notice.refresh()
+    assert notice.visible and notice.preview_btn.visible
+    notice._on_preview()
+    notice._on_apply()
+    assert _effective(path) == ("自帶", SRC_JAR_TW)
+
+
+@pytest.mark.parametrize("names", [(), ("AI 機翻",)])
+def test_missing_or_unknown_order_is_reported(path, configure, notice, names):
+    configure(*names)
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute("UPDATE meta SET value=value||',999' WHERE key='priority'")
+    notice.refresh()
+    assert notice.visible and "999" in notice.detail.value
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute("DELETE FROM meta WHERE key='priority'")
+    notice.refresh()
+    assert "沒有紀錄" in notice.message.value and notice.preview_btn.visible
+    notice._on_preview()
+    notice._on_apply()
+    assert "已套用" in notice.message.value
 
 
 def test_protected_entry_refuses_the_whole_change(path, configure, notice):

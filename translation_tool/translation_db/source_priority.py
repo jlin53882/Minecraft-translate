@@ -13,7 +13,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from translation_tool.translation_db.schema import CUSTOM_SOURCE_BASE
+from translation_tool.translation_db.schema import CUSTOM_SOURCE_BASE, SOURCE_NAMES
 
 KEY = "priority"
 LOG_KEY = "priority_log"
@@ -73,8 +73,18 @@ def parse(value: str | None) -> StoredPriority:
 
 
 def read(conn: sqlite3.Connection) -> StoredPriority:
+    """目前的優先序。已有條目卻沒有紀錄算異常，不當成新資料庫重新初始化。"""
     row = conn.execute("SELECT value FROM meta WHERE key=?", (KEY,)).fetchone()
-    return parse(row[0] if row else None)
+    stored = parse(row[0] if row else None)
+    if not stored.exists and conn.execute("SELECT 1 FROM entry LIMIT 1").fetchone():
+        return StoredPriority(problem=stored.problem)
+    return stored
+
+
+def unknown_codes(codes: Iterable[int], registered: Iterable[int]) -> tuple[int, ...]:
+    """既不是內建、也沒有登錄名稱的來源代碼。"""
+    known = {*SOURCE_NAMES, *registered}
+    return tuple(code for code in codes if code not in known)
 
 
 def to_text(codes: Iterable[int]) -> str:
@@ -202,5 +212,6 @@ __all__ = [
     "swaps",
     "to_text",
     "token",
+    "unknown_codes",
     "write",
 ]

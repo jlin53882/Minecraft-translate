@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from app.services_impl.moddb_service import SRC_AI, SRC_JAR_CN, SRC_MANUAL
+from translation_tool.translation_db import source_priority
 from translation_tool.translation_db.schema import (
     BUILTIN_SOURCE_NAMES,
     CUSTOM_SOURCE_BASE,
@@ -70,7 +71,8 @@ class PriorityState:
 
     current: tuple[int, ...]
     wanted: tuple[int, ...]
-    problem: str = ""  # 資料庫的紀錄無法解讀
+    problem: str = ""  # 資料庫的紀錄遺失或無法解讀
+    unknown: tuple[int, ...] = ()  # 資料庫的順序裡沒有登錄名稱的代碼
 
     @property
     def pending(self) -> bool:
@@ -78,12 +80,16 @@ class PriorityState:
 
 
 def priority_state() -> PriorityState | None:
-    """依已儲存的設定比對來源優先序（只讀）；沒有資料庫或沒有設定順序時回傳 ``None``。"""
+    """依已儲存的設定比對來源優先序（只讀）；沒有資料庫，或沒有設定順序也沒有異常時回傳 ``None``。"""
     settings = load_db_settings()
     stored = read_stored_priority(settings.resolved_path())
-    if not stored.exists or not settings.priority_lines:
+    unknown = source_priority.unknown_codes(
+        stored.codes, settings.source_catalog.custom_codes
+    )
+    if not stored.exists or not (settings.priority_lines or stored.problem or unknown):
         return None
-    return PriorityState(stored.codes, settings.configured_priority, stored.problem)
+    wanted = settings.configured_priority if settings.priority_lines else stored.codes
+    return PriorityState(stored.codes, wanted, stored.problem, unknown)
 
 
 def priority_label(codes: tuple[int, ...]) -> str:
@@ -105,16 +111,14 @@ def preview_configured_priority() -> PriorityPreview:
 
 
 def apply_configured_priority(preview: PriorityPreview) -> None:
-    """套用剛才預覽的來源優先序；預覽後設定或資料改變就停止。"""
+    """套用剛才預覽的來源優先序；預覽後設定、資料庫檔案或資料改變就停止。"""
     settings = load_db_settings()
-    if settings.configured_priority != preview.proposed:
-        raise ValueError("預覽之後設定已經改變，請重新預覽")
     db = open_db_for_output(settings)
     if db is None:
         raise ValueError("資料庫尚未建立")
     try:
         db.set_priority(
-            preview.proposed,
+            settings.configured_priority,
             reason="在設定頁套用來源優先順序",
             expected_token=preview.token,
         )
