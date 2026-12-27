@@ -57,7 +57,8 @@ def _summary(preview) -> str:
 class PriorityApplyNotice(ft.Column):
     """設定和資料庫的來源優先序不同時才顯示。"""
 
-    def __init__(self) -> None:
+    def __init__(self, on_applied: Callable[[], None] | None = None) -> None:
+        self._on_applied = on_applied  # 資料庫的優先序已改變，其他顯示要更新
         self.message = ft.Text("", size=12, color=C.GOLD, selectable=True)
         self.detail = ft.Text("", size=11.5, color=C.MUTED, selectable=True)
         self.preview_btn = kit.button(
@@ -199,6 +200,9 @@ class PriorityApplyNotice(ft.Column):
             self.detail.value = f"沒有套用任何變更：{error}"
         self._sync_buttons()
         self._safe_update()
+        # 套用期間設定改變或中途失敗時，資料庫也可能已經不同
+        if done == self._show_applied and self._on_applied is not None:
+            self._on_applied()
 
     def _page_or_none(self):
         try:

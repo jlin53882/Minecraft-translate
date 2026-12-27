@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from tools import build_info as tool
+from tools import publish_dist
 from translation_tool.utils import build_info
 from translation_tool.utils.build_info import BuildInfo, read_build_info
 
@@ -47,6 +48,8 @@ def test_write_records_version_commit_and_uncommitted_changes(project):
     assert info["dirty"] is False and info["built_at"].endswith("+00:00")
     (project / "new.py").write_text("x", encoding="utf-8")
     assert json.loads(tool.write(project).read_text(encoding="utf-8"))["dirty"] is True
+    _git(project, "config", "status.showUntrackedFiles", "no")
+    assert tool.source_state(project)["dirty"] is True
 
 
 def test_write_leaves_no_stale_file_when_git_is_unavailable(project, monkeypatch):
@@ -97,11 +100,28 @@ def test_build_script_generates_packages_and_verifies_the_file():
         for text in (
             r"build_info.py write",
             "--include-data-files=build_info.json=build_info.json",
-            r"build_info.py verify --staging",
             r"python tools\publish_dist.py",
+            "--verify-build-info",
         )
     ]
     assert order == sorted(order)
+
+
+def test_publishing_refuses_a_build_of_other_source(project, tmp_path, monkeypatch):
+    tool.write(project)
+    staging = _package(project)
+    (staging / "app.exe").write_text("new", encoding="utf-8")
+    verify = tool.verify
+    monkeypatch.setattr(tool, "verify", lambda folder: verify(folder, project))
+    target = tmp_path / "target"
+    arguments = ["--staging", str(staging), "--target", str(target)]
+    arguments += ["--exe", "app.exe", "--verify-build-info"]
+    assert publish_dist.main(arguments) == 0
+    (staging / "app.exe").write_text("newer", encoding="utf-8")
+    (project / "late.py").write_text("x", encoding="utf-8")
+    assert publish_dist.main(arguments) == 1
+    assert (target / "app" / "app.exe").read_text(encoding="utf-8") == "new"
+    assert not (target / "app.new").exists()
 
 
 def test_bytecode_packages_keep_the_packaged_program_detectable():

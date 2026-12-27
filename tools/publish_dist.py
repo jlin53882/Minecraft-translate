@@ -33,7 +33,12 @@ from __future__ import annotations
 import argparse
 import shutil
 import sys
+from collections.abc import Callable
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from tools import build_info
 
 APP_DIR = "app"
 DATA_DIR = "data"
@@ -71,7 +76,9 @@ def publish(
     update_files: list[tuple[Path, str]] | None = None,
     seed_files: list[tuple[Path, str]] | None = None,
     launcher_name: str | None = None,
+    verify: Callable[[Path], object] | None = None,
 ) -> None:
+    """發佈 ``staging``；``verify`` 核對準備好的新版程式，丟出例外就不更換。"""
     staging = Path(staging)
     target = Path(target)
     update_files = list(update_files or [])
@@ -96,6 +103,12 @@ def publish(
     except OSError as exc:
         shutil.rmtree(app_new, ignore_errors=True)
         raise PublishError(f"複製新版程式失敗：{exc}") from exc
+    if verify is not None:
+        try:
+            verify(app_new)
+        except Exception:
+            shutil.rmtree(app_new, ignore_errors=True)
+            raise
 
     # 2. 換上新版；任何一步失敗都還原
     _swap(app_dir, app_new, app_old)
@@ -163,6 +176,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--launcher")
     parser.add_argument("--update-file", action="append", default=[])
     parser.add_argument("--seed-file", action="append", default=[])
+    parser.add_argument(
+        "--verify-build-info", action="store_true", help="更換前核對 build_info.json"
+    )
     args = parser.parse_args(argv)
     try:
         publish(
@@ -172,8 +188,9 @@ def main(argv: list[str] | None = None) -> int:
             update_files=[_parse_pair(v) for v in args.update_file],
             seed_files=[_parse_pair(v) for v in args.seed_file],
             launcher_name=args.launcher,
+            verify=build_info.verify if args.verify_build_info else None,
         )
-    except PublishError as exc:
+    except (PublishError, build_info.BuildInfoError) as exc:
         print(f"發佈失敗（原有的 app/ 與 data/ 未被修改）：{exc}", file=sys.stderr)
         return 1
     print(f"已發佈到 {args.target}（app/ 已更新，data/ 未被動到）")

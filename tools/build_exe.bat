@@ -57,6 +57,10 @@ if %errorlevel% neq 0 goto :fail
 
 echo [3/4] Nuitka 打包（輸出到 staging，不動正式資料夾）...
 if exist "%STAGING_DIR%" rmdir /s /q "%STAGING_DIR%"
+if exist "%STAGING_DIR%" (
+    echo 無法清除 %STAGING_DIR%，請關閉使用其中檔案的程式後重試。
+    goto :fail
+)
 if exist icon.ico ( set ICON_OPT=--windows-icon-from-ico=icon.ico ) else ( set ICON_OPT= )
 
 set BYTECODE_OPT=
@@ -91,9 +95,8 @@ uv run --frozen --with nuitka==4.4.4 python -m nuitka ^
 if %errorlevel% neq 0 goto :fail
 
 echo [4/4] 核對版本並發佈到 %OUTPUT_DIR%\%APP_NAME%（換掉 app\、保留 data\）...
-uv run --frozen python tools\build_info.py verify --staging "%STAGING_DIR%\main.dist"
-if %errorlevel% neq 0 goto :fail
 uv run --frozen python tools\publish_dist.py ^
+  --verify-build-info ^
   --staging "%STAGING_DIR%\main.dist" ^
   --target "%OUTPUT_DIR%\%APP_NAME%" ^
   --exe %APP_NAME%.exe ^
@@ -101,9 +104,6 @@ uv run --frozen python tools\publish_dist.py ^
   --update-file config.example.json ^
   --seed-file config.example.json:config.json ^
   --seed-file replace_rules.json
-if %errorlevel% neq 0 goto :fail
-
-uv run --frozen python tools\build_info.py verify --staging "%OUTPUT_DIR%\%APP_NAME%\app"
 if %errorlevel% neq 0 goto :fail
 
 echo 完成：%OUTPUT_DIR%\%APP_NAME%

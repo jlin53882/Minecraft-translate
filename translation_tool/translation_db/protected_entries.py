@@ -36,6 +36,8 @@ from translation_tool.translation_db.protected_rules import (
 )
 
 PROTECTED_LIST_NAME = "protected_entries.txt"
+_MAX_ID = 2**63 - 1  # SQLite INTEGER 的上限
+_MAX_DIGITS = 40
 
 _DERIVED_MESSAGES = {
     EFFECTIVE_BLOCKED: "這次操作會換掉受保護條目的生效譯文",
@@ -210,7 +212,8 @@ def read_id_list(path: Path) -> list[int]:
         text = line.split("#", 1)[0].strip()
         if not text:
             continue
-        if not (text.isascii() and text.isdigit()):
+        valid = text.isascii() and text.isdigit() and len(text) <= _MAX_DIGITS
+        if not valid or int(text) > _MAX_ID:
             raise ValueError(f"{path.name} 第 {number} 行不是條目編號：{text[:40]}")
         ids.append(int(text))
     return ids

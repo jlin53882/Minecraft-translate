@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from app.services_impl.moddb_source_service import priority_label
@@ -70,12 +70,15 @@ def database_signature() -> tuple:
 
 
 def database_status(*, force: bool = False) -> tuple[tuple, DatabaseStatus]:
-    """``(簽章, 狀態)``。檔案沒有變動就沿用上次結果，不重新掃描；``force`` 一律重查。"""
+    """``(簽章, 狀態)``。檔案沒有變動就沿用上次結果，不重新掃描；``force`` 一律重查。
+
+    備份檔不影響資料庫的檔案時間，所以每次都重新尋找。
+    """
     global _cached
     key = database_signature()
     with _cache_lock:
         if not force and _cached is not None and _cached[0] == key:
-            return _cached
+            return key, replace(_cached[1], backup=db_status.latest_backup(key[0]))
     status = db_status.read_status(key[0])
     with _cache_lock:
         _cached = (key, status)

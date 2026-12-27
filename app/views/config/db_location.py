@@ -46,8 +46,10 @@ class DbLocationBanner(ft.Container):
         self.note = ft.Text("", size=11.5, color=C.DIM)
         self.on_pruned: Callable[[set[str]], None] | None = None
         self._pruning = False
-        self.priority_notice = PriorityApplyNotice()
         self.status_panel = AppStatusPanel()
+        self.priority_notice = PriorityApplyNotice(
+            on_applied=lambda: self.status_panel.check(force=True)
+        )
         self.prune_btn = kit.button(
             "清除未使用的自訂來源",
             "ghost",

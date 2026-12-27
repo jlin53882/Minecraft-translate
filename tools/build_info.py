@@ -54,7 +54,7 @@ def source_state(root: Path) -> dict[str, object]:
     return {
         "version": version,
         "commit": _git(root, "rev-parse", "HEAD"),
-        "dirty": bool(_git(root, "status", "--porcelain")),
+        "dirty": bool(_git(root, "status", "--porcelain", "--untracked-files=normal")),
     }
 
 

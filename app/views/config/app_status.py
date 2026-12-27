@@ -170,7 +170,8 @@ class AppStatusPanel(ft.Column):
         self._version = ""
         self._signature: tuple | None = None
         self._busy = False
-        self._again = False  # 檢查期間設定換了資料庫
+        self._again = False  # 檢查期間設定重新整理過，完成後再比對一次
+        self._force_again = False  # 檢查期間要求重查，這次的結果可能已經過期
         super().__init__(
             [
                 kit.section_label("程式與資料庫狀態"),
@@ -225,9 +226,12 @@ class AppStatusPanel(ft.Column):
             self.note.value = "資料庫在檢查後有變動，請重新檢查。"
 
     def check(self, *, force: bool = False) -> None:
-        """在背景查詢資料庫狀態。"""
+        """在背景查詢資料庫狀態；正在查詢時要求 ``force``，完成後會再查一次。"""
         page = self._page_or_none()
-        if self._busy or page is None:
+        if self._busy:
+            self._force_again |= force
+            return
+        if page is None:
             return
         self._busy = True
         self.check_btn.disabled = True
@@ -267,6 +271,10 @@ class AppStatusPanel(ft.Column):
         self._busy = False
         self.check_btn.disabled = False
         again, self._again = self._again, False
+        force, self._force_again = self._force_again, False
+        if force or (result is not None and result[0][0] != database_signature()[0]):
+            self.check(force=force)  # 結果已過期，或設定已換成別的資料庫：不顯示
+            return
         if result is None:
             self._signature = None
             lines = {"資料庫": (f"{UNKNOWN}：{error}", C.RED)}
@@ -278,7 +286,9 @@ class AppStatusPanel(ft.Column):
         self.database.controls = [_row(label, line) for label, line in lines.items()]
         self._summarize(lines)
         self._safe_update()
-        if again:
+        if again and result is None:
+            self.check()
+        elif again:
             self.refresh()
 
     def _page_or_none(self):

@@ -13,6 +13,7 @@ from tools import history_archive as archive_tool
 from translation_tool.translation_db import KIND_LANG, ScanItem, TranslationDB
 from translation_tool.translation_db.db_status import (
     latest_backup,
+    quick_write_problem,
     read_status,
     signature,
 )
@@ -123,12 +124,17 @@ def test_archive_and_priority_problems_are_reported(path):
 
 def test_only_backups_made_by_the_program_are_trusted(path):
     now = time.time_ns()
+    foreign = path.with_name("foreign.sqlite")
+    _execute(foreign, "CREATE TABLE note (id INTEGER)")
     for name, content in (
         (f"s.db.pre-schema-v20-{now - 10**9}.bak", path.read_bytes()),
         (f"s.db.pre-schema-v20-{now}.bak", b"broken"),
         (f"other.db.pre-schema-v20-{now}.bak", path.read_bytes()),
         ("s.db.bak", path.read_bytes()),
         ("s copy.db", path.read_bytes()),
+        (f"s.db.manual-{now}.bak", path.read_bytes()),
+        (f"s.db.pre-protection-enable-{now}.bak", b"SQLite format 3\x00"),
+        (f"s.db.pre-history-archive-enable-{now}.bak", foreign.read_bytes()),
     ):
         path.with_name(name).write_bytes(content)
     name, created = latest_backup(path)
@@ -141,3 +147,26 @@ def test_signature_follows_the_database_and_the_side_list(path):
     assert signature(path) == first
     path.with_name("protected_entries.txt").write_text("1", encoding="utf-8")
     assert signature(path) != first
+
+
+@pytest.mark.parametrize("line", ["x", str(2**63), "9" * 5000])
+def test_unusable_side_list_is_refused_the_same_way_everywhere(path, line):
+    path.with_name("protected_entries.txt").write_text(line, encoding="utf-8")
+    status = read_status(path)
+    assert status.protection == "blocked" and "第 1 行" in status.protection_problem
+    with pytest.raises(ValueError, match="第 1 行"):
+        TranslationDB(path)
+    conn = sqlite3.connect(path)
+    assert "第 1 行" in quick_write_problem(conn, path)
+    conn.close()
+
+
+def test_quick_check_finds_broken_structure(path):
+    conn = sqlite3.connect(path)
+    assert quick_write_problem(conn, path) == ""
+    conn.execute(
+        "INSERT INTO meta(key,value) VALUES('history_archive','broken') "
+        "ON CONFLICT(key) DO UPDATE SET value='broken'"
+    )
+    assert "歷史封存異常" in quick_write_problem(conn, path)
+    conn.close()

@@ -128,6 +128,12 @@ def test_page_queries_do_not_open_the_database_for_writing(db_path, monkeypatch)
     assert version_picker.merge_target_version_choices() == ["1.21.1", "1.20.1"]
 
 
+def test_summary_reports_a_database_that_cannot_be_written(db_path):
+    seed(db_path)
+    db_path.with_name("protected_entries.txt").write_text("x", encoding="utf-8")
+    assert "第 1 行" in moddb_service.summarize_database()["problem"]
+
+
 def test_page_queries_upgrade_a_database_that_cannot_be_read_yet(db_path, monkeypatch):
     seed(db_path)
     versions, opened = TranslationDB.versions, []

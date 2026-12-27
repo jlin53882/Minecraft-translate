@@ -21,7 +21,7 @@
 舊版平面式（exe 與資料放同一資料夾）仍然支援，行為與過去相同：只有「exe 所在資料夾名稱為 `app`」才會啟用分離式。
 原始碼執行（`uv run python main.py`）不受影響。
 
-打包用 `tools/build_exe.bat`（Nuitka standalone）。它先由 `tools/build_info.py` 依 `pyproject.toml` 與 Git 產生 `build_info.json`（版本、commit、是否有未提交變更、建置時間），打包後核對成品內的檔案就是這次產生的、原始碼也沒有在建置期間換版本，缺少或不符就不發佈。設定頁顯示這些資訊；從原始碼執行顯示「開發版」，沒有建置資訊的成品顯示「版本未知」。
+打包用 `tools/build_exe.bat`（Nuitka standalone）。它先由 `tools/build_info.py` 依 `pyproject.toml` 與 Git 產生 `build_info.json`（版本、commit、是否有未提交變更、建置時間），更換 `app\` 之前核對準備好的新版內的檔案就是這次產生的、原始碼也沒有在建置期間換版本，缺少或不符就不更換。設定頁顯示這些資訊；從原始碼執行顯示「開發版」，沒有建置資訊的成品顯示「版本未知」。
 `tools/nuitka_bytecode_packages.txt` 列出的套件以位元碼收錄，不編譯成 C；`translation_tool.utils` 必須編譯，因為 `app_paths.py` 靠 Nuitka 加上的 `__compiled__` 判斷是否為成品。Nuitka 版本固定在腳本裡，更換前要重新打包並試跑。
 建置環境變數：`MCT_NO_PAUSE=1` 結束時不等待按鍵，`MCT_CONSOLE_MODE` 指定 Nuitka 的主控台模式。Nuitka 第一次使用時可能詢問是否下載相依工具，非互動執行時會直接拒絕並失敗。
 

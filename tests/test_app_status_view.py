@@ -16,6 +16,7 @@ from app.views.config.app_status import (
     database_lines,
     program_lines,
 )
+from app.views.config.db_location import DbLocationBanner
 from translation_tool.translation_db.db_status import DatabaseStatus
 from translation_tool.translation_db.source_priority import StoredPriority
 from translation_tool.utils.build_info import BuildInfo
@@ -104,9 +105,18 @@ def panel(monkeypatch):
         lambda _page, work, **_options: work() or True,
     )
     panel = AppStatusPanel()
-    panel._test_page = SimpleNamespace(
-        run_task=lambda task: asyncio.run(task()), update=lambda *_a: None
-    )
+    waiting = []
+
+    def run_task(task):
+        """和事件迴圈一樣依序執行：執行中排入的工作等目前這個結束。"""
+        waiting.append(task)
+        if len(waiting) > 1:
+            return
+        while waiting:
+            asyncio.run(waiting[0]())
+            waiting.pop(0)
+
+    panel._test_page = SimpleNamespace(run_task=run_task, update=lambda *_a: None)
     panel.calls, panel.state = calls, state
     return panel
 
@@ -174,4 +184,63 @@ def test_result_is_cached_until_a_file_changes(tmp_path, monkeypatch):
     service.database_status()
     service.database_status(force=True)
     assert len(calls) == 3
+    service.clear_status_cache()
+
+
+def test_result_for_a_replaced_database_is_not_shown(panel, monkeypatch):
+    """查詢 A 的期間設定換成 B：A 的結果不顯示，改查 B。"""
+    shown = []
+
+    def query(*, force=False):
+        panel.calls.append(force)
+        checked = panel.state["signature"]
+        panel.state["signature"] = (Path("b.db"), 1)
+        return checked, _status(checked[0])
+
+    summarize = panel._summarize
+    panel._summarize = lambda lines: (shown.append(_path(lines)), summarize(lines))
+    monkeypatch.setattr(app_status, "database_status", query)
+    panel.did_mount()
+    assert shown == ["b.db"] and len(panel.calls) == 2
+
+
+def _path(lines):
+    return lines["資料庫路徑"][0]
+
+
+def test_forced_check_during_another_check_runs_afterwards(panel):
+    panel.did_mount()
+    panel._busy = True
+    panel.check(force=True)
+    assert panel.calls == [False]
+    panel._finish((panel.state["signature"], _status("a.db", entries=1)), None)
+    assert panel.calls == [False, True] and "1,234" in _text(panel)
+
+
+def test_applying_the_priority_refreshes_the_status(monkeypatch):
+    banner = DbLocationBanner()
+    checks = []
+    monkeypatch.setattr(
+        banner.status_panel, "check", lambda *, force=False: checks.append(force)
+    )
+    notice = banner.priority_notice
+    notice._finish(None, None, notice._show_applied)
+    assert checks == [True]
+    notice._finish(None, OSError("x"), notice._show_preview)
+    assert checks == [True]
+
+
+def test_removed_backup_disappears_without_a_full_check(tmp_path, monkeypatch):
+    path = tmp_path / "x.db"
+    monkeypatch.setattr(
+        service, "load_db_settings", lambda: SimpleNamespace(resolved_path=lambda: path)
+    )
+    found = ("old.bak", None)
+    monkeypatch.setattr(
+        service.db_status, "read_status", lambda p: _status(p, backup=found)
+    )
+    monkeypatch.setattr(service.db_status, "latest_backup", lambda _p: None)
+    service.clear_status_cache()
+    assert service.database_status()[1].backup == found
+    assert service.database_status()[1].backup is None
     service.clear_status_cache()

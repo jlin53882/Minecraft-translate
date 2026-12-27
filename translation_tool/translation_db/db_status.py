@@ -18,6 +18,7 @@ from translation_tool.translation_db.schema import (
     DB_VALID,
     connect,
     inspect_database,
+    inspect_structure,
 )
 
 PROTECTION_OFF = "off"
@@ -26,7 +27,8 @@ PROTECTION_DATABASE = "database"
 PROTECTION_BLOCKED = "blocked"  # 異常，可寫開啟會被拒絕
 PROTECTION_UNKNOWN = "unknown"  # 讀不到資料庫，不能當成未啟用
 
-_SQLITE_HEADER = b"SQLite format 3\x00"
+# 本程式建立備份時使用的名稱（見 ``schema.side_backup`` 的呼叫端）
+_BACKUP_KINDS = r"pre-(?:schema-v\d+|history-archive-[a-z]+|protection-[a-z]+)"
 
 
 @dataclass(frozen=True)
@@ -124,8 +126,8 @@ def _protection(conn: sqlite3.Connection, path: Path) -> tuple[str, str, int | N
 
 
 def latest_backup(path: Path) -> tuple[str, datetime] | None:
-    """本程式在資料庫旁建立的最近一份備份（檔名含建立時間）；其他備份無法判定，不猜測。"""
-    pattern = re.compile(re.escape(path.name) + r"\.[\w-]+-(\d{19})\.bak")
+    """本程式在資料庫旁建立的最近一份可讀備份（檔名含建立時間）；其他備份無法判定，不猜測。"""
+    pattern = re.compile(re.escape(path.name) + rf"\.{_BACKUP_KINDS}-(\d{{19}})\.bak")
     found = []
     try:
         for item in path.parent.iterdir():
@@ -133,12 +135,41 @@ def latest_backup(path: Path) -> tuple[str, datetime] | None:
             if matched:
                 found.append((int(matched[1]), item))
         for stamp, item in sorted(found, reverse=True):
-            with item.open("rb") as stream:
-                if stream.read(len(_SQLITE_HEADER)) == _SQLITE_HEADER:
-                    return item.name, datetime.fromtimestamp(stamp / 1e9).astimezone()
+            if _is_our_database(item):
+                return item.name, datetime.fromtimestamp(stamp / 1e9).astimezone()
     except OSError:
         return None
     return None
+
+
+def _is_our_database(backup: Path) -> bool:
+    """備份是不是結構完整的 Mod 資料庫；``immutable`` 開啟，不會在旁邊留下 WAL 檔。"""
+    try:
+        conn = sqlite3.connect(
+            f"{backup.resolve().as_uri()}?mode=ro&immutable=1", uri=True
+        )
+        try:
+            return inspect_structure(conn).kind == DB_VALID
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return False
+
+
+def quick_write_problem(conn: sqlite3.Connection, path: Path) -> str:
+    """不能寫入的原因，只做介面執行緒可以負擔的檢查；清單內容由可寫開啟時完整核對。"""
+    problem = history_archive.refusal(conn) or entry_protection.refusal(
+        conn, contents=False
+    )
+    if problem:
+        return problem
+    try:
+        protected_entries.read_list_file(
+            path.with_name(protected_entries.PROTECTED_LIST_NAME)
+        )
+    except (OSError, ValueError) as exc:
+        return f"保護清單檔無法使用，已停止寫入：{exc}"
+    return ""
 
 
 __all__ = [
@@ -149,6 +180,7 @@ __all__ = [
     "PROTECTION_UNKNOWN",
     "DatabaseStatus",
     "latest_backup",
+    "quick_write_problem",
     "read_status",
     "signature",
 ]

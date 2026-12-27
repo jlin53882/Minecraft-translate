@@ -81,6 +81,7 @@ from translation_tool.translation_db.cross_version_review import (
     reference_issues,
     target_issues,
 )
+from translation_tool.translation_db.db_status import quick_write_problem
 from translation_tool.translation_db.models import QUALITY_TOKEN_CATEGORIES
 from translation_tool.translation_db.quality import token_issues, whitespace_note
 from translation_tool.translation_db.query_interrupt import (
@@ -406,12 +407,19 @@ def summarize_database(settings: DbSettings | None = None) -> dict[str, Any] | N
     讓畫面說明原因而不是誤顯示「尚未建立」。
     """
     settings = settings or current_settings()
-    stats = _query_readonly(settings, lambda db: db.version_stats())
-    if stats is None:
+
+    def read(db: TranslationDB) -> tuple[str, list[VersionStat]]:
+        return quick_write_problem(db._conn, db.path), db.version_stats()
+
+    result = _query_readonly(settings, read)
+    if result is None:
         problem = _db_problem(settings)
         if not problem and settings.resolved_path().is_file():
             problem = f"資料庫目前無法開啟：{settings.resolved_path()}"
         return {"problem": problem} if problem else None
+    problem, stats = result
+    if problem:  # 讀得到但不能寫入：任務開始前就要說明
+        return {"problem": problem}
     total = sum(s.total for s in stats)
     translated = total - sum(s.untranslated for s in stats)
     return {
