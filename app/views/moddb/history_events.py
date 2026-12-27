@@ -60,6 +60,8 @@ def action_label(action: str) -> str:
 
 
 def _status_label(status: str | None) -> str:
+    if status == "unreviewed":
+        return "未審核"
     return REVIEW_BADGE_LABELS.get(status or "", "") or "沒有審核狀態"
 
 
@@ -138,7 +140,8 @@ def _details(event: HistoryEvent) -> list[ft.Control]:
 def _review_text(status: str | None, checker: str | None) -> str:
     if status is None and checker is None:
         return "沒有紀錄"
-    return _status_label(status) + (f"（{checker}）" if checker else "")
+    detail = "校驗者沒有紀錄" if checker is None else checker
+    return _status_label(status) + (f"（{detail}）" if detail else "")
 
 
 def _raw_view(event: HistoryEvent) -> ft.Control:
@@ -263,8 +266,8 @@ def restore_preview(preview: HistoryRestorePreview, catalog) -> ft.Control:
         *_state_lines("目前", preview.current, preview.target),
         *_state_lines("回復成", preview.target, preview.current),
         kit.section_label("生效譯文"),
-        ft.Text(_effective_text(preview.effective_before, catalog), size=12.5),
-        ft.Text(_effective_text(preview.effective_after, catalog), size=12.5),
+        kit.hint_text(f"目前：{_effective_text(preview.effective_before, catalog)}"),
+        kit.hint_text(f"回復後：{_effective_text(preview.effective_after, catalog)}"),
         kit.hint_text(_outcome(preview)),
         kit.hint_text(
             "只改這一個來源；其他來源、其他版本與其他原文都不動。"

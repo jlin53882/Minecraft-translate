@@ -57,13 +57,13 @@ class HistoryDialog:
 
     # ------------------------------------------------------------------ 版面
     def _build_filters(self) -> None:
-        self.source_dd = kit.dropdown(label="來源", width=170, value=ALL_SOURCES)
+        self.source_dd = kit.dropdown(label="來源", width=150, value=ALL_SOURCES)
         self._show_source_options()
-        self.start_field = kit.text_field("起始日", hint="YYYY-MM-DD", width=140)
-        self.end_field = kit.text_field("結束日", hint="YYYY-MM-DD", width=140)
-        self.batch_field = kit.text_field("批次", hint="開頭幾碼即可", width=170)
+        self.start_field = kit.text_field("起始日", hint="YYYY-MM-DD", width=125)
+        self.end_field = kit.text_field("結束日", hint="YYYY-MM-DD", width=125)
+        self.batch_field = kit.text_field("批次", hint="開頭幾碼即可", width=130)
         self.copies_box = ft.Checkbox(
-            label="逐份顯示", value=False, tooltip="不折疊同一次操作的副本"
+            label="逐份顯示", width=120, value=False, tooltip="不折疊同一次操作的副本"
         )
         self.search_btn = kit.button(
             "查詢", "secondary", icon=ft.Icons.SEARCH, on_click=self._search
@@ -83,6 +83,7 @@ class HistoryDialog:
 
     def _build_body(self) -> None:
         self.status = kit.hint_text("")
+        self.notice = ft.Text("", size=12.5, visible=False)  # 提示訊息會被視窗遮住
         self.archive_hint = kit.hint_text("")
         self.events = ft.Column(
             spacing=10,
@@ -101,7 +102,7 @@ class HistoryDialog:
         self.close_btn = kit.button("關閉", "secondary", on_click=self._close)
         self.pager = ft.Row([self.newer_btn, self.status, self.older_btn], spacing=8)
         self.body = ft.Column(
-            [self.filters, self.archive_hint, self.events, self.pager],
+            [self.notice, self.filters, self.archive_hint, self.events, self.pager],
             spacing=10,
             width=820,
             height=600,
@@ -148,18 +149,26 @@ class HistoryDialog:
         if not self._closed:
             update_regions(self.dialog)
 
+    def _tell(self, text: str, color: str) -> None:
+        """在視窗內顯示結果；同時送出提示，視窗已關閉時仍看得到。"""
+        self.notice.value, self.notice.color = text, color
+        self.notice.visible = True
+        show_snack(self._page, text, color)
+        self._redraw()
+
     # ------------------------------------------------------------------ 查詢
     def open(self) -> None:
         self._page.show_dialog(self.dialog)
         self._load()
 
     def _search(self, _e=None) -> None:
+        self.notice.visible = False
         try:
             bounds = custom_date_bounds(
                 self.start_field.value or "", self.end_field.value or ""
             )
         except ValueError as exc:
-            show_snack(self._page, str(exc), C.GOLD)
+            self._tell(str(exc), C.GOLD)
             return
         since, until = bounds or ("", "")
         source = self.source_dd.value
@@ -173,6 +182,7 @@ class HistoryDialog:
         self._load()
 
     def _turn(self, step: int) -> None:
+        self.notice.visible = False
         self._offset = max(0, self._offset + step)
         self._load()
 
@@ -224,7 +234,7 @@ class HistoryDialog:
             self.status.value = f"{name}失敗：{error}"
         else:
             raise error
-        show_snack(self._page, self.status.value, C.GOLD)
+        self._tell(self.status.value, C.GOLD)
 
     def _show_page(self, page: HistoryPage) -> None:
         if not page.events and self._offset and page.total:
@@ -251,6 +261,7 @@ class HistoryDialog:
     def _start_preview(self, event: HistoryEvent, side: str) -> None:
         if self._busy:
             return
+        self.notice.visible = False
         self._read(
             "預覽歷史回復",
             "正在預覽…",
@@ -285,7 +296,7 @@ class HistoryDialog:
         )
         if not launched:
             self._write_ended()
-            show_snack(self._page, "歷史回復無法啟動，或應用程式正在關閉。", C.GOLD)
+            self._tell("歷史回復無法啟動，或應用程式正在關閉。", C.GOLD)
 
     def _write_ended(self) -> None:
         self._busy = False
@@ -297,15 +308,13 @@ class HistoryDialog:
         if error is None:
             log_info(f"Mod 資料庫歷史回復：{where}")
             entry_writes.after_data_change(self._panel)
-            show_snack(self._page, "已回復，並新增一筆歷史", C.EM)
+            self._tell("已回復，並新增一筆歷史", C.EM)
         elif isinstance(error, HistoryRestoreError):
             log_warning(f"Mod 資料庫歷史回復停止：{where}（{error}）")
-            show_snack(self._page, str(error), C.GOLD)
+            self._tell(str(error), C.GOLD)
         elif isinstance(error, (sqlite3.Error, ValueError)):
             log_exception(f"Mod 資料庫歷史回復失敗：{where}")
-            show_snack(
-                self._page, f"回復失敗，沒有寫入：{error}；詳情見後台 log", C.RED
-            )
+            self._tell(f"回復失敗，沒有寫入：{error}；詳情見後台 log", C.RED)
         else:
             self._redraw()
             raise error
@@ -316,7 +325,7 @@ class HistoryDialog:
     def _to_editor(self, text: str) -> None:
         selected = self._panel.selected
         if selected is None or selected.id != self._entry.id:
-            show_snack(self._page, "編輯區已經換成其他條目，沒有帶入。", C.GOLD)
+            self._tell("編輯區已經換成其他條目，沒有帶入。", C.GOLD)
             return
         self._close()
         self._panel._apply_suggestion(text)

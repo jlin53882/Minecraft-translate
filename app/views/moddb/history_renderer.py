@@ -31,18 +31,14 @@ def render_history(panel, *, catalog=None) -> None:
             for row in detail.translations
         )
     panel.history_col.controls = [
-        *(controls or [kit.hint_text("還沒有異動記錄")]),
-        ft.Row(
-            [
-                kit.button(
-                    "查看完整歷史",
-                    "ghost",
-                    size="sm",
-                    icon=ft.Icons.MANAGE_SEARCH,
-                    on_click=lambda _e: open_history(panel),
-                )
-            ]
+        kit.button(
+            "查看完整歷史",
+            "secondary",
+            size="sm",
+            icon=ft.Icons.MANAGE_SEARCH,
+            on_click=lambda _e: open_history(panel),
         ),
+        *(controls or [kit.hint_text("還沒有異動記錄")]),
     ]
 
 

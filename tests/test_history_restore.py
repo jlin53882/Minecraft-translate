@@ -331,3 +331,21 @@ def test_other_versions_and_existing_revert_are_untouched(db):
     assert db._q("SELECT * FROM translation WHERE entry_id=?", (other_id,)) == other
     assert db.revert(event.row_id, whole_batch=False) == 0
     assert state(db, entry_id).zh_tw == "B"
+
+
+def test_review_marks_restored_by_revert_are_complete_evidence(db):
+    """既有的還原會連帶復原其他來源的審核標記：那筆紀錄也要能證明前後內容。"""
+    entry_id = scan(db)
+    db.review_manual(entry_id, expected_zh_tw="鐵齒輪", actor="審核者", propagate=False)
+    reviewed = state(db, entry_id, SRC_JAR_TW)
+    save(db, entry_id, "A")
+    cleared = state(db, entry_id, SRC_JAR_TW)
+    assert reviewed.review_status == "reviewed" != cleared.review_status
+    assert db.revert(event_of(db, entry_id, "A").row_id) == 1
+    assert state(db, entry_id, SRC_JAR_TW) == reviewed
+    (event,) = [
+        e
+        for e in events(db, entry_id)
+        if e.raw["action"] == "revert" and e.source == SRC_JAR_TW
+    ]
+    assert (event.evidence.before, event.evidence.after) == (cleared, reviewed)

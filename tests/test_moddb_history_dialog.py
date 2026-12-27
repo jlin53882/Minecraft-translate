@@ -133,6 +133,7 @@ def test_change_after_preview_is_reported_and_not_written(panel, dialog):
     press(panel, dialog, "確認回復")
     assert state(db, entry_id).zh_tw == "譯24"
     assert "重新預覽" in panel.snacks[-1]
+    assert "重新預覽" in texts(dialog)  # 提示會被視窗遮住，視窗內也要看得到
     assert "符合 27 筆" in texts(dialog)
 
 
