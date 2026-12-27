@@ -129,6 +129,26 @@ flowchart TD
 
 背景資料庫快照即使在儲存完成後才抵達，也必須只更新條目清單、篩選選項、審核標籤與統計，不得重設使用者正在編輯的譯文。`EntriesPanel` 以條目 id 保存編輯框相對於資料庫值的 resident 草稿；`apply_refresh_snapshot` 套用新快照前先收集目前差異，`_show_editor` 優先還原該草稿。草稿會在資料庫身分改變時清除，或在儲存回呼確認編輯框仍等於剛寫入的值時清除；儲存後繼續輸入的內容會保留並明確提示尚未儲存。
 
+### 完整歷史與回復
+
+```mermaid
+flowchart TD
+    A["記錄卡按「查看完整歷史」→ open_history"] --> B["HistoryDialog._load：run_read 背景執行 db.history_page"]
+    B --> C["event_card：操作、來源、差異、封存與來源條目、不能回復的原因、原始紀錄"]
+    C -- 把譯文帶入編輯器 --> D["關閉視窗並填入輸入框，不儲存"]
+    C -- 回到操作前／後 --> E["背景執行 db.preview_history_restore，顯示 restore_preview"]
+    E -- 返回歷史 --> B
+    E -- "確認回復（problem 有內容時停用）" --> F["entry_writes.run_write：db.apply_history_restore 在寫入交易內重算預覽碼"]
+    F -- 相同 --> G["after_data_change 重載條目，視窗回到清單"]
+    F -- "HistoryRestoreError（資料有變動或不能回復）" --> H["不寫入，提示原因並回到清單"]
+    F -- 資料庫錯誤 --> I["整筆交易回復，提示並寫後台 log"]
+```
+
+- 視窗固定顯示開啟當時的條目；編輯區換了條目時，「帶入編輯器」會拒絕並提示。
+- 讀取結果以 `_generation` 比對，視窗關閉或重新查詢後才到的結果會丟棄；寫入結果一律提示。
+- 封存沒有啟用、曾停用或異常時，`archive_note` 在清單上方說明歷史可能不完整。
+- 回復規則與限制見 [使用說明](../user-guide/mod-translation-db.md) 的「完整歷史與回復」。
+
 ### 資料庫切換與背景快照失效
 
 `EntriesPanel._sync_database_identity` 是資料庫身分 transition 的共通入口；身分改變時，`reset_editor_for_database_change` 必須一起清除人工草稿、選取／詳情、編輯框、機翻 `entry_ids`、機翻 `drafts`、批次世代與審查預覽。這個清理也適用於從未知身分恢復為實際資料庫，避免相同 entry id 在不同 SQLite 資料庫間重用 resident state。

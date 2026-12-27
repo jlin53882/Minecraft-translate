@@ -13,6 +13,8 @@ from app.services_impl.moddb_source_service import (
 )
 from app.ui import kit
 from app.ui.design import C
+from app.views.moddb.history_dialog import open_history
+from app.views.moddb.history_events import action_label
 from app.views.moddb.text_compare import text_control
 
 
@@ -28,23 +30,24 @@ def render_history(panel, *, catalog=None) -> None:
             _translation_row(row, catalog, detail.history)
             for row in detail.translations
         )
-    panel.history_col.controls = controls or [kit.hint_text("還沒有異動記錄")]
+    panel.history_col.controls = [
+        *(controls or [kit.hint_text("還沒有異動記錄")]),
+        ft.Row(
+            [
+                kit.button(
+                    "查看完整歷史",
+                    "ghost",
+                    size="sm",
+                    icon=ft.Icons.MANAGE_SEARCH,
+                    on_click=lambda _e: open_history(panel),
+                )
+            ]
+        ),
+    ]
 
 
 def _history_event(panel, event, catalog) -> ft.Control:
-    action = {
-        "manual": "手動儲存（未審核）",
-        "review": "人工審核",
-        "review_unmark": "解除人工審核",
-        "review_migrate": "審核遷移",
-        "review_clear": "審核標記退回（人工已修改）",
-        "revert": "還原",
-        "batch_replace": "批次取代",
-        "batch_revert": "批次還原",
-        "ai_retranslate": "AI 重翻",
-        "quality_repair": "特殊字元修復",
-        "quality_repair_review": "AI 機翻修復・人工確認",
-    }.get(event.action, "其他異動")
+    action = action_label(event.action)
     controls: list[ft.Control] = [
         ft.Row(
             [

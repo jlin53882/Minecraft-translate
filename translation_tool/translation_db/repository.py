@@ -81,6 +81,7 @@ from translation_tool.translation_db.cross_version_review import (
 )
 from translation_tool.translation_db.duplicate_cleanup import DuplicateCleanupMixin
 from translation_tool.translation_db.history_chain import is_state_after
+from translation_tool.translation_db.history_restore import HistoryRestoreMixin
 from translation_tool.translation_db.history_retention import (
     HISTORY_RETENTION_LIMIT,
     prune_history_for_entries,
@@ -534,6 +535,7 @@ class TranslationDB(
     SameTextReviewMixin,
     CleanupMixin,
     VariantEditsMixin,
+    HistoryRestoreMixin,
 ):
     """資料庫存取物件（執行緒安全：單一連線 + 可重入鎖）。"""
 
@@ -4742,7 +4744,7 @@ class TranslationDB(
             cleared, reverse=True
         ):
             cur = conn.execute(
-                "SELECT zh_tw, revision, review_status FROM translation "
+                "SELECT zh_tw, revision, review_status, checker FROM translation "
                 "WHERE entry_id=? AND source=?",
                 (entry_id, source),
             ).fetchone()
@@ -4764,8 +4766,9 @@ class TranslationDB(
             ).fetchone()[0]
             conn.execute(
                 "INSERT INTO history (entry_id, batch, action, old_zh_tw, new_zh_tw, "
-                "note, prev_review_status, new_review_status, prev_revision, "
-                "new_revision, source_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                "note, prev_checker, prev_review_status, new_checker, "
+                "new_review_status, prev_revision, new_revision, source_id) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     entry_id,
                     batch + "-restore",
@@ -4773,7 +4776,9 @@ class TranslationDB(
                     zh_tw,
                     zh_tw,
                     f"還原審核標記 #{hid}",
+                    cur[3],
                     cur[2] or "",
+                    cur[3],
                     prev_status,
                     cur[1],
                     restored,
