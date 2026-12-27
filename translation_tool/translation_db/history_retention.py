@@ -38,8 +38,8 @@ def _prune(
     conn: sqlite3.Connection, scope_sql: str, scope_params: tuple[object, ...]
 ) -> int:
     """刪除保留範圍以外的記錄，並回傳刪除數量。"""
-    before = conn.total_changes
-    conn.execute(
+    # 用該次刪除的列數：total_changes 會把觸發器寫入的封存列也算進去
+    return conn.execute(
         "DELETE FROM history WHERE id IN ("
         "SELECT id FROM ("
         "SELECT h.id, ROW_NUMBER() OVER ("
@@ -53,5 +53,4 @@ def _prune(
         ") ranked WHERE row_number > ? AND NOT last_review"
         ")",
         (*scope_params, HISTORY_RETENTION_LIMIT),
-    )
-    return conn.total_changes - before
+    ).rowcount

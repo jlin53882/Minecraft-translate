@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from translation_tool.translation_db import history_archive
 from translation_tool.translation_db.repository import TranslationDB
 from translation_tool.translation_db.schema import (
     CUSTOM_SOURCE_BASE,
@@ -36,6 +37,7 @@ from translation_tool.translation_db.source_catalog import (
     DEFAULT_SOURCE_CATALOG,
     SourceCatalog,
 )
+from translation_tool.translation_db.source_references import referenced_source_codes
 from translation_tool.utils.cache_registry import register_cache
 from translation_tool.utils.cancellation import raise_if_cancelled
 from translation_tool.utils.log_unit import log_info, log_warning
@@ -210,7 +212,9 @@ def ensure_custom_sources(path: Path, names: list[str]) -> dict[str, int]:
             registry = (
                 {str(k): int(v) for k, v in json.loads(row[0]).items()} if row else {}
             )
-            next_code = max([CUSTOM_SOURCE_BASE - 1, *registry.values()]) + 1
+            # 登錄已遺失但資料仍引用的代碼也不能配給新名稱，否則舊資料會被當成新來源
+            taken = {*registry.values(), *referenced_source_codes(conn)}
+            next_code = max(taken | {CUSTOM_SOURCE_BASE - 1}) + 1
             for name in new:
                 if name not in registry:
                     registry[name] = next_code
@@ -245,8 +249,8 @@ def _zip_source_codes(registry: dict[str, int]) -> set[int]:
 def prune_unused_custom_sources(path: Path) -> tuple[list[str], list[str]]:
     """從資料庫登錄移除沒有任何資料引用的自訂來源；回傳 ``(已移除, 仍在使用)`` 名稱。
 
-    只改 ``meta.custom_sources`` 這一列，不動翻譯資料。引用檢查涵蓋翻譯列、
-    生效列與歷史紀錄；被引用的來源一律保留。移除前的登錄表另存在
+    只改 ``meta.custom_sources`` 這一列，不動翻譯資料。引用檢查涵蓋譯文、
+    其他原文、歷史、封存與可還原的批次快照（見 ``source_references``）；被引用的來源一律保留。移除前的登錄表另存在
     ``meta.custom_sources_pruned``，需要時可手動還原。
     """
     registry = read_custom_sources(path)
@@ -261,14 +265,10 @@ def prune_unused_custom_sources(path: Path) -> tuple[list[str], list[str]]:
         registry = (
             {str(k): int(v) for k, v in json.loads(row[0]).items()} if row else {}
         )
-        used: set[int] = set()
-        for sql in (
-            "SELECT DISTINCT source FROM translation",
-            "SELECT DISTINCT source FROM effective",
-            "SELECT DISTINCT source_id FROM history WHERE source_id IS NOT NULL",
-        ):
-            used.update(int(r[0]) for r in conn.execute(sql))
-        used.update(_zip_source_codes(registry))
+        blocked = history_archive.refusal(conn)
+        if blocked:
+            raise ValueError(blocked)  # 封存異常時無法確認歷史還引用哪些來源
+        used = referenced_source_codes(conn) | _zip_source_codes(registry)
         removed = [n for n, code in registry.items() if code not in used]
         kept = [n for n, code in registry.items() if code in used]
         if removed:

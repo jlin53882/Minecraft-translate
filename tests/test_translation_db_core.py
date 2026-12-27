@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.history_archive_support import drop_history_archive
 from translation_tool.translation_db import (
     KIND_ADVANCEMENT,
     KIND_FTB_QUEST_LANG,
@@ -185,6 +186,7 @@ def test_history_retention_migration_prunes_existing_database_and_keeps_backup(
     # 重建保留過量記錄的 v9 前資料庫狀態，讓 migration 路徑能和一般寫入
     # 交易的清理路徑分開驗證。
     conn = sqlite3.connect(path)
+    drop_history_archive(conn)
     conn.execute("ALTER TABLE history DROP COLUMN projection_state")
     conn.execute("UPDATE meta SET value='8' WHERE key='schema_version'")
     for number in range(7):
@@ -225,6 +227,7 @@ def test_history_retention_migration_preserves_legacy_smart_review_marker(
     db.close()
 
     conn = sqlite3.connect(path)
+    drop_history_archive(conn)
     conn.execute("ALTER TABLE history DROP COLUMN projection_state")
     conn.execute("UPDATE meta SET value='8' WHERE key='schema_version'")
     conn.execute(
@@ -1817,6 +1820,7 @@ def _make_v1_db(path):
         conn.execute("DROP TRIGGER IF EXISTS translation_text_change_clears_review")
         conn.execute("DROP INDEX IF EXISTS idx_effective_source_review")
         _drop_stat_summary(conn)
+        drop_history_archive(conn)
         conn.execute("ALTER TABLE translation DROP COLUMN review_status")
         conn.execute("ALTER TABLE translation DROP COLUMN created_at")
         conn.execute("ALTER TABLE translation DROP COLUMN revision")
@@ -1960,6 +1964,7 @@ def test_schema_v2_migration_keeps_first_seen_unknown_and_supports_readonly(tmp_
         conn.execute("DROP TRIGGER IF EXISTS translation_text_change_clears_review")
         conn.execute("ALTER TABLE translation DROP COLUMN created_at")
         conn.execute("ALTER TABLE translation DROP COLUMN revision")
+        drop_history_archive(conn)
         conn.execute("ALTER TABLE history DROP COLUMN prev_revision")
         conn.execute("ALTER TABLE history DROP COLUMN new_revision")
         conn.execute("UPDATE meta SET value='2' WHERE key='schema_version'")
@@ -1995,6 +2000,7 @@ def test_schema_v3_migration_backup_includes_committed_wal_snapshot(tmp_path):
 
     writer = sqlite3.connect(path)
     writer.execute("PRAGMA journal_mode=WAL")
+    drop_history_archive(writer)
     writer.execute("ALTER TABLE history DROP COLUMN source_id")
     writer.execute("UPDATE meta SET value='3' WHERE key='schema_version'")
     writer.execute("UPDATE entry SET en_us='Committed in WAL' WHERE id=?", (entry_id,))
