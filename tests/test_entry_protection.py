@@ -339,6 +339,22 @@ def test_identity_that_moved_to_another_id_is_reported(guarded):
     assert result.missing == (3,)
 
 
+def test_broken_status_shows_the_recorded_and_the_actual_list(guarded, capsys):
+    with closing(sqlite3.connect(guarded)) as conn, conn:
+        _DAMAGE["row_lost"](conn)
+    status = _status(guarded)
+    assert (status.count, status.actual_count) == (5, 4)
+    assert status.digest != status.actual_digest
+    assert tool.main(["--db", str(guarded), "status"]) == 1
+    shown = capsys.readouterr().out
+    assert "紀錄筆數：5" in shown and "目前清單實際筆數：4" in shown
+    with closing(sqlite3.connect(guarded)) as conn, conn:
+        _DAMAGE["list_table"](conn)
+    assert _status(guarded).actual_count is None
+    assert tool.main(["--db", str(guarded), "status"]) == 1
+    assert "目前清單實際筆數：無法計算" in capsys.readouterr().out
+
+
 @pytest.mark.parametrize("name", ["rule_trigger", "changed_trigger"])
 def test_update_without_a_list_restores_triggers(guarded, name):
     with closing(sqlite3.connect(guarded)) as conn, conn:

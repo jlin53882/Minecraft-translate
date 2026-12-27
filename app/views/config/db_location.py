@@ -29,6 +29,7 @@ from app.tasks.operation_registry import (
 from app.ui import design, kit
 from app.ui.design import C
 from app.ui.sync_text_field import _sync_change, _synced
+from app.views.config.app_status import AppStatusPanel
 from app.views.config.priority_apply import PriorityApplyNotice
 from translation_tool.utils.log_unit import log_debug, log_error
 
@@ -46,6 +47,7 @@ class DbLocationBanner(ft.Container):
         self.on_pruned: Callable[[set[str]], None] | None = None
         self._pruning = False
         self.priority_notice = PriorityApplyNotice()
+        self.status_panel = AppStatusPanel()
         self.prune_btn = kit.button(
             "清除未使用的自訂來源",
             "ghost",
@@ -74,6 +76,7 @@ class DbLocationBanner(ft.Container):
                     self.note,
                     self.prune_btn,
                     self.priority_notice,
+                    self.status_panel,
                 ],
                 spacing=4,
             ),
@@ -104,11 +107,14 @@ class DbLocationBanner(ft.Container):
             else None
         )
         self.priority_notice.refresh()
+        self.status_panel.refresh()
         self.folder_text.value = str(path.parent)
         self.file_text.value = f"檔案：{path.name}"
         self.status_box.content = kit.chip(label, tone)
         if level == "warn" and path.is_file():
             self.note.value = message
+        elif blank and level == "warn":  # 舊版的資料庫還留在安裝資料夾
+            self.note.value = f"{message}。"
         elif blank:
             self.note.value = (
                 "設定的「資料庫檔案」是空白，使用資料目錄內的預設檔名；"

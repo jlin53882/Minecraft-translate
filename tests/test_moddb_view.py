@@ -15,7 +15,7 @@ from app.services_impl import moddb_service
 from app.services_impl.moddb_smart_review_service import SmartReviewMark
 from app.tasks.task_session import TaskSession
 from app.views import moddb_view
-from app.views.moddb import entries_panel, scan_panel
+from app.views.moddb import entries_panel, scan_panel, version_picker
 from tests.conftest import mock_filepicker, mock_page
 from translation_tool.translation_db import (
     KIND_LANG,
@@ -111,6 +111,36 @@ def test_summarize_database_never_creates_a_file(db_path):
         and info["target_version"] == "1.21.1"
     )
     assert 0 < info["progress"] <= 100
+
+
+def test_page_queries_do_not_open_the_database_for_writing(db_path, monkeypatch):
+    """可寫開啟會完整核對保護清單；頁面建構時的查詢不可以因此卡住介面。"""
+    seed(db_path)
+    before = moddb_service.summarize_database()
+    monkeypatch.setattr(
+        TranslationDB,
+        "_prepare_for_writing",
+        lambda _self: pytest.fail("不應以可寫方式開啟"),
+    )
+    assert moddb_service.summarize_database() == before
+    assert moddb_service.database_version_choices() == ["1.21.1", "1.20.1"]
+    assert version_picker.target_version_choices()[0] == "1.21.1"
+    assert version_picker.merge_target_version_choices() == ["1.21.1", "1.20.1"]
+
+
+def test_page_queries_upgrade_a_database_that_cannot_be_read_yet(db_path, monkeypatch):
+    seed(db_path)
+    versions, opened = TranslationDB.versions, []
+
+    def read(self):
+        opened.append(self.readonly)
+        if self.readonly:
+            raise sqlite3.OperationalError("no such column")
+        return versions(self)
+
+    monkeypatch.setattr(TranslationDB, "versions", read)
+    assert moddb_service.database_version_choices() == ["1.21.1", "1.20.1"]
+    assert opened == [True, False]
 
 
 def test_scan_service_writes_database_and_reports_summary(db_path, tmp_path):

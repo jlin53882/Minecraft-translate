@@ -122,6 +122,20 @@ def get_data_root() -> Path:
     return exe_dir
 
 
+def legacy_file(path: Path) -> Path | None:
+    """``path`` 不在 ``data/`` 時，回傳安裝資料夾根目錄裡同一相對位置的舊檔；沒有則為 None。
+
+    用於不自動搬移的檔案（例如資料庫）：讓畫面能指出舊檔位置，由使用者決定。
+    """
+    if os.environ.get(DATA_DIR_ENV) or not is_split_layout() or path.exists():
+        return None
+    data_root = get_data_root()
+    if not path.is_relative_to(data_root):
+        return None
+    candidate = data_root.parent / path.relative_to(data_root)
+    return candidate if candidate.is_file() else None
+
+
 def migrate_legacy_data(legacy_root: Path, data_root: Path) -> list[str]:
     """把舊版平面式遺留在 ``legacy_root`` 的使用者資料搬進 ``data_root``。
 

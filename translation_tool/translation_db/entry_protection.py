@@ -105,7 +105,10 @@ _REVIEW_GROUP = (
 
 @dataclass(frozen=True)
 class ProtectionStatus:
-    """保護狀態；``count`` 是清單的條目數。"""
+    """保護狀態；``count``、``digest`` 是啟用紀錄的值。
+
+    異常時另外提供目前清單實際的筆數與摘要；清單讀不到時為 ``None``。
+    """
 
     state: str
     problem: str = ""
@@ -113,6 +116,8 @@ class ProtectionStatus:
     digest: str = ""
     version: str = ""
     since: str = ""
+    actual_count: int | None = None
+    actual_digest: str | None = None
 
 
 @dataclass(frozen=True)
@@ -456,6 +461,13 @@ def status(conn: sqlite3.Connection, *, contents: bool = True) -> ProtectionStat
     if not problem and contents and record and record["state"] == STATE_ENABLED:
         problem = _content_problem(conn, record)
     known = record or {}
+    actual_count = actual_digest = None
+    if problem and contents:
+        try:
+            actual_count = entry_count(conn)
+            actual_digest = _digest(conn, (f"main.{t}" for t in _LIST_TABLES))
+        except sqlite3.Error:  # 清單的資料表遺失或損壞
+            actual_count = actual_digest = None
     return ProtectionStatus(
         state=STATE_BROKEN if problem else known.get("state", STATE_NEVER),
         problem=problem,
@@ -463,6 +475,8 @@ def status(conn: sqlite3.Connection, *, contents: bool = True) -> ProtectionStat
         digest=known.get("digest", ""),
         version=known.get("version", ""),
         since=known.get("since", ""),
+        actual_count=actual_count,
+        actual_digest=actual_digest,
     )
 
 

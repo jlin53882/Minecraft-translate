@@ -22,7 +22,7 @@ def target_version_choices() -> list[str]:
     """Return known database/resource-pack versions without creating a database."""
     db = None
     try:
-        db = open_database(create=False)
+        db = open_database(create=False, readonly=True)
         return version_choices(db)
     except Exception:
         logger.warning("讀取 Mod 資料庫版本建議失敗", exc_info=True)
@@ -46,7 +46,7 @@ def merge_target_version_choices(settings: DbSettings | None = None) -> list[str
             return []
     db = None
     try:
-        db = open_database(create=False)
+        db = open_database(create=False, readonly=True)
         return list(db.versions()) if db is not None else []
     except Exception:
         logger.warning("讀取語系合併資料庫版本失敗", exc_info=True)

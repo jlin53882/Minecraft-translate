@@ -75,10 +75,13 @@ def _show_status(conn: sqlite3.Connection, path: Path) -> int:
     current = entry_protection.status(conn)
     print(f"狀態：{_STATE_LABELS[current.state]}")
     if current.state != entry_protection.STATE_NEVER:
-        print(f"筆數：{current.count}")
-        print(f"內容摘要：{current.digest or '無'}")
+        print(f"紀錄筆數：{current.count}")
+        print(f"紀錄摘要：{current.digest or '無'}")
         print(f"首次啟用：{current.since}（UTC）")
     if current.problem:
+        actual = current.actual_count
+        print(f"目前清單實際筆數：{'無法計算' if actual is None else actual}")
+        print(f"目前清單實際摘要：{current.actual_digest or '無法計算'}")
         print(f"問題：{current.problem}")
         return 1
     listing = path.with_name(protected_entries.PROTECTED_LIST_NAME)

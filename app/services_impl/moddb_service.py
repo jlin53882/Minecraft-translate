@@ -9,7 +9,7 @@ import json
 import logging
 import sqlite3
 import traceback
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -303,15 +303,38 @@ def database_data_generation(db: TranslationDB | None) -> str | None:
     return db._cache_generation() if db is not None else None
 
 
-def database_version_choices(settings: DbSettings | None = None) -> list[str]:
-    """讀取指定資料庫中已存在的版本，不建立資料庫。"""
-    db = open_db(settings or current_settings(), create=False)
+def _query_readonly[T](
+    settings: DbSettings, read: Callable[[TranslationDB], T]
+) -> T | None:
+    """以唯讀連線查詢；資料庫不存在或不能用時回傳 ``None``。
+
+    頁面建構時在介面執行緒呼叫。可寫開啟會完整核對保護清單，十幾萬筆需要一秒左右，不適合查詢。
+    尚未升級的舊資料庫可能缺少查詢需要的結構，這時才改以可寫方式開啟（會升級）。
+    """
+    db = open_db(settings, create=False, readonly=True)
     if db is None:
-        return []
+        return None
     try:
-        return list(db.versions())
+        return read(db)
+    except sqlite3.Error as exc:
+        logger.debug("唯讀查詢失敗，改以可寫方式開啟：%s", exc)
     finally:
         db.close()
+    db = open_db(settings, create=False)
+    if db is None:
+        return None
+    try:
+        return read(db)
+    finally:
+        db.close()
+
+
+def database_version_choices(settings: DbSettings | None = None) -> list[str]:
+    """讀取指定資料庫中已存在的版本，不建立資料庫。"""
+    versions = _query_readonly(
+        settings or current_settings(), lambda db: list(db.versions())
+    )
+    return versions or []
 
 
 def version_choices(db: TranslationDB | None = None) -> list[str]:
@@ -383,25 +406,21 @@ def summarize_database(settings: DbSettings | None = None) -> dict[str, Any] | N
     讓畫面說明原因而不是誤顯示「尚未建立」。
     """
     settings = settings or current_settings()
-    db = open_db(settings, create=False)
-    if db is None:
+    stats = _query_readonly(settings, lambda db: db.version_stats())
+    if stats is None:
         problem = _db_problem(settings)
         if not problem and settings.resolved_path().is_file():
             problem = f"資料庫目前無法開啟：{settings.resolved_path()}"
         return {"problem": problem} if problem else None
-    try:
-        stats = db.version_stats()
-        total = sum(s.total for s in stats)
-        translated = total - sum(s.untranslated for s in stats)
-        return {
-            "versions": [s.mc_version for s in stats],
-            "entries": total,
-            "translated": translated,
-            "progress": round(100 * translated / total) if total else 0,
-            "target_version": settings.version,
-        }
-    finally:
-        db.close()
+    total = sum(s.total for s in stats)
+    translated = total - sum(s.untranslated for s in stats)
+    return {
+        "versions": [s.mc_version for s in stats],
+        "entries": total,
+        "translated": translated,
+        "progress": round(100 * translated / total) if total else 0,
+        "target_version": settings.version,
+    }
 
 
 def _log_both(session, text: str, level: str = "info") -> None:

@@ -4,7 +4,7 @@
 
 ## 定位
 
-ConfigView（`app/views/config_view.py`）是全域設定頁：以**左側導覽 + 右側內容**的兩欄佈局，管理 `config.json` 的設定區段。設定頁可編輯 logging / translator / lm_translator / lang_merger / extractor / output_bundler / species_cache / translation_db；kind 為 none 的設定（如 `ui.theme_mode`、`jar_extractor.lang_codes`）不在此頁編輯，由側欄或提取頁處理。頁面頂部為 `build_header` 與「資料庫位置」資訊列（`db_location.py`，內含來源優先順序的套用提示 `priority_apply.py`）；底部為固定橫幅，乾淨狀態顯示一般儲存提示，偵測到欄位或動態列變更時持續提示「設定尚未儲存」並將按鈕改為「儲存變更」。預設進入「一般設定」頁，每個設定欄位下方有說明文字（含套用時機與用途）。
+ConfigView（`app/views/config_view.py`）是全域設定頁：以**左側導覽 + 右側內容**的兩欄佈局，管理 `config.json` 的設定區段。設定頁可編輯 logging / translator / lm_translator / lang_merger / extractor / output_bundler / species_cache / translation_db；kind 為 none 的設定（如 `ui.theme_mode`、`jar_extractor.lang_codes`）不在此頁編輯，由側欄或提取頁處理。頁面頂部為 `build_header` 與「資料庫位置」資訊列（`db_location.py`，內含來源優先順序的套用提示 `priority_apply.py` 與程式、資料庫狀態 `app_status.py`）；底部為固定橫幅，乾淨狀態顯示一般儲存提示，偵測到欄位或動態列變更時持續提示「設定尚未儲存」並將按鈕改為「儲存變更」。預設進入「一般設定」頁，每個設定欄位下方有說明文字（含套用時機與用途）。
 
 ## 檔案結構
 
@@ -18,6 +18,7 @@ app/views/config/
   ├─ config_form.py                      ← 共用 UI 工具（build_card / build_header / build_footer / build_key_row / build_key_field）
   ├─ chatgpt_oauth_panel.py              ← ChatGPT 登入與模型選單區塊（ChatGPTOAuthPanel）
   └─ db_location.py                      ← 頁面頂部「資料庫位置」資訊列（清除未使用自訂來源在背景執行）
+      └─ app_status.py                   ← 「程式與資料庫狀態」：版本、路徑與唯讀的資料庫狀態
 ```
 
 新增一個一般設定只需在 `config_schema.SETTINGS` 加一個 `Setting`（見 `docs/reference/configuration.md`）；
