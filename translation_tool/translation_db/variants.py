@@ -233,16 +233,18 @@ def purge_trivial_untranslated(conn: sqlite3.Connection) -> int:
 
     這種原文不算原文變動（``same_original``），``write_back`` 會把它的譯文存到主條目，
     其他原文本身永遠沒有譯文；留著會讓批次機翻每次都重送。先以去掉空白、casefold 後相同篩出候選，
-    再用 ``same_original`` 複核；沒有要刪的就不寫入。
+    再用 ``same_original`` 複核；沒有要刪的就不寫入。資料庫內保護清單的條目保持原樣。
     """
     if not tables_available(conn):
         return 0
     from .content_identity import same_original  # 與 variants 互相引用，延後匯入
+    from .entry_protection import entry_ids, is_enabled
 
+    protected = entry_ids(conn) if is_enabled(conn) else frozenset()
     trivial = [
         vid
-        for vid, kind, main, other in conn.execute(
-            "SELECT v.id, e.kind, e.en_us, v.en_us FROM entry_variant v "
+        for vid, kind, main, other, owner in conn.execute(
+            "SELECT v.id, e.kind, e.en_us, v.en_us, e.id FROM entry_variant v "
             "JOIN entry e ON e.id = v.entry_id "
             "WHERE NOT EXISTS (SELECT 1 FROM variant_translation t WHERE t.variant_id = v.id)"
         )
@@ -250,6 +252,7 @@ def purge_trivial_untranslated(conn: sqlite3.Connection) -> int:
         # 篩不出 ``CAFÉ``／``café``），再用 same_original 複核
         if _squash(main or "") == _squash(other or "")
         and same_original(kind, main or "", other or "")
+        and owner not in protected
     ]
     for start in range(0, len(trivial), 500):
         chunk = trivial[start : start + 500]

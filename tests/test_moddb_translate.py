@@ -25,6 +25,7 @@ from translation_tool.translation_db import (
 )
 from translation_tool.translation_db.models import WriteBackItem
 from translation_tool.translation_db.schema import (
+    DEFAULT_PRIORITY,
     KIND_ADVANCEMENT,
     KIND_GUIDE,
     KIND_PATCHOULI,
@@ -1264,24 +1265,35 @@ def _cfg(path, lines):
 
 def test_new_names_in_priority_become_custom_sources(db_path, clean_custom_sources):
     """在「來源優先順序」輸入新名稱 → 登錄為自訂來源（代碼 100 起），並出現在各處選單。"""
+    from app.services_impl.moddb_source_service import register_configured_sources
     from translation_tool.translation_db.schema import SOURCE_NAMES
     from translation_tool.translation_db.settings import load_db_settings
 
+    def saved(config):
+        """儲存設定時登錄新名稱，再讀回設定。"""
+        register_configured_sources(config)
+        return load_db_settings(config)
+
     seed(db_path)
     lines = ["人工", "測試", "町宮字幕組", "自訂補充", "模組自帶繁中", "i18n 轉換"]
-    settings = load_db_settings(_cfg(db_path, lines))
+    # 只讀取設定不會登錄，也不會動到資料庫
+    assert load_db_settings(_cfg(db_path, lines)).source_catalog.custom_codes == ()
+    settings = saved(_cfg(db_path, lines))
     assert 100 not in SOURCE_NAMES
     assert settings.source_catalog.label(100) == "測試"
-    assert settings.priority[:3] == (6, 100, 3)  # 人工、測試、町宮字幕組
-    assert set(settings.priority) >= {0, 1, 2, 3, 4, 5, 6, 100}  # 沒列出的仍補在後面
+    wanted = settings.configured_priority
+    assert wanted[:3] == (6, 100, 3)  # 人工、測試、町宮字幕組
+    assert set(wanted) >= {0, 1, 2, 3, 4, 5, 6, 100}  # 沒列出的仍補在後面
+    # 套用之前，實際使用的仍是資料庫原本的順序，新來源接在最後
+    assert settings.priority == (*DEFAULT_PRIORITY, 100)
 
     # 代碼穩定：重讀不變；再新增一個拿到下一個代碼；從設定移除也不會消失或重用代碼
-    added = load_db_settings(_cfg(db_path, [*lines, "新來源B"]))
+    added = saved(_cfg(db_path, [*lines, "新來源B"]))
     assert added.source_catalog.label(100) == "測試"
     assert added.source_catalog.label(101) == "新來源B"
-    removed = load_db_settings(_cfg(db_path, ["人工"]))
-    assert 100 in removed.priority and 101 in removed.priority
-    assert removed.priority[-2:] == (100, 101)  # 沒列出的自訂來源依代碼接在最後
+    removed = saved(_cfg(db_path, ["人工"])).configured_priority
+    assert 100 in removed and 101 in removed
+    assert removed[-2:] == (100, 101)  # 沒列出的自訂來源依代碼接在最後
 
 
 def test_source_catalog_resolves_legacy_alias_and_custom_name_collision(
@@ -1310,7 +1322,7 @@ def test_source_catalog_resolves_legacy_alias_and_custom_name_collision(
             }
         }
     )
-    assert settings.priority[:2] == (SRC_SUBTITLE, 100)
+    assert settings.configured_priority[:2] == (SRC_SUBTITLE, 100)
     assert settings.zip_source == SRC_SUBTITLE
     assert settings.priority_lines[0] == "町宮字幕組"
     assert settings.source_catalog.label(SRC_SUBTITLE) == "釘宮翻譯組"
@@ -1340,7 +1352,7 @@ def test_renamed_source_display_is_default_and_not_auto_registered(db_path):
     settings = load_db_settings(
         {"translation_db": {"path": str(db_path), "priority": ["釘宮翻譯組"]}}
     )
-    assert settings.priority[0] == SRC_SUBTITLE
+    assert settings.configured_priority[0] == SRC_SUBTITLE
     assert settings.source_catalog.custom_codes == ()
 
 
@@ -1391,7 +1403,10 @@ def test_legacy_source_name_collision_keeps_builtin_and_custom_rows_distinct(
 
 def test_custom_source_works_end_to_end(db_path, clean_custom_sources, monkeypatch):
     """自訂來源可寫入譯文、被篩選、顯示名稱，並算進進度條；ZIP 匯入選單也找得到。"""
-    from app.services_impl.moddb_source_service import source_label
+    from app.services_impl.moddb_source_service import (
+        register_configured_sources,
+        source_label,
+    )
     from app.views.moddb import entries_panel, scan_panel
     from translation_tool.translation_db.settings import load_db_settings
 
@@ -1400,7 +1415,8 @@ def test_custom_source_works_end_to_end(db_path, clean_custom_sources, monkeypat
     monkeypatch.setattr(
         moddb_service, "load_db_settings", lambda: load_db_settings(cfg)
     )
-    code = load_db_settings(cfg).priority[1]
+    register_configured_sources(cfg)
+    code = load_db_settings(cfg).configured_priority[1]
     assert (
         code == 100
         and source_label(code, load_db_settings(cfg).source_catalog) == "測試"

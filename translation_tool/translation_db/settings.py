@@ -15,7 +15,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from translation_tool.translation_db import history_archive
+from translation_tool.translation_db import (
+    history_archive,
+    protected_entries,
+    source_priority,
+)
 from translation_tool.translation_db.repository import TranslationDB
 from translation_tool.translation_db.schema import (
     CUSTOM_SOURCE_BASE,
@@ -62,7 +66,7 @@ class DbSettings:
     cross_version: bool = True
     write_back: bool = True
     sync_manual: bool = True
-    priority: tuple[int, ...] = DEFAULT_PRIORITY
+    priority: tuple[int, ...] = DEFAULT_PRIORITY  # 實際使用的順序：資料庫已儲存的優先
     priority_lines: tuple[
         str, ...
     ] = ()  # 設定裡「來源優先順序」輸入的名稱（含新增的自訂來源）
@@ -75,6 +79,14 @@ class DbSettings:
     def usable(self) -> bool:
         """已啟用且指定了遊戲版本（沒有版本無法判斷寫回哪一版）。"""
         return self.enabled and bool(self.version.strip())
+
+    @property
+    def configured_priority(self) -> tuple[int, ...]:
+        """設定檔要求的來源優先序；套用到資料庫之前可能和 ``priority`` 不同。"""
+        registry = dict(self.source_catalog.custom_sources)
+        return source_priority.keep_custom_codes(
+            parse_priority(self.priority_lines, registry), self.priority
+        )
 
     def resolved_path(self) -> Path:
         from translation_tool.utils.config_manager import resolve_project_path
@@ -132,7 +144,10 @@ def clean_source_names(names: Any) -> list[str]:
     return out
 
 
-_registry_cache: dict[Path, tuple[tuple, dict[str, int]]] = {}
+# 檔案簽章與登錄的自訂來源、儲存的優先序；設定每次被讀取都會用到，資料庫沒變動就不重新開檔
+_registry_cache: dict[
+    Path, tuple[tuple, dict[str, int], source_priority.StoredPriority]
+] = {}
 
 
 def clear_registry_cache() -> None:
@@ -156,40 +171,66 @@ def _file_signature(path: Path) -> tuple:
 
 
 def read_custom_sources(path: Path) -> dict[str, int]:
-    """讀取資料庫登錄的自訂來源 ``{名稱: 代碼}``（唯讀；檔案不存在或讀不到回傳空）。
+    """讀取資料庫登錄的自訂來源 ``{名稱: 代碼}``（唯讀；檔案不存在或讀不到回傳空）。"""
+    return _read_source_state(path)[0]
 
-    設定每次被讀取都會呼叫，所以以檔案簽章快取，資料庫沒變動就不重新開檔。
-    """
+
+def read_stored_priority(path: Path) -> source_priority.StoredPriority:
+    """讀取資料庫目前使用的來源優先序（唯讀）；沒有檔案或讀不到時 ``exists`` 為假。"""
+    return _read_source_state(path)[1]
+
+
+def _read_source_state(
+    path: Path,
+) -> tuple[dict[str, int], source_priority.StoredPriority]:
     if not path.is_file():
-        return {}
+        return {}, source_priority.parse(None)
     sig = _file_signature(path)
     cached = _registry_cache.get(path)
-    if cached is not None and cached[0] == sig:
-        return dict(cached[1])
-    registry = _read_custom_sources_uncached(path)
-    _registry_cache[path] = (sig, registry)
-    return dict(registry)
+    if cached is None or cached[0] != sig:
+        cached = (sig, *_read_source_state_uncached(path))
+        _registry_cache[path] = cached
+    return dict(cached[1]), cached[2]
 
 
-def _read_custom_sources_uncached(path: Path) -> dict[str, int]:
+def _read_source_state_uncached(
+    path: Path,
+) -> tuple[dict[str, int], source_priority.StoredPriority]:
     try:
         conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
         try:
             row = conn.execute(
-                "SELECT value FROM meta WHERE key = 'custom_sources'"
+                "SELECT value FROM meta WHERE key='custom_sources'"
             ).fetchone()
+            stored = source_priority.read(conn)
         finally:
             conn.close()
-        data = json.loads(row[0]) if row else {}
-    except (sqlite3.Error, ValueError, OSError):
-        return {}
-    return {str(k): int(v) for k, v in data.items() if isinstance(v, int)}
+    except (sqlite3.Error, OSError):
+        return {}, source_priority.parse(None)
+    try:
+        data = json.loads((row[0] if row else "") or "{}")
+        registry = {str(k): int(v) for k, v in data.items() if isinstance(v, int)}
+    except (ValueError, AttributeError):
+        registry = {}
+    return registry, stored
+
+
+def _write_refusal(conn: sqlite3.Connection, path: Path) -> str:
+    """直接改寫來源設定前的檢查，與可寫開啟相同。"""
+    # 封存異常時無法確認歷史還引用哪些來源
+    blocked = history_archive.refusal(conn) or protected_entries.refusal(conn, path)
+    if blocked:
+        return blocked
+    stored = source_priority.read(conn)
+    return stored.problem if stored.exists else ""
 
 
 def ensure_custom_sources(path: Path, names: list[str]) -> dict[str, int]:
     """把還沒登錄的新名稱登錄為自訂來源（配發新代碼，寫入資料庫 meta）；回傳完整登錄表。
 
-    只處理「本功能的資料庫」；名稱與內建來源同名者沿用內建代碼，不另外配發。
+    只在使用者儲存設定或建立資料庫時呼叫，讀取設定不會登錄。只處理「本功能的資料庫」；名稱與內建來源
+    同名者沿用內建代碼，不另外配發。新代碼同時接在資料庫優先序的最後，這時還沒有任何資料使用它，
+    所以不會改變生效譯文。
     """
     registry = read_custom_sources(path)
     catalog = SourceCatalog.from_registry(registry)
@@ -206,9 +247,9 @@ def ensure_custom_sources(path: Path, names: list[str]) -> dict[str, int]:
         conn = sqlite3.connect(path, timeout=5)
         try:
             conn.execute("BEGIN IMMEDIATE")
-            blocked = history_archive.refusal(conn)
+            blocked = _write_refusal(conn, path)
             if blocked:
-                raise ValueError(blocked)  # 封存異常時無法確認哪些代碼已被引用
+                raise ValueError(blocked)
             row = conn.execute(
                 "SELECT value FROM meta WHERE key = 'custom_sources'"
             ).fetchone()
@@ -227,6 +268,14 @@ def ensure_custom_sources(path: Path, names: list[str]) -> dict[str, int]:
                 "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 (json.dumps(registry, ensure_ascii=False),),
             )
+            stored = source_priority.read(conn)
+            if stored.codes:
+                source_priority.write(
+                    conn,
+                    source_priority.keep_custom_codes(stored.codes, registry.values()),
+                    f"登錄自訂來源：{'、'.join(new)}",
+                    changes=0,
+                )
             conn.commit()
         finally:
             conn.close()
@@ -252,7 +301,7 @@ def _zip_source_codes(registry: dict[str, int]) -> set[int]:
 def prune_unused_custom_sources(path: Path) -> tuple[list[str], list[str]]:
     """從資料庫登錄移除沒有任何資料引用的自訂來源；回傳 ``(已移除, 仍在使用)`` 名稱。
 
-    只改 ``meta.custom_sources`` 這一列，不動翻譯資料。引用檢查涵蓋譯文、
+    只改 ``meta`` 裡的登錄與優先序，不動翻譯資料。引用檢查涵蓋譯文、
     其他原文、歷史、封存與可還原的批次快照（見 ``source_references``）；被引用的來源一律保留。移除前的登錄表另存在
     ``meta.custom_sources_pruned``，需要時可手動還原。
     """
@@ -268,9 +317,9 @@ def prune_unused_custom_sources(path: Path) -> tuple[list[str], list[str]]:
         registry = (
             {str(k): int(v) for k, v in json.loads(row[0]).items()} if row else {}
         )
-        blocked = history_archive.refusal(conn)
+        blocked = _write_refusal(conn, path)
         if blocked:
-            raise ValueError(blocked)  # 封存異常時無法確認歷史還引用哪些來源
+            raise ValueError(blocked)
         used = referenced_source_codes(conn) | _zip_source_codes(registry)
         removed = [n for n, code in registry.items() if code not in used]
         kept = [n for n, code in registry.items() if code in used]
@@ -289,6 +338,15 @@ def prune_unused_custom_sources(path: Path) -> tuple[list[str], list[str]]:
                     ),
                 ),
             )
+            gone = {registry[name] for name in removed}
+            stored = source_priority.read(conn)
+            if stored.codes:
+                source_priority.write(
+                    conn,
+                    tuple(code for code in stored.codes if code not in gone),
+                    f"移除未使用的自訂來源：{'、'.join(removed)}",
+                    changes=0,
+                )
         conn.commit()
     except (sqlite3.Error, ValueError) as exc:
         conn.rollback()
@@ -401,7 +459,10 @@ def split_new_source_names(
 
 
 def load_db_settings(config: dict | None = None) -> DbSettings:
-    """由設定檔建立 ``DbSettings``（缺欄位用預設）。"""
+    """由設定檔建立 ``DbSettings``（缺欄位用預設）；只讀取，不改資料庫。
+
+    ``priority`` 沿用資料庫已儲存的順序；還沒有資料庫，或紀錄無法解讀時才用設定檔的順序。
+    """
     if config is None:
         from translation_tool.utils.config_manager import load_config
 
@@ -409,7 +470,7 @@ def load_db_settings(config: dict | None = None) -> DbSettings:
     cfg = config.get("translation_db", {}) or {}
     path = normalize_db_path(cfg.get("path"))
     lines = tuple(clean_source_names(cfg.get("priority")))
-    registry = ensure_custom_sources(DbSettings(path=path).resolved_path(), list(lines))
+    registry, stored = _read_source_state(DbSettings(path=path).resolved_path())
     catalog = SourceCatalog.from_registry(registry)
     return DbSettings(
         enabled=bool(cfg.get("enabled", True)),
@@ -419,7 +480,7 @@ def load_db_settings(config: dict | None = None) -> DbSettings:
         cross_version=bool(cfg.get("cross_version", True)),
         write_back=bool(cfg.get("write_back", True)),
         sync_manual=bool(cfg.get("sync_manual", True)),
-        priority=parse_priority(lines, registry),
+        priority=stored.codes or parse_priority(lines, registry),
         priority_lines=lines,
         zip_source=catalog.resolve(cfg.get("zip_source")),
         source_catalog=catalog,
@@ -509,9 +570,9 @@ def open_db(
 
     ``create=False``（翻譯流程）：檔案不存在就回傳 None，不會憑空建立。
     ``create=True``（掃描／介面）：不存在則建立。
-    ``readonly=True``（純查詢流程）：使用 SQLite 唯讀連線，不同步或改寫來源優先序。
-    ``sync_priority=False`` 可供使用固定任務快照、但仍需寫回資料的流程使用：
-    不將該快照套用到共用 ``meta.priority`` / ``effective``。新建資料庫仍會初始化優先序。
+    ``readonly=True``（純查詢流程）：使用 SQLite 唯讀連線。
+    ``sync_priority=False`` 可供使用固定任務快照、但仍需寫回資料的流程使用：讀取時依快照的優先序。
+    既有資料庫已儲存的優先序不會因為開啟而改變；設定要求的順序不同時只記錄提醒，由使用者在設定頁套用。
     """
     path = settings.resolved_path()
     try:
@@ -604,6 +665,8 @@ def _open_db(
         )
         # 對新資料庫，meta.priority 尚無既有全域設定可保護，必須寫入初始值。
         should_sync_priority = should_sync_priority or initialize_priority
+        if existed and not initialize_priority:
+            _remind_unapplied_priority(settings, path)
         db = TranslationDB(
             path,
             priority=settings.priority,
@@ -616,5 +679,32 @@ def _open_db(
             # 資料庫剛建立：設定裡輸入的新名稱現在才能登錄成自訂來源
             registry = ensure_custom_sources(path, list(settings.priority_lines))
             if registry:
-                db.set_priority(parse_priority(settings.priority_lines, registry))
+                db.set_priority(
+                    parse_priority(settings.priority_lines, registry),
+                    reason="建立資料庫",
+                )
         return db
+
+
+_reminded: set[tuple[Path, tuple[int, ...], tuple[int, ...]]] = set()
+
+
+def _remind_unapplied_priority(settings: DbSettings, path: Path) -> None:
+    """設定的來源優先序和資料庫不同時記錄一次提醒；同一個差異不重複。"""
+    stored = read_stored_priority(path).codes
+    wanted = settings.configured_priority
+    key = (path, stored, wanted)
+    unknown = source_priority.unknown_codes(
+        stored, settings.source_catalog.custom_codes
+    )
+    if unknown and (path, stored, unknown) not in _reminded:
+        _reminded.add((path, stored, unknown))
+        log_warning(f"⚠️ 資料庫的來源優先順序含有未登錄的來源代碼 {unknown}，已保留原值")
+    if not settings.priority_lines or not stored or stored == wanted:
+        return
+    if key not in _reminded:
+        _reminded.add(key)
+        log_warning(
+            "⚠️ 設定的來源優先順序和資料庫目前使用的不同，沿用資料庫的順序；"
+            "要改用設定的順序，請到設定頁預覽並套用"
+        )

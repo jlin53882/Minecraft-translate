@@ -29,6 +29,7 @@ from app.tasks.operation_registry import (
 from app.ui import design, kit
 from app.ui.design import C
 from app.ui.sync_text_field import _sync_change, _synced
+from app.views.config.priority_apply import PriorityApplyNotice
 from translation_tool.utils.log_unit import log_debug, log_error
 
 
@@ -44,6 +45,7 @@ class DbLocationBanner(ft.Container):
         self.note = ft.Text("", size=11.5, color=C.DIM)
         self.on_pruned: Callable[[set[str]], None] | None = None
         self._pruning = False
+        self.priority_notice = PriorityApplyNotice()
         self.prune_btn = kit.button(
             "清除未使用的自訂來源",
             "ghost",
@@ -71,6 +73,7 @@ class DbLocationBanner(ft.Container):
                     self.file_text,
                     self.note,
                     self.prune_btn,
+                    self.priority_notice,
                 ],
                 spacing=4,
             ),
@@ -100,6 +103,7 @@ class DbLocationBanner(ft.Container):
             if unsaved
             else None
         )
+        self.priority_notice.refresh()
         self.folder_text.value = str(path.parent)
         self.file_text.value = f"檔案：{path.name}"
         self.status_box.content = kit.chip(label, tone)

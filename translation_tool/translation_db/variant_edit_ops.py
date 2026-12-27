@@ -59,7 +59,7 @@ class VariantEditsMixin:
 
             def rank_of(source: int) -> int:
                 return conn.execute(
-                    f"SELECT {rank_sql(priority, '?')}", (source,)
+                    f"SELECT {rank_sql(priority, '?1')}", (source,)
                 ).fetchone()[0]
 
             return save(conn, target, text, expected, group, rank, rank_of, actor=actor)

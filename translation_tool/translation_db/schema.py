@@ -1677,7 +1677,11 @@ def stored_schema_version(conn: sqlite3.Connection) -> int:
 
 
 def rank_sql(priority: tuple[int, ...], col: str = "source") -> str:
-    """把來源優先序轉成 SQL ``CASE`` 排序運算式（只含整數，不接受外部字串）。"""
+    """把來源優先序轉成 SQL ``CASE`` 排序運算式（只含整數，不接受外部字串）。
+
+    沒列出的來源排在最後、依代碼排序，同一筆資料每次都選出同一個來源。``entry_protection`` 的觸發器有
+    同一套規則的純 SQL 版本，兩邊要一起修改。
+    """
     ordered = list(priority)
     if SRC_AI_REPAIR not in ordered:
         # AI 修復是暫存的修復來源：沒有人工譯文時要蓋過原 AI，
@@ -1688,4 +1692,4 @@ def rank_sql(priority: tuple[int, ...], col: str = "source") -> str:
             manual_index = -1
         ordered.insert(manual_index + 1 if manual_index >= 0 else 0, SRC_AI_REPAIR)
     parts = " ".join(f"WHEN {int(s)} THEN {i}" for i, s in enumerate(ordered))
-    return f"CASE {col} {parts} ELSE 99 END"
+    return f"CASE {col} {parts} ELSE {len(ordered)} + {col} END"

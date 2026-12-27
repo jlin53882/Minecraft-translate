@@ -62,7 +62,8 @@ flowchart TD
     J --> K["_write_config_with_feedback：save_config_json 必須回傳 True"]
     K --> L{"寫入確認成功？"}
     L -- 否 --> G
-    L -- 是 --> M["_reload_after_confirmed_write 呼叫 view.load_config"]
+    L -- 是 --> R["register_configured_sources 登錄新輸入的來源名稱"]
+    R --> M["_reload_after_confirmed_write 呼叫 view.load_config"]
     M --> N{"重載成功？"}
     N -- 否 --> O["SAVED_RELOAD_FAILED：要求重新載入"]
     N -- 是 --> P["SAVED_OK：_refresh_registered_extractor_views，更新基準並刷新提示"]
@@ -97,7 +98,7 @@ flowchart TD
 
 ## 背景任務與 UI 更新
 
-設定頁本身沒有背景工作，設定的讀寫都在 UI 執行緒同步完成。例外是 `ChatGPTOAuthPanel.ensure_models_loaded`：在帳號已連結但模型清單未驗證時，若頁面提供 `page.run_task`，會排程一次非同步的模型清單載入。
+設定的讀寫都在 UI 執行緒同步完成。掃描整個資料庫的工作（清除自訂來源、預覽與套用來源優先順序）經 `launch_page_operation` 在背景執行，見下方「狀態與資料」。另一個例外是 `ChatGPTOAuthPanel.ensure_models_loaded`：在帳號已連結但模型清單未驗證時，若頁面提供 `page.run_task`，會排程一次非同步的模型清單載入。
 
 ## 狀態與資料
 
@@ -108,6 +109,7 @@ flowchart TD
 - 對話框狀態：`_unsaved_dialog_open`、`_unsaved_dialog_resolved`、`_unsaved_dialog_continue`。
 - 控制項映射：`controls_map` 以設定路徑（例如 `translation_db.path`）為鍵。金鑰與模型列不在此映射中，另有 `key_fields` 與 `models_column`。
 - 資料庫位置列 `DbLocationBanner`（`app/views/config/db_location.py`）顯示實際路徑與檔案狀態，路徑與優先序欄位變更時重新檢查。「清除未使用的自訂來源」（`DbLocationBanner._on_prune`）掃描資料庫引用較耗時，經 `launch_page_operation` 在背景執行（`prune_unused_custom_sources_report`），執行期間按鈕停用並顯示忙碌文字；完成後在事件迴圈顯示結果並依路徑是否已儲存還原按鈕，失敗時寫後台日誌並顯示失敗原因。
+- 來源優先順序提示 `PriorityApplyNotice`（`app/views/config/priority_apply.py`）在位置列重新整理時以 `priority_state` 比對已儲存的設定與資料庫，順序不同、資料庫的紀錄遺失或無法解讀、或含有未登錄的來源代碼才顯示。「預覽套用後的差異」（`preview_configured_priority`）只讀取；「套用到資料庫」（`apply_configured_priority`）以同一份預覽寫入，預覽後設定、資料庫檔案或資料改變、或會改到受保護條目時不套用並顯示原因。背景工作期間重新整理過，就捨棄結果並要求重新預覽。儲存設定時若資料庫已停止寫入、無法登錄新的來源名稱，設定照常儲存，並提示處理後再儲存一次。
 
 ## 錯誤處理
 

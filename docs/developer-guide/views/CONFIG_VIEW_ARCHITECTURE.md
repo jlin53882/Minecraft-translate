@@ -4,7 +4,7 @@
 
 ## 定位
 
-ConfigView（`app/views/config_view.py`）是全域設定頁：以**左側導覽 + 右側內容**的兩欄佈局，管理 `config.json` 的設定區段。設定頁可編輯 logging / translator / lm_translator / lang_merger / extractor / output_bundler / species_cache / translation_db；kind 為 none 的設定（如 `ui.theme_mode`、`jar_extractor.lang_codes`）不在此頁編輯，由側欄或提取頁處理。頁面頂部為 `build_header` 與「資料庫位置」資訊列（`db_location.py`）；底部為固定橫幅，乾淨狀態顯示一般儲存提示，偵測到欄位或動態列變更時持續提示「設定尚未儲存」並將按鈕改為「儲存變更」。預設進入「一般設定」頁，每個設定欄位下方有說明文字（含套用時機與用途）。
+ConfigView（`app/views/config_view.py`）是全域設定頁：以**左側導覽 + 右側內容**的兩欄佈局，管理 `config.json` 的設定區段。設定頁可編輯 logging / translator / lm_translator / lang_merger / extractor / output_bundler / species_cache / translation_db；kind 為 none 的設定（如 `ui.theme_mode`、`jar_extractor.lang_codes`）不在此頁編輯，由側欄或提取頁處理。頁面頂部為 `build_header` 與「資料庫位置」資訊列（`db_location.py`，內含來源優先順序的套用提示 `priority_apply.py`）；底部為固定橫幅，乾淨狀態顯示一般儲存提示，偵測到欄位或動態列變更時持續提示「設定尚未儲存」並將按鈕改為「儲存變更」。預設進入「一般設定」頁，每個設定欄位下方有說明文字（含套用時機與用途）。
 
 ## 檔案結構
 

@@ -592,7 +592,8 @@ def test_folder_stage1_and_stage2_keep_snapshot_priority_after_global_change(
     }
 
     # Make B the actual shared DB state between Folder Stage 1 and Stage 2.
-    current = TranslationDB(database_path, priority=priority_b, create=False)
+    current = TranslationDB(database_path, create=False)
+    current.set_priority(priority_b)
     current.close()
     _settings(monkeypatch, database_path, priority=priority_b)
     _write(
@@ -746,7 +747,8 @@ def test_zip_batch_uses_snapshot_priority_without_reverting_global_effective(
         completed_zips.append(args[2])
         if len(completed_zips) == 1:
             current_settings["value"] = settings_b
-            global_db = TranslationDB(database_path, priority=priority_b, create=False)
+            global_db = TranslationDB(database_path, create=False)
+            global_db.set_priority(priority_b)
             global_db.close()
             changed_priority.set()
 

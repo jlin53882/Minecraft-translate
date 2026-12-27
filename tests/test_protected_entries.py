@@ -1,9 +1,10 @@
-"""資料庫旁的禁止改寫清單：任何寫入入口都不能改到清單內的條目。"""
+"""禁止改寫的清單：任何寫入入口都不能改到清單內的條目（清單檔與資料庫內清單都一樣）。"""
 
 from __future__ import annotations
 
 import pytest
 
+from tests.entry_protection_support import protect as protect_in_database
 from translation_tool.translation_db import (
     KIND_LANG,
     ScanItem,
@@ -44,8 +45,23 @@ def _state(db):
     ]
 
 
+def _list_entries(path, mode, *ids):
+    """依 ``mode`` 把條目放進清單檔或資料庫內清單。"""
+    if mode == "database":
+        assert protect_in_database(path, ids) == 0
+    else:
+        path.with_name(PROTECTED_LIST_NAME).write_text(
+            "# 清單\n" + "".join(f"{i}  # 條目\n\n" for i in ids), encoding="utf-8"
+        )
+
+
+@pytest.fixture(params=["file", "database"])
+def mode(request):
+    return request.param
+
+
 @pytest.fixture
-def db(tmp_path):
+def db(tmp_path, mode):
     """兩筆同文條目：``a`` 受保護，``b`` 沒有。"""
     path = tmp_path / "guard.db"
     first = TranslationDB(path)
@@ -53,9 +69,7 @@ def db(tmp_path):
     protected = _rows(first)["a"].id
     first.review_manual(_rows(first)["b"].id, expected_zh_tw="鐵輪", propagate=False)
     first.close()
-    (tmp_path / PROTECTED_LIST_NAME).write_text(
-        f"# 清單\n{protected}  # a\n\n", encoding="utf-8"
-    )
+    _list_entries(path, mode, protected)
     database = TranslationDB(path)
     yield database
     database.close()
@@ -109,18 +123,16 @@ def test_moving_or_deleting_is_blocked_inside_the_write_transaction(db, sql):
 
 
 @pytest.fixture
-def unlisted(db):
-    """暫時拿掉清單來準備資料；呼叫回傳的函式後清單恢復並重新開啟。"""
-    path = db.path
-    listing = path.with_name(PROTECTED_LIST_NAME)
-    db.close()
-    text = listing.read_text(encoding="utf-8")
-    listing.unlink()
+def unlisted(tmp_path, mode):
+    """先準備資料、還沒有清單；呼叫回傳的函式後把 ``a`` 放進清單並重新開啟。"""
+    path = tmp_path / "guard.db"
     opened = [TranslationDB(path)]
+    _scan(opened[0], [("a", "鐵齒輪"), ("b", "鐵輪")])
+    protected = _rows(opened[0])["a"].id
 
     def protect(**kwargs):
         opened[-1].close()
-        listing.write_text(text, encoding="utf-8")
+        _list_entries(path, mode, protected)
         opened.append(TranslationDB(path, **kwargs))
         return opened[-1]
 
@@ -242,8 +254,9 @@ def test_priority_change_cannot_swap_the_protected_translation(
     assert guarded._q("SELECT * FROM effective ORDER BY entry_id") == before
     guarded.set_priority((*first, SRC_MANUAL))  # 不影響清單條目的改變照常套用
 
-    with pytest.raises(ProtectedEntryError):
-        TranslationDB(guarded.path, priority=second)
+    with pytest.raises(ProtectedEntryError, match=f"條目 {protected} "):
+        guarded.set_priority(second)
+    TranslationDB(guarded.path, priority=second).close()  # 開啟不會改變優先序
     assert guarded._q("SELECT value FROM meta WHERE key='priority'") == [
         (",".join(map(str, (*first, SRC_MANUAL))),)
     ]
@@ -257,6 +270,7 @@ def test_other_entries_and_identical_rescans_still_work(db):
     assert "c" in _rows(db)
 
 
+@pytest.mark.parametrize("mode", ["file"], indirect=True)
 def test_database_file_keeps_no_trace_of_the_list(db, tmp_path):
     db.close()
     (tmp_path / PROTECTED_LIST_NAME).unlink()
@@ -271,6 +285,7 @@ def test_database_file_keeps_no_trace_of_the_list(db, tmp_path):
         reopened.close()
 
 
+@pytest.mark.parametrize("mode", ["file"], indirect=True)
 def test_unreadable_line_refuses_to_open_for_writing(db, tmp_path):
     db.close()
     (tmp_path / PROTECTED_LIST_NAME).write_text("12\nabc\n", encoding="utf-8")
@@ -279,7 +294,9 @@ def test_unreadable_line_refuses_to_open_for_writing(db, tmp_path):
     TranslationDB(tmp_path / "guard.db", readonly=True).close()
 
 
-def test_duplicate_merge_cannot_fill_in_a_protected_simplified_translation(tmp_path):
+def test_duplicate_merge_cannot_fill_in_a_protected_simplified_translation(
+    tmp_path, mode
+):
     path = tmp_path / "merge.db"
     keys = ("lang/bestiary/a.txt#0", "lang/bestiary/_en_us/a.txt#0")
     plain = TranslationDB(path)
@@ -296,7 +313,7 @@ def test_duplicate_merge_cannot_fill_in_a_protected_simplified_translation(tmp_p
         )
         plain._refresh(conn, [1, 2])
     plain.close()
-    (tmp_path / PROTECTED_LIST_NAME).write_text("1\n", encoding="utf-8")
+    _list_entries(path, mode, 1)
 
     guarded = TranslationDB(path)
     try:
