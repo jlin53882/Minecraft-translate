@@ -686,6 +686,25 @@ def _make_full_save_view():
     return view
 
 
+def test_save_warns_about_source_names_the_database_refused(monkeypatch):
+    from app.views.config import config_actions
+
+    shown = []
+    monkeypatch.setattr(
+        config_actions, "register_configured_sources", lambda _config: ["新來源"]
+    )
+    monkeypatch.setattr(
+        config_actions, "show_snack", lambda _page, text, *_a: shown.append(text)
+    )
+    config_actions.save_config_from_view(
+        _make_full_save_view(),
+        load_config_json_fn=_make_base_config,
+        save_config_json_fn=lambda _config: True,
+        validate_api_keys_from_ui_fn=lambda _keys: None,
+    )
+    assert len(shown) == 1 and "無法登錄新來源：新來源" in shown[0]
+
+
 class TestSaveConfigFromViewPatchouliFields:
     """Tests that save_config_from_view saves the 3 new patchouli lang_merger fields."""
 

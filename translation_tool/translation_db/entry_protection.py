@@ -581,7 +581,21 @@ def _recorded_digest(conn: sqlite3.Connection) -> str:
 
 
 def preview(conn: sqlite3.Connection, ids: Iterable[int] | None) -> ProtectionPreview:
-    """比對要保護的編號與目前狀態；``ids=None`` 表示沿用清單內的編號。只用到暫存表。"""
+    """比對要保護的編號與目前狀態；``ids=None`` 表示沿用清單內的編號。只用到暫存表。
+
+    整份結果都讀同一個時間點的資料；已經在寫入交易內時沿用該交易。
+    """
+    started = not conn.in_transaction
+    if started:
+        conn.execute("BEGIN")
+    try:
+        return _preview(conn, ids)
+    finally:
+        if started:
+            conn.rollback()
+
+
+def _preview(conn: sqlite3.Connection, ids: Iterable[int] | None) -> ProtectionPreview:
     before, usable = _recorded(conn)
     expected = _recorded_digest(conn)
     intact = usable and (
@@ -622,7 +636,14 @@ def preview(conn: sqlite3.Connection, ids: Iterable[int] | None) -> ProtectionPr
     had_list = bool(expected) or marker(conn) is not None
     unverified = had_list and not intact and after != expected
     raw = json.dumps(
-        [marker(conn), after, sorted(wanted - found), sorted(changed), unverified]
+        [
+            marker(conn),
+            after,
+            sorted(before),
+            sorted(wanted - found),
+            sorted(changed),
+            unverified,
+        ]
     )
     return ProtectionPreview(
         count_before=len(before),

@@ -14,6 +14,7 @@ from app.services_impl.moddb_source_service import (
     register_configured_sources,
 )
 from app.ui import kit
+from app.ui.design import C
 from app.ui.snack import show_snack
 from app.views.config.settings_schema import (
     Setting,
@@ -537,13 +538,20 @@ def save_config_from_view_with_outcome(
         view, new_config, save_config_json_fn, show_feedback=show_feedback
     ):
         return SaveOutcome.WRITE_FAILED
-    register_configured_sources(new_config)
+    unregistered = register_configured_sources(new_config)
     if not _reload_after_confirmed_write(view, show_feedback=show_feedback):
         return SaveOutcome.SAVED_RELOAD_FAILED
     if registry is not None:
         _refresh_registered_extractor_views(registry)
 
-    if show_feedback:
+    if unregistered:
+        show_snack(
+            view.page,
+            f"⚠️ 設定已儲存，但資料庫無法登錄新來源：{'、'.join(unregistered)}。"
+            "請先處理資料庫的問題，再儲存一次。",
+            C.GOLD,
+        )
+    elif show_feedback:
         show_snack(view.page, "✅ 設定已成功儲存！", view._success_color())
     return SaveOutcome.SAVED_OK
 

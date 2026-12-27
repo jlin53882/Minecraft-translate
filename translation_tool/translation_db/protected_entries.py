@@ -87,19 +87,28 @@ class ProtectedEntries:
         self._blocked = entry_id
 
     def require_same_choice(
-        self, conn: sqlite3.Connection, before: str, after: str, value: str
+        self, conn: sqlite3.Connection, before: str | None, after: str, value: str
     ) -> None:
         """來源優先序改變時，清單條目生效的內容都要不變。
 
         ``before``、``after`` 是以 ``t`` 指譯文列的排序運算式；``value`` 是新優先序存進資料庫的寫法。
+        ``before`` 為 ``None`` 表示原本的優先序已經遺失，改和目前實際生效的內容比較。
         """
         if not self.count:
             return
-        entry = (
-            priority_conflict(conn, value)
-            if self.in_database
-            else _swapped_entry(conn, before, after)
-        )
+        if self.in_database:
+            entry = priority_conflict(conn, value)
+        elif before is not None:
+            entry = _swapped_entry(conn, before, after)
+        else:
+            entry = _changed_from_effective(conn, after)
+            unsure = _uncertain_entry(conn) if entry is None else None
+            if unsure is not None:
+                raise ProtectedEntryError(
+                    f"來源優先序的紀錄已經遺失，無法確認條目 {unsure} 的其他原文原本選用"
+                    f"哪個譯文，它在禁止改寫清單（{self.where}），所以沒有套用。"
+                    "請從備份還原，或確認後從清單移除它"
+                )
         if entry is not None:
             raise ProtectedEntryError(
                 f"新的來源優先序會換掉條目 {entry} 的生效譯文，它在禁止改寫清單"
@@ -150,6 +159,31 @@ def _swapped_entry(conn: sqlite3.Connection, before: str, after: str) -> int | N
         if row is not None:
             return row[0]
     return None
+
+
+def _changed_from_effective(conn: sqlite3.Connection, after: str) -> int | None:
+    """清單檔的條目中，目前生效的譯文或審核狀態和新排序選出的不同的第一筆。"""
+    row = conn.execute(
+        "SELECT p.id FROM temp.protected_entry p "
+        "LEFT JOIN main.effective e ON e.entry_id=p.id "
+        "LEFT JOIN main.translation n ON n.entry_id=p.id AND n.source=("
+        "SELECT t.source FROM main.translation t WHERE t.entry_id=p.id "
+        f"AND t.zh_tw<>'' ORDER BY {after} LIMIT 1) "
+        "WHERE e.zh_tw IS NOT n.zh_tw OR e.review_status IS NOT n.review_status LIMIT 1"
+    ).fetchone()
+    return None if row is None else row[0]
+
+
+def _uncertain_entry(conn: sqlite3.Connection) -> int | None:
+    """清單檔的條目中，其他原文有多個不同內容、看不出原本選用哪一個的第一筆。"""
+    row = conn.execute(
+        "SELECT v.entry_id FROM main.entry_variant v "
+        "JOIN main.variant_translation t ON t.variant_id=v.id AND t.zh_tw<>'' "
+        "WHERE v.entry_id IN (SELECT id FROM temp.protected_entry) GROUP BY v.id "
+        "HAVING COUNT(DISTINCT t.zh_tw)>1 "
+        "OR COUNT(DISTINCT COALESCE(t.review_status,''))>1 LIMIT 1"
+    ).fetchone()
+    return None if row is None else row[0]
 
 
 def refusal(conn: sqlite3.Connection, db_path: Path) -> str:

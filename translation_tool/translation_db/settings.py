@@ -218,7 +218,11 @@ def _read_source_state_uncached(
 def _write_refusal(conn: sqlite3.Connection, path: Path) -> str:
     """直接改寫來源設定前的檢查，與可寫開啟相同。"""
     # 封存異常時無法確認歷史還引用哪些來源
-    return history_archive.refusal(conn) or protected_entries.refusal(conn, path)
+    blocked = history_archive.refusal(conn) or protected_entries.refusal(conn, path)
+    if blocked:
+        return blocked
+    stored = source_priority.read(conn)
+    return stored.problem if stored.exists else ""
 
 
 def ensure_custom_sources(path: Path, names: list[str]) -> dict[str, int]:

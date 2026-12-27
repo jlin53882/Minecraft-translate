@@ -31,8 +31,14 @@ _SHOWN_EXAMPLES = 5
 
 def _summary(preview) -> str:
     """預覽結果的說明文字。"""
+    unsure = (
+        f"\n另有 {preview.uncertain:,} 筆其他原文因優先順序紀錄遺失，"
+        "無法確認原本選用哪個來源。"
+        if preview.uncertain
+        else ""
+    )
     if not preview.source_changes:
-        return "套用後不會換掉任何生效譯文。"
+        return f"套用後不會換掉任何生效譯文。{unsure}"
     counts = (
         f"套用後有 {preview.source_changes:,} 筆改用其他來源，其中 "
         f"{preview.text_changes:,} 筆的譯文會不同、"
@@ -45,7 +51,7 @@ def _summary(preview) -> str:
             for item in preview.examples[:_SHOWN_EXAMPLES]
         ),
     ]
-    return "\n".join(lines)
+    return "\n".join(lines) + unsure
 
 
 class PriorityApplyNotice(ft.Column):

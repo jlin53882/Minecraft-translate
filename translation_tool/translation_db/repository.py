@@ -735,7 +735,7 @@ class TranslationDB(
             proposed = self._proposed_priority(priority, stored)
             text, sources, review, examples = source_priority.swaps(
                 self._conn,
-                self._priority_order(self._stored_priority(self._conn)),
+                self._priority_order(stored.codes) if stored.codes else None,
                 self._priority_order(proposed),
             )
             return source_priority.PriorityPreview(
@@ -746,6 +746,11 @@ class TranslationDB(
                 review_changes=review,
                 examples=examples,
                 token=self._priority_token(proposed),
+                uncertain=(
+                    0
+                    if stored.codes
+                    else source_priority.uncertain_variants(self._conn)
+                ),
             )
 
     @contextmanager
@@ -1134,11 +1139,11 @@ class TranslationDB(
                 raise source_priority.PriorityChangedError(
                     "預覽之後設定或資料庫已經改變，請重新預覽再套用"
                 )
-            before = self._stored_priority(conn)
+            before = source_priority.read(conn).codes
             if self._protected and before != priority:
                 self._protected.require_same_choice(
                     conn,
-                    self._priority_order(before),
+                    self._priority_order(before) if before else None,
                     self._priority_order(priority),
                     source_priority.to_text(priority),
                 )

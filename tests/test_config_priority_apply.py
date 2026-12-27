@@ -227,6 +227,17 @@ def test_saving_registers_new_names_without_changing_the_order(path, configure):
     assert _effective(path) == ("自帶", SRC_JAR_TW)
 
 
+def test_saving_reports_names_the_database_refused(path, configure):
+    config = configure("新來源", "AI 機翻")
+    assert service.register_configured_sources(config) == []
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute("DELETE FROM meta WHERE key='priority'")
+    config = configure("新來源", "另一來源")
+    assert service.register_configured_sources(config) == ["另一來源"]
+    config = configure("第三來源", path=path.with_name("none.db"))
+    assert service.register_configured_sources(config) == []
+
+
 def test_missing_database_shows_nothing(tmp_path, monkeypatch):
     config = {"translation_db": {"path": str(tmp_path / "x.db"), "priority": ["人工"]}}
     monkeypatch.setattr(service, "load_db_settings", lambda: load_db_settings(config))

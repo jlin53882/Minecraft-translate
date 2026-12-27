@@ -13,7 +13,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from translation_tool.translation_db.schema import CUSTOM_SOURCE_BASE, SOURCE_NAMES
+from translation_tool.translation_db.schema import SOURCE_NAMES
 
 KEY = "priority"
 LOG_KEY = "priority_log"
@@ -53,6 +53,7 @@ class PriorityPreview:
     review_changes: int
     examples: tuple[PriorityExample, ...]
     token: str
+    uncertain: int = 0  # 優先序遺失後，無法確認原本選用哪個來源的其他原文
 
 
 class PriorityChangedError(ValueError):
@@ -92,9 +93,9 @@ def to_text(codes: Iterable[int]) -> str:
 
 
 def keep_custom_codes(wanted: Iterable[int], *known: Iterable[int]) -> tuple[int, ...]:
-    """把 ``known`` 裡沒列到的自訂來源接在 ``wanted`` 後面，不讓它們無聲消失。"""
+    """把 ``known`` 裡沒列到的自訂或未知來源接在 ``wanted`` 後面，不讓它們無聲消失。"""
     order = list(dict.fromkeys(int(code) for code in wanted))
-    extra = {int(c) for codes in known for c in codes if int(c) >= CUSTOM_SOURCE_BASE}
+    extra = {int(c) for codes in known for c in codes if int(c) not in SOURCE_NAMES}
     return tuple(order + sorted(extra - set(order)))
 
 
@@ -175,11 +176,38 @@ def _swaps_sql(before: str, after: str) -> str:
     )
 
 
+def _recorded_swaps_sql(after: str) -> str:
+    """目前實際生效的列和新排序選出的不同；其他原文沒有保存選用結果，不在內。"""
+    return (
+        "SELECT n.entry_id, COALESCE(e.zh_tw, '') AS old_tw, n.zh_tw AS new_tw, "
+        "COALESCE(e.source, -1) AS old_source, n.source AS new_source, "
+        "e.review_status, n.review_status FROM translation n "
+        "LEFT JOIN effective e ON e.entry_id=n.entry_id "
+        "WHERE n.zh_tw<>'' AND n.source=(SELECT t.source FROM translation t "
+        f"WHERE t.entry_id=n.entry_id AND t.zh_tw<>'' ORDER BY {after} LIMIT 1) "
+        "AND (e.source IS NOT n.source OR e.zh_tw IS NOT n.zh_tw "
+        "OR e.review_status IS NOT n.review_status)"
+    )
+
+
+def uncertain_variants(conn: sqlite3.Connection) -> int:
+    """有多個來源、內容又不同的其他原文數；優先序遺失後看不出原本選用哪一個。"""
+    return conn.execute(
+        "SELECT COUNT(*) FROM (SELECT 1 FROM variant_translation WHERE zh_tw<>'' "
+        "GROUP BY variant_id HAVING COUNT(*)>1 AND (COUNT(DISTINCT zh_tw)>1 "
+        "OR COUNT(DISTINCT COALESCE(review_status,''))>1))"
+    ).fetchone()[0]
+
+
 def swaps(
-    conn: sqlite3.Connection, before: str, after: str
+    conn: sqlite3.Connection, before: str | None, after: str
 ) -> tuple[int, int, int, tuple[PriorityExample, ...]]:
-    """``(譯文不同, 來源不同, 審核狀態不同, 範例)``；參數是以 ``t`` 指譯文列的排序運算式。"""
-    rows = conn.execute(_swaps_sql(before, after)).fetchall()
+    """``(譯文不同, 來源不同, 審核狀態不同, 範例)``；參數是以 ``t`` 指譯文列的排序運算式。
+
+    ``before`` 為 ``None`` 表示原本的優先序已經遺失，改和目前實際生效的內容比較。
+    """
+    sql = _recorded_swaps_sql(after) if before is None else _swaps_sql(before, after)
+    rows = conn.execute(sql).fetchall()
     text = [row for row in rows if row[1] != row[2]]
     review = sum(row[5] != row[6] for row in rows)
     examples = []
@@ -212,6 +240,7 @@ __all__ = [
     "swaps",
     "to_text",
     "token",
+    "uncertain_variants",
     "unknown_codes",
     "write",
 ]

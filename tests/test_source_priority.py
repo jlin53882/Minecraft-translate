@@ -15,6 +15,7 @@ from translation_tool.translation_db import (
     TranslationDB,
     source_priority,
 )
+from translation_tool.translation_db.protected_entries import ProtectedEntryError
 from translation_tool.translation_db.schema import (
     DEFAULT_PRIORITY,
     SRC_AI,
@@ -230,11 +231,74 @@ def test_write_during_the_preview_makes_it_stale(path, monkeypatch):
 
 
 def test_unknown_codes_are_kept_and_reported(path):
-    assert unknown_codes((*STORED, 999), (100, 101, 102)) == (999,)
-    value = ",".join(map(str, (*STORED, 999)))
+    unknown = (9, 999)  # 自訂來源代碼的範圍內外都要保留
+    assert unknown_codes((*STORED, *unknown), (100, 101, 102)) == unknown
+    value = ",".join(map(str, (*STORED, *unknown)))
     _set_raw(path, value)
-    TranslationDB(path).close()
+    db = TranslationDB(path)
     assert _priority(path) == value
+    db.set_priority(DEFAULT_PRIORITY)
+    db.close()
+    assert read_stored_priority(path).codes == (
+        *DEFAULT_PRIORITY,
+        9,
+        100,
+        101,
+        102,
+        999,
+    )
+
+
+@pytest.mark.parametrize("value", [None, "", "6,x", "1,1"])
+@pytest.mark.parametrize("listed", [False, True])
+def test_lost_priority_is_compared_with_the_effective_content(path, value, listed):
+    """紀錄不可用時不能猜原本的順序：預覽和清單檔保護都看目前實際生效的內容。"""
+    if listed:
+        path.with_name("protected_entries.txt").write_text("1", encoding="utf-8")
+    _set_raw(path, value)
+    order = (SRC_AI, *(code for code in DEFAULT_PRIORITY if code != SRC_AI))
+    db = TranslationDB(path, priority=order)
+    preview = db.preview_priority(order)
+    assert (preview.text_changes, preview.source_changes) == (2, 3)
+    assert ("自帶", "機翻") in {(e.old_zh_tw, e.new_zh_tw) for e in preview.examples}
+    before = dump(path)
+    if listed:
+        with pytest.raises(ProtectedEntryError, match="條目 1 "):
+            db.set_priority(order, expected_token=preview.token)
+        assert dump(path) == before
+        same = (SRC_JAR_TW, SRC_AI, 101, 100)
+        db.set_priority(same, expected_token=db.preview_priority(same).token)
+    else:
+        db.set_priority(order, expected_token=preview.token)
+        assert db._q("SELECT zh_tw FROM effective WHERE entry_id=1")[0][0] == "機翻"
+    db.close()
+
+
+def test_lost_priority_cannot_vouch_for_a_protected_variant(path):
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute("INSERT INTO entry_variant (id,entry_id,en_us) VALUES (1,1,'X')")
+        conn.executemany(
+            "INSERT INTO variant_translation (variant_id, source, zh_tw) VALUES (1,?,?)",
+            [(SRC_JAR_TW, "另一自帶"), (SRC_AI, "另一機翻")],
+        )
+    path.with_name("protected_entries.txt").write_text("1", encoding="utf-8")
+    _set_raw(path, None)
+    before = dump(path)
+    db = TranslationDB(path)
+    preview = db.preview_priority(STORED)
+    assert (preview.text_changes, preview.uncertain) == (0, 1)
+    with pytest.raises(ProtectedEntryError, match="無法確認條目 1 "):
+        db.set_priority(STORED, expected_token=preview.token)
+    db.close()
+    assert dump(path) == before
+
+
+def test_sources_are_not_managed_while_the_priority_is_lost(path):
+    _set_raw(path, None)
+    before = dump(path)
+    assert "丁包" not in ensure_custom_sources(path, ["丁包"])
+    assert prune_unused_custom_sources(path) == ([], [])
+    assert dump(path) == before
 
 
 def test_missing_priority_stops_writing_until_applied_again(path):

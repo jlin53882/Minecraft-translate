@@ -58,11 +58,23 @@ def normalize_priority_config(config: dict) -> None:
     db_config["priority"] = serialize_priority_lines(db_config.get("priority"), catalog)
 
 
-def register_configured_sources(config: dict) -> None:
-    """把設定裡新輸入的來源名稱登錄到資料庫；只在使用者儲存設定時呼叫。"""
+def register_configured_sources(config: dict) -> list[str]:
+    """把設定裡新輸入的來源名稱登錄到資料庫；只在使用者儲存設定時呼叫。
+
+    回傳因資料庫停止寫入或被占用而沒有登錄的名稱；資料庫尚未建立時不算，建立時會登錄。
+    """
     db_config = config.get("translation_db", {}) or {}
     path = DbSettings(path=normalize_db_path(db_config.get("path"))).resolved_path()
-    ensure_custom_sources(path, clean_source_names(db_config.get("priority")))
+    names = clean_source_names(db_config.get("priority"))
+    catalog = SourceCatalog.from_registry(ensure_custom_sources(path, names))
+    if not path.is_file():
+        return []
+    return [
+        name
+        for name in names
+        if catalog.resolve(name) is None
+        and not name.startswith(("builtin:", "custom:"))
+    ]
 
 
 @dataclass(frozen=True)

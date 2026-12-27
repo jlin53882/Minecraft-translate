@@ -287,6 +287,26 @@ def test_replacing_a_protected_variant_translation_is_blocked(guarded):
             )
 
 
+def test_list_changed_during_the_preview_makes_it_stale(guarded, monkeypatch):
+    """預覽讀完舊清單後有人更新清單：顯示的新增與移除不能配上可用的預覽碼。"""
+    real = ep._recorded
+
+    def recorded(conn):
+        monkeypatch.setattr(ep, "_recorded", real)
+        result = real(conn)
+        assert protect(guarded, [2], "update") == 0
+        return result
+
+    monkeypatch.setattr(ep, "_recorded", recorded)
+    shown = preview(guarded, [1, 2, 3])
+    assert (shown.added, shown.removed) == ((), (4, 5))
+    with closing(sqlite3.connect(guarded, isolation_level=None)) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        with pytest.raises(ep.ProtectionError, match="重新預覽"):
+            ep.apply(conn, "update", [1, 2, 3], reason="測試", token=shown.token)
+        conn.execute("ROLLBACK")
+
+
 def test_lost_effective_row_is_recalculated_after_disabling(guarded):
     """直接刪掉生效譯文會停止寫入；停用、開啟重算、再啟用就能恢復，不需要備份。"""
     before = dump(guarded)["effective"]
