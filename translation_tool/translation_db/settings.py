@@ -206,6 +206,9 @@ def ensure_custom_sources(path: Path, names: list[str]) -> dict[str, int]:
         conn = sqlite3.connect(path, timeout=5)
         try:
             conn.execute("BEGIN IMMEDIATE")
+            blocked = history_archive.refusal(conn)
+            if blocked:
+                raise ValueError(blocked)  # 封存異常時無法確認哪些代碼已被引用
             row = conn.execute(
                 "SELECT value FROM meta WHERE key = 'custom_sources'"
             ).fetchone()

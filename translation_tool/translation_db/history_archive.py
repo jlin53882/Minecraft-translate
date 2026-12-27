@@ -238,6 +238,17 @@ def status(conn: sqlite3.Connection) -> ArchiveStatus:
     )
 
 
+def fingerprint(conn: sqlite3.Connection) -> tuple[int, str | None]:
+    """（結構版本, 啟用紀錄原文）：兩者都沒變時，:func:`status` 的結果也不會變。"""
+    cookie = conn.execute("PRAGMA main.schema_version").fetchone()[0]
+    has_meta = conn.execute("SELECT 1 FROM sqlite_master WHERE name='meta'").fetchone()
+    row = (
+        has_meta
+        and conn.execute("SELECT value FROM meta WHERE key=?", (META_KEY,)).fetchone()
+    )
+    return cookie, row[0] if row else None
+
+
 def refusal(conn: sqlite3.Connection) -> str:
     """不能寫入的原因；可以寫入時回傳空字串。"""
     problem = status(conn).problem
@@ -397,6 +408,7 @@ __all__ = [
     "HistoryArchiveError",
     "disable",
     "enable",
+    "fingerprint",
     "follow_schema",
     "install_new",
     "refusal",

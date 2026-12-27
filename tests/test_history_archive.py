@@ -286,6 +286,20 @@ def test_merge_and_revert_keep_history_and_source_changes_traceable(db):
     assert len(_archive(db._conn)) > 1
 
 
+def test_merge_with_long_history_can_still_be_reverted(db):
+    """合併後的歷史超過保留筆數：多出的列進封存，還原不會誤判成條目已被改動。"""
+    _merge_pair(db)
+    for (entry_id,) in db._q("SELECT id FROM entry"):
+        _save(db, entry_id, "甲", "乙", "丙", "鐵齒輪")
+    before = db._q("SELECT id, new_zh_tw, at FROM history ORDER BY id")
+    plan = db.preview_duplicate_cleanup(VERSION)
+    batch_id = db.apply_duplicate_cleanup(VERSION, plan.token).batch_id
+    assert db._one("SELECT COUNT(*) FROM history") == (5,)
+    result = db.revert_duplicate_cleanup(batch_id)
+    assert result.complete and not result.conflicts
+    assert db._q("SELECT id, new_zh_tw, at FROM history ORDER BY id") == before
+
+
 # ---------------------------------------------------------------- 啟用與狀態
 
 
@@ -422,12 +436,20 @@ def test_lost_archive_content_is_never_silently_recreated(tmp_path, name):
     TranslationDB(path).close()
 
 
-def test_open_connection_notices_archive_broken_by_another_program(db):
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "DROP TRIGGER history_archive_row",
+        "DELETE FROM meta WHERE key='history_archive'",
+        "UPDATE meta SET value='x' WHERE key='history_archive'",
+    ],
+)
+def test_open_connection_notices_archive_broken_by_another_program(db, damage):
     entry_id = _scan(db)
     _save(db, entry_id, *(f"譯{n}" for n in range(5)))
-    _edit(db.path, "DROP TRIGGER history_archive_row")
+    _edit(db.path, damage)
     before = _history(db._conn)
-    with pytest.raises(DatabaseUnavailableError, match="history_archive_row"):
+    with pytest.raises(DatabaseUnavailableError, match="歷史封存異常"):
         _save(db, entry_id, "第六次")
     assert _history(db._conn) == before
 

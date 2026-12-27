@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
+from translation_tool.translation_db.history_retention import prune_history_for_entries
 from translation_tool.translation_db.identity import canonical_entry_key
 from translation_tool.translation_db.operation_progress import (
     OperationProgress,
@@ -318,6 +319,9 @@ class DuplicateCleanupMixin:
                 entry.entry_id for group in plan.valid_groups for entry in group.entries
             ]
             snapshots = self._duplicate_snapshots(ids, tracker)
+            history_floor = self._conn.execute(
+                "SELECT COALESCE(MAX(id), 0) FROM history"
+            ).fetchone()[0]
             tracker.begin(5, plan.duplicate_count)
             batch_groups = []
             for group in plan.valid_groups:
@@ -346,6 +350,8 @@ class DuplicateCleanupMixin:
                 self._conn,
                 [item["survivor_id"] for item in batch_groups],
             )
+            # 併入的歷史可能超出保留筆數：先整理再算指紋，否則提交時才整理會讓還原誤判成已被改動
+            prune_history_for_entries(self._conn, history_floor)
             with tracker.phase(6, len(batch_groups)):
                 after = self._duplicate_states(
                     [item["survivor_id"] for item in batch_groups], tracker

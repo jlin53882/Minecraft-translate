@@ -89,6 +89,16 @@ def test_unreferenced_code_is_removed_without_archive_tables(path):
     assert prune_unused_custom_sources(path) == (["甲"], [])
 
 
+@pytest.mark.parametrize(
+    "damage",
+    ["DROP TABLE history_archive", "DELETE FROM meta WHERE key='history_archive'"],
+)
+def test_no_code_is_assigned_while_archive_is_broken(path, damage):
+    _run(path, damage)
+    assert ensure_custom_sources(path, ["乙"]) == {"甲": 100}
+    assert read_custom_sources(path) == {"甲": 100}
+
+
 def test_prune_refuses_when_archive_is_broken(path):
     _run(path, "DROP TABLE history_archive")
     assert prune_unused_custom_sources(path) == ([], [])

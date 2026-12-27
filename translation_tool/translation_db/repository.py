@@ -542,8 +542,8 @@ class TranslationDB(
     _has_quality_flags = False
     # 可寫連線才有：資料庫旁的禁止改寫清單（見 ``protected_entries``）
     _protected: ProtectedEntries | None = None
-    # 上次檢查歷史封存時的結構版本；結構沒有變動就不必重查
-    _structure_cookie: int | None = None
+    # 上次檢查歷史封存時的（結構版本, 啟用紀錄）；兩者都沒變就不必重查
+    _archive_checked: tuple[int, str | None] | None = None
 
     def __init__(
         self,
@@ -619,8 +619,8 @@ class TranslationDB(
 
     def _require_history_archive(self) -> None:
         """歷史封存異常時拒絕寫入：之後的初始化、清理與寫入都可能刪除歷史。"""
-        cookie = self._conn.execute("PRAGMA main.schema_version").fetchone()[0]
-        if cookie == self._structure_cookie:
+        current = history_archive.fingerprint(self._conn)
+        if current == self._archive_checked:
             return
         if self._conn.execute(
             "SELECT 1 FROM sqlite_master WHERE name='variant_history'"
@@ -628,7 +628,7 @@ class TranslationDB(
             reason = history_archive.refusal(self._conn)
             if reason:
                 raise DatabaseUnavailableError(f"{reason}：{self.path}", DB_INCOMPLETE)
-        self._structure_cookie = cookie
+        self._archive_checked = current
 
     def _recheck_structure(self) -> None:
         """用真正要使用的連線再檢查一次：檔案可能在檢查與開啟之間被換掉或清空。"""
