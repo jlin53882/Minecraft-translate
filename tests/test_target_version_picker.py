@@ -18,8 +18,8 @@ def test_target_version_choices_read_without_creating_database(monkeypatch):
 
     db = Database()
 
-    def open_database(*, create):
-        calls.append(create)
+    def open_database(*, create, readonly):
+        calls.append((create, readonly))
         return db
 
     monkeypatch.setattr(version_picker, "open_database", open_database)
@@ -28,12 +28,14 @@ def test_target_version_choices_read_without_creating_database(monkeypatch):
     )
 
     assert version_picker.target_version_choices() == ["1.22.0", "1.21.1"]
-    assert calls == [False]
+    assert calls == [(False, True)]
     assert db.closed is True
 
 
 def test_target_version_picker_builds_when_all_suggestions_fail(monkeypatch):
-    monkeypatch.setattr(version_picker, "open_database", lambda *, create: None)
+    monkeypatch.setattr(
+        version_picker, "open_database", lambda *, create, readonly: None
+    )
 
     def fail_to_read_versions(_db=None):
         raise OSError("version list unavailable")
@@ -200,7 +202,7 @@ def test_merge_database_version_supplier_closes_the_open_database(monkeypatch):
             self.closed = True
 
     db = Database()
-    monkeypatch.setattr(version_picker, "open_database", lambda *, create: db)
+    monkeypatch.setattr(version_picker, "open_database", lambda *, create, readonly: db)
 
     assert version_picker.merge_target_version_choices() == ["1.21.1"]
     assert db.closed is True
@@ -217,7 +219,7 @@ def test_merge_database_version_supplier_closes_database_when_read_fails(monkeyp
             self.closed = True
 
     db = Database()
-    monkeypatch.setattr(version_picker, "open_database", lambda *, create: db)
+    monkeypatch.setattr(version_picker, "open_database", lambda *, create, readonly: db)
 
     assert version_picker.merge_target_version_choices() == []
     assert db.closed is True

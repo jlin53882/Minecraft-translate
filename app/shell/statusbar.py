@@ -41,7 +41,7 @@ class StatusBar(ft.Container):
         self.status = _text("就緒")
         self.model = _text("")
         self.workdir = _text("", mono=True)
-        self.version = _text(f"v{version}" if version else "", mono=True)
+        self.version = _text(version, mono=True)
         self._model_item = _item(
             ft.Icons.AUTO_AWESOME_OUTLINED, self.model, divider=True
         )

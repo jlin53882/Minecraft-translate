@@ -110,6 +110,7 @@ flowchart TD
 - 控制項映射：`controls_map` 以設定路徑（例如 `translation_db.path`）為鍵。金鑰與模型列不在此映射中，另有 `key_fields` 與 `models_column`。
 - 資料庫位置列 `DbLocationBanner`（`app/views/config/db_location.py`）顯示實際路徑與檔案狀態，路徑與優先序欄位變更時重新檢查。「清除未使用的自訂來源」（`DbLocationBanner._on_prune`）掃描資料庫引用較耗時，經 `launch_page_operation` 在背景執行（`prune_unused_custom_sources_report`），執行期間按鈕停用並顯示忙碌文字；完成後在事件迴圈顯示結果並依路徑是否已儲存還原按鈕，失敗時寫後台日誌並顯示失敗原因。
 - 來源優先順序提示 `PriorityApplyNotice`（`app/views/config/priority_apply.py`）在位置列重新整理時以 `priority_state` 比對已儲存的設定與資料庫，順序不同、資料庫的紀錄遺失或無法解讀、或含有未登錄的來源代碼才顯示。「預覽套用後的差異」（`preview_configured_priority`）只讀取；「套用到資料庫」（`apply_configured_priority`）以同一份預覽寫入，預覽後設定、資料庫檔案或資料改變、或會改到受保護條目時不套用並顯示原因。背景工作期間重新整理過，就捨棄結果並要求重新預覽。儲存設定時若資料庫已停止寫入、無法登錄新的來源名稱，設定照常儲存，並提示處理後再儲存一次。
+- 程式與資料庫狀態 `AppStatusPanel`（`app/views/config/app_status.py`）在位置列下方，平常只顯示一行摘要（版本、資料庫、歷史封存、保護清單，異常時標示為紅色），按「詳細資料」展開。版本、commit、建置時間、執行來源、程式與資料位置立即顯示；資料庫的結構版本、筆數、來源優先序、歷史封存、保護清單與最近備份由 `database_status` 唯讀查詢。掛上頁面時在背景查一次，結果以檔案時間為鍵快取；`refresh` 只比對檔案資訊，設定指到別的資料庫才重新查詢，其他變動只提示按「重新檢查」。套用來源優先順序後（`PriorityApplyNotice` 的 `on_applied`）一律重查；查詢期間收到的重查要求在完成後執行，查詢期間設定換了資料庫就捨棄結果改查新的。讀不到資料庫時各項顯示「無法判定」；保護清單分成未啟用、檔案保護、庫內保護、異常已停止寫入與無法判定。
 
 ## 錯誤處理
 

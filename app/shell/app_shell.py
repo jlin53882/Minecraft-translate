@@ -56,6 +56,7 @@ from app.view_registry import (
     get_window_size,
     index_of,
 )
+from translation_tool.utils.build_info import read_build_info
 
 logger = logging.getLogger("main_app")
 
@@ -96,18 +97,8 @@ def _default_cache_reload():
 
 
 def read_app_version() -> str:
-    """從 pyproject.toml 讀版本號；讀不到就回傳空字串（狀態列不顯示）。"""
-    try:
-        import tomllib
-
-        from translation_tool.utils.app_paths import get_resource_root
-
-        data = tomllib.loads(
-            (get_resource_root() / "pyproject.toml").read_text(encoding="utf-8")
-        )
-        return str(data.get("project", {}).get("version", ""))
-    except Exception:  # noqa: BLE001 - 版本只是裝飾，讀不到不影響啟動
-        return ""
+    """狀態列顯示的版本；從原始碼執行標示開發版，成品缺少建置資訊時為「版本未知」。"""
+    return read_build_info().label
 
 
 class AppShell:

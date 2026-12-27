@@ -150,6 +150,31 @@ def test_split_layout_uses_sibling_data_dir(monkeypatch, tmp_path):
     assert app_paths.get_resource_root() == (tmp_path / "root" / "app").resolve()
 
 
+def test_database_left_in_the_install_folder_is_pointed_out(monkeypatch, tmp_path):
+    """資料庫不自動搬移，但不能只顯示「尚未建立」。"""
+    from translation_tool.translation_db.settings import describe_db_path
+    from translation_tool.utils import config_manager
+
+    root = tmp_path / "root"
+    _frozen_exe(monkeypatch, root / "app" / "App.exe")
+    monkeypatch.setattr(
+        config_manager, "resolve_project_path", lambda p: app_paths.get_data_root() / p
+    )
+    assert describe_db_path("")[0] == "info"
+    old = root / "mod_translation.db"
+    old.write_bytes(b"x")
+    level, message, path = describe_db_path("")
+    assert level == "warn" and str(old) in message
+    assert path == root / "data" / "mod_translation.db" and old.is_file()
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"x")
+    assert app_paths.legacy_file(path) is None
+    path.unlink()
+    monkeypatch.setenv(app_paths.DATA_DIR_ENV, str(root / "data"))
+    assert app_paths.legacy_file(path) is None
+
+
 def test_flat_layout_keeps_old_behaviour(monkeypatch, tmp_path):
     """exe 不在 app/ 資料夾：維持舊版平面式（資料與程式同一資料夾），不污染上一層。"""
     _frozen_exe(monkeypatch, tmp_path / "MT" / "App.exe")

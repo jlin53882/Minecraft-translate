@@ -332,3 +332,20 @@ def test_republish_after_migration_never_overwrites_migrated_data(
     assert (target / "data" / "config.json").read_text(
         encoding="utf-8"
     ) == "EDITED-AFTER"
+
+
+def test_failed_verification_keeps_the_old_app(tmp_path):
+    target = tmp_path / "dist"
+    _publish(tmp_path, _staging(tmp_path, {EXE: "e1"}), target)
+    before = _files(target)
+    seen = []
+
+    def verify(app: Path) -> None:
+        seen.append((app / EXE).read_text(encoding="utf-8"))
+        raise ValueError("版本不符")
+
+    with pytest.raises(ValueError, match="版本不符"):
+        publish_dist.publish(
+            _staging(tmp_path, {EXE: "e2"}), target, EXE, verify=verify
+        )
+    assert seen == ["e2"] and _files(target) == before

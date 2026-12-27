@@ -42,6 +42,7 @@ from translation_tool.translation_db.source_catalog import (
     SourceCatalog,
 )
 from translation_tool.translation_db.source_references import referenced_source_codes
+from translation_tool.utils.app_paths import legacy_file
 from translation_tool.utils.cache_registry import register_cache
 from translation_tool.utils.cancellation import raise_if_cancelled
 from translation_tool.utils.log_unit import log_info, log_warning
@@ -124,6 +125,14 @@ def describe_db_path(path_text: object) -> tuple[str, str, Path]:
         if check.reason:
             return "warn", f"{check.reason}：{path}", path
         return "ok", f"✓ 找到資料庫：{path}", path
+    old = legacy_file(path)
+    if old is not None:
+        return (
+            "warn",
+            f"安裝資料夾裡有舊版的資料庫，程式不會自動搬移：{old}；"
+            + "要繼續使用，請把這個路徑填進「資料庫檔案」並儲存",
+            path,
+        )
     if blank:
         return "info", f"空白：使用資料目錄內的預設位置（尚未建立）：{path}", path
     if not path.parent.is_dir():

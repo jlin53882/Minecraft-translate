@@ -8,8 +8,8 @@
 
 | 分類 | 數量 | 意義 |
 |---|---|---|
-| 已記錄／回報 | 308 | 例外處理本身有 log、提示、回報錯誤事件或重新丟出；寬鬆捕捉是為了不中斷整批流程 |
-| UI／畫面保護 | 17 | UI 層的畫面更新、icon 快取等；失敗只影響顯示，不影響資料 |
+| 已記錄／回報 | 309 | 例外處理本身有 log、提示、回報錯誤事件或重新丟出；寬鬆捕捉是為了不中斷整批流程 |
+| UI／畫面保護 | 16 | UI 層的畫面更新、icon 快取等；失敗只影響顯示，不影響資料 |
 | 盡力而為（靜默） | 15 | 引擎層、只有 `pass`／`continue`／回傳常數；失敗不影響結果（例如進度回報、還原失敗時以原始例外為準） |
 
 | 位置 | 規則 | 分類 | 原因／處理 |
@@ -61,7 +61,6 @@
 | `app/services_impl/pipelines/merge_service.py:_run_extracted_stage2` | BLE001 | 已記錄／回報 | （未寫原因；見分類） |
 | `app/services_impl/pipelines/merge_service.py:run_merge_folder_batch_service` | BLE001 | 已記錄／回報 | （未寫原因；見分類） |
 | `app/services_impl/pipelines/merge_service.py:run_merge_folder_batch_service` | BLE001 | 已記錄／回報 | （未寫原因；見分類） |
-| `app/shell/app_shell.py:read_app_version` | BLE001 | UI／畫面保護 | 版本只是裝飾，讀不到不影響啟動 |
 | `app/shell/app_shell.py:AppShell._on_resize` | BLE001 | UI／畫面保護 | （未寫原因；見分類） |
 | `app/shell/app_shell.py:_default_mode` | BLE001 | 已記錄／回報 | 設定壞掉時用預設深色 |
 | `app/ui/page_post.py:post_to_ui` | BLE001 | 已記錄／回報 | a disposed page may reject the callback |
@@ -99,6 +98,7 @@
 | `app/views/cache_view.py:CacheView._finish_mount` | BLE001 | 已記錄／回報 | （未寫原因；見分類） |
 | `app/views/cache_view.py:CacheView._finish_mount` | BLE001/S110 | UI／畫面保護 | （未寫原因；見分類） |
 | `app/views/cache_view.py:CacheView._on_page_resized` | BLE001/S110 | UI／畫面保護 | （未寫原因；見分類） |
+| `app/views/config/app_status.py:AppStatusPanel._attempt` | BLE001 | 已記錄／回報 | 查詢失敗也要顯示「無法判定」並恢復按鈕 |
 | `app/views/config/chatgpt_oauth_panel.py:ChatGPTOAuthPanel._start_login` | BLE001 | 已記錄／回報 | interactive OAuth boundary |
 | `app/views/config/chatgpt_oauth_panel.py:ChatGPTOAuthPanel._on_account_selected` | BLE001 | 已記錄／回報 | account switching UI boundary |
 | `app/views/config/chatgpt_oauth_panel.py:ChatGPTOAuthPanel.ensure_models_loaded` | BLE001 | 已記錄／回報 | page lifecycle may already be closing |

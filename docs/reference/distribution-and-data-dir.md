@@ -1,7 +1,7 @@
 # 發佈形式與資料目錄契約
 
 > 本文件記錄發佈形式與可寫資料的位置。結論來自讀 repo 的靜態盤點；
-> 打包後的實測尚未進行（需 Windows 環境），見最後一節。
+> 打包後的驗證範圍見最後一節。
 
 ## 發佈形式
 
@@ -21,7 +21,9 @@
 舊版平面式（exe 與資料放同一資料夾）仍然支援，行為與過去相同：只有「exe 所在資料夾名稱為 `app`」才會啟用分離式。
 原始碼執行（`uv run python main.py`）不受影響。
 
-打包流程（Nuitka standalone）不在 repo 內。`tools/build_exe.bat` 是依此結構整理的**草稿，尚未在 Windows 實測**。
+打包用 `tools/build_exe.bat`（Nuitka standalone）。它先由 `tools/build_info.py` 依 `pyproject.toml` 與 Git 產生 `build_info.json`（版本、commit、是否有未提交變更、建置時間），更換 `app\` 之前核對準備好的新版內的檔案就是這次產生的、原始碼也沒有在建置期間換版本，缺少或不符就不更換。設定頁顯示這些資訊；從原始碼執行顯示「開發版」，沒有建置資訊的成品顯示「版本未知」。
+`tools/nuitka_bytecode_packages.txt` 列出的套件以位元碼收錄，不編譯成 C；`translation_tool.utils` 必須編譯，因為 `app_paths.py` 靠 Nuitka 加上的 `__compiled__` 判斷是否為成品。Nuitka 版本固定在腳本裡，更換前要重新打包並試跑。
+建置環境變數：`MCT_NO_PAUSE=1` 結束時不等待按鍵，`MCT_CONSOLE_MODE` 指定 Nuitka 的主控台模式。Nuitka 第一次使用時可能詢問是否下載相依工具，非互動執行時會直接拒絕並失敗。
 
 > 先前版本的本文件曾寫「只支援原始碼」，是錯的：當時只看了 repo 內的 README 與 `release.yml`。
 
@@ -49,6 +51,7 @@
 
 - 只搬已知項目：`config.json`、`replace_rules.json`、`logs/`、`快取資料/`、`學名資料庫/`、`.icon_cache/`。其他檔案不碰。
 - `data/` 內已有同名項目時**不覆蓋、不合併**，舊位置的檔案保留。
+- Mod 翻譯資料庫（`mod_translation.db`）不搬移，因為它可能很大，也可能有正在使用的 `-wal` 檔、備份與保護清單。資料庫路徑空白或為相對路徑、`data/` 內沒有該檔而根目錄有時，設定頁會指出舊檔位置，填入該路徑即可繼續使用。
 - 單一項目搬移失敗只記錄，不影響啟動，下次啟動再試。
 - 每個行程只執行一次，重複執行是冪等的。
 - 舊版遺留的程式檔（舊 exe 等）不會被刪，確認新版正常後可手動刪除。
@@ -101,14 +104,16 @@
 ### 仍使用 `__file__` 的唯讀資源
 
 `resource_pack_version.json` 以模組的 `__file__` 往上推算，**沒有使用 `get_resource_root()`**：`app/services_impl/moddb_service.py` 的 `VERSION_FILE`（`Path(__file__).resolve().parents[2]`）。`pack_format_table.json` 同樣由 `translation_tool/core/pack_format_lookup.py` 的 `TABLE_FILE`（`Path(__file__).with_name(...)`）讀取。
-它們依賴 Nuitka 把模組的 `__file__` 對應到 `app/` 內的虛擬路徑，並由 `--include-data-files` 把該 JSON 放在 `app/translation_tool/core/`。這是推論，**需 Windows 實機確認**；有 `tests/test_app_paths.py::test_source_mode_resource_root_is_repo_root` 確保原始碼模式下檔案位置一致。
+它們依賴 Nuitka 把模組的 `__file__` 對應到 `app/` 內的虛擬路徑，並由 `--include-data-files` 把該 JSON 放在 `app/translation_tool/core/`。有 `tests/test_app_paths.py::test_source_mode_resource_root_is_repo_root` 確保原始碼模式下檔案位置一致。
 
-## 尚未驗證（需 Windows 實機）
+## 驗證範圍
 
-- Nuitka standalone 能否啟動 Flet 桌面視窗（`flet_desktop` 客戶端是否需要額外 `--include-package-data`）。
-- 打包後設定、快取、`logs/` 實際落在 exe 旁邊；關閉重開後仍在。
-- `__compiled__` 與 `sys.argv[0]` 在 Nuitka standalone / onefile 下的實際值。
-- `resource_pack_version.json`、`pack_format_table.json`、`pyproject.toml` 打包後的讀取行為。
-- 分離式首次啟動的舊資料搬移（用真實舊安裝，含 Windows 檔案被占用的情況）。
-- 啟動器 `MinecraftTranslator.bat` 啟動 `app\\MinecraftTranslator.exe` 的行為。
-- 上述測試待其他功能完成後再進行。
+在 Windows 11 以 `tools/build_exe.bat` 建置並啟動成品，確認過：
+
+- 視窗能開啟、切換到設定頁並正常關閉，沒有殘留程序；不需要額外的 `--include-package-data`。
+- 分離式：資料只寫進 `data/`；舊資料首次啟動時搬進 `data/`，前後雜湊相同，第二次啟動不再變動；`data/` 已有同名檔時兩邊都保留。
+- 平面式：資料留在 exe 旁邊，不影響上一層資料夾。
+- `MCT_DATA_DIR` 指定其他資料夾時不搬動安裝資料夾裡的檔案；資料庫可放在含空白與中文的自訂路徑。
+- 資料庫檔為唯讀、或 `data/` 不能寫入時仍能開啟視窗，檔案不變。
+
+沒有驗證：搬移時檔案被其他程式占用、onefile 模式、其他 Windows 版本。
