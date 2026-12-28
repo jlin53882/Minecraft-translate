@@ -13,6 +13,7 @@
 import logging
 import multiprocessing
 import os
+import platform
 import socket
 
 import flet as ft
@@ -92,6 +93,22 @@ def _web_server_port() -> int:
     return resolve_server_port(preferred)
 
 
+def _raise_wmi_unavailable(*_keys):
+    """取代 ``platform._wmi_query``；標準庫收到 OSError 會改用不經 WMI 的備援查法。"""
+    raise OSError("WMI query disabled")
+
+
+def disable_platform_wmi_queries() -> None:
+    """讓標準庫 ``platform`` 不經 WMI 取得系統資訊，必須在 ``ft.run`` 之前呼叫。
+
+    Flet 啟動時會呼叫 ``platform.system()``，Python 3.12 起在 Windows 上會先詢問 WMI；
+    WMI 忙碌時等待時間沒有可靠上限，視窗會晚數秒到二十幾秒才出現。
+    沒有這個內部函式的 Python 版本不受影響，直接略過。
+    """
+    if hasattr(platform, "_wmi_query"):
+        platform._wmi_query = _raise_wmi_unavailable
+
+
 def bootstrap_runtime():
     """
     初始化 runtime（config + logging），只應在 script entry 被呼叫一次。
@@ -147,6 +164,7 @@ if __name__ == "__main__":
     """
     # 打包後的程式以同一個 exe 啟動掃描 worker 行程；沒有這行 worker 會再開一個視窗
     multiprocessing.freeze_support()
+    disable_platform_wmi_queries()
     try:
         bootstrap_runtime()
     except Exception as e:
