@@ -166,6 +166,11 @@ def needs_format_ack(panel, entry, text: str, action: str = "save") -> str | Non
     )
 
 
+def identity_of(entry) -> tuple[str, ...]:
+    """寫入前核對用的條目身分：編號在條目刪除後會給別的條目使用。"""
+    return entry.kind, entry.mc_version, entry.mod_id, entry.key
+
+
 def save_entry(panel) -> None:
     entry, db = panel.selected, panel.db()
     text = panel.pending_text()
@@ -184,7 +189,13 @@ def save_entry(panel) -> None:
     update_regions(panel.save_btn, panel.saved_text)
 
     def work():
-        done = db.save_manual(entry.id, text, actor=ACTOR, propagate=propagate)
+        done = db.save_manual(
+            entry.id,
+            text,
+            actor=ACTOR,
+            propagate=propagate,
+            identity=identity_of(entry),
+        )
         # 來源優先序檢查也要讀資料庫，一併在背景做完
         shadow = shadowing_source(db, entry.id, text)
         held_back = shadowed_versions(db, done, entry.id, text)

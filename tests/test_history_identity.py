@@ -19,6 +19,7 @@ from tests.history_restore_support import (
 )
 from translation_tool.translation_db import ScanItem, TranslationDB
 from translation_tool.translation_db import history_archive as archive
+from translation_tool.translation_db.entry_identity import EntryIdentityChanged
 from translation_tool.translation_db.history_restore import (
     AFTER,
     BEFORE,
@@ -129,8 +130,13 @@ def test_reused_numbers_cannot_be_previewed_from_an_old_page(db):
     for side in SIDES:
         with pytest.raises(HistoryRestoreChanged, match="重新載入"):
             db.preview_history_restore(seen, side)
-    with pytest.raises(HistoryRestoreChanged, match="其他條目"):
-        db.history_page(entry_id, identity=identity)
+    for call in (
+        lambda: db.history_page(entry_id, identity=identity),
+        lambda: db.check_entry_identity(entry_id, identity),
+        lambda: db.save_manual(entry_id, "寫錯", identity=identity),
+    ):
+        with pytest.raises(EntryIdentityChanged, match="其他條目"):
+            call()
     assert dump(db.path) == before
 
 

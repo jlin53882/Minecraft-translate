@@ -56,6 +56,7 @@ ALLOWED_PLAN_MARKERS = {
     "WITH RECURSIVE": "kinds() 只排序不同的條目類型（個位數），與資料量無關",
     "FROM cleanup_batch ORDER BY": "清理批次清單只排序人工清理操作產生的批次（個位數到數十），"
     "與條目數無關；不為它加索引",
+    "WITH rows AS (SELECT source": "歷史回復的預覽只排序單一條目的來源列（每個來源最多一列，十餘列以內）",
     "e.id LIMIT 96": "智慧校對同鍵值參考（分層各取 96 筆）：以內容索引（類型、內容模組、"
     "內容鍵值）取同一個鍵值在其他版本、原文不同的已審核列，排序量是同一個鍵值的條目數"
     "（個位數到數十）；不指定索引時規劃器會掃整個類型（真實資料庫實測約 1.2 秒）",
@@ -281,6 +282,21 @@ def test_scope_option_and_cleanup_queries_avoid_temp_sort(db):
         lambda: db.cleanup_batches(),
     )
     for call in calls:
+        offenders = _temp_sort_plans(db, call)
+        assert not offenders, offenders
+
+
+def test_history_page_and_restore_preview_avoid_temp_sort(db):
+    """條目歷史與封存都走索引；預覽的臨時排序以 ``ALLOWED_PLAN_MARKERS`` 登錄。"""
+    entry_id = db.list_entries("1.20.1", limit=1)[0][0].id
+    for number in range(7):
+        db.save_manual(entry_id, f"譯文{number}", propagate=False)
+    events = db.history_page(entry_id).events
+    assert {e.table for e in events} == {"history", "history_archive"}
+    for call in (
+        lambda: db.history_page(entry_id),
+        lambda: db.preview_history_restore(events[-2], "after"),
+    ):
         offenders = _temp_sort_plans(db, call)
         assert not offenders, offenders
 

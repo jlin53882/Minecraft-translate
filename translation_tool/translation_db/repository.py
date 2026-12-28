@@ -80,6 +80,7 @@ from translation_tool.translation_db.cross_version_review import (
     CrossVersionReviewMixin,
 )
 from translation_tool.translation_db.duplicate_cleanup import DuplicateCleanupMixin
+from translation_tool.translation_db.entry_identity import check_identity
 from translation_tool.translation_db.history_chain import is_state_after
 from translation_tool.translation_db.history_restore import HistoryRestoreMixin
 from translation_tool.translation_db.history_retention import (
@@ -4793,14 +4794,20 @@ class TranslationDB(
         *,
         actor: str = "",
         propagate: bool = True,
+        identity: tuple[str, ...] | None = None,
     ) -> list[Impact]:
-        """儲存新譯文為人工未審核；文字未變時保留原 review 狀態。"""
+        """儲存新譯文為人工未審核；文字未變時保留原 review 狀態。
+
+        ``identity`` 是（類型、版本、模組、鍵）；編號已經屬於其他條目時丟出例外，不寫入。
+        """
         text = new_zh_tw  # 原樣儲存：前後空白、換行、格式碼都不改動
         if not text.strip():
             raise ValueError("譯文不可為空，未儲存")
         batch = uuid.uuid4().hex
         done: list[Impact] = []
         with self._tx() as conn:
+            if identity is not None:
+                check_identity(conn, entry_id, identity)
             rows = self._same_content(conn, entry_id)
             ver_self = next((v for eid, v, *_ in rows if eid == entry_id), "")
             candidates = [row for row in rows if propagate or int(row[0]) == entry_id]

@@ -304,6 +304,41 @@ def test_without_archive_refuses_when_history_would_be_lost(db):
     assert dump(db.path) == before
 
 
+def test_changed_list_file_is_noticed(db):
+    """還沒啟用資料庫內保護：旁邊的清單檔在預覽後改變也要重新預覽。"""
+    entry_id = scan(db)
+    save(db, entry_id, "A", "B")
+    preview = db.preview_history_restore(event_of(db, entry_id, "B"), BEFORE)
+    listing = db.path.with_name("protected_entries.txt")
+    listing.write_text(f"{entry_id + 1}\n", encoding="utf-8")
+    with pytest.raises(HistoryRestoreChanged):
+        db.apply_history_restore(preview)
+    assert state(db, entry_id).zh_tw == "B"
+
+
+def test_damaged_archive_table_still_shows_recent_history(db):
+    entry_id = scan(db)
+    save(db, entry_id, *(f"譯{n}" for n in range(7)))
+    db._conn.execute("DROP TRIGGER history_archive_row")
+    db._conn.execute("ALTER TABLE history_archive DROP COLUMN archived_at")
+    db._conn.commit()
+    page = db.history_page(entry_id)
+    assert page.archive.problem and len(page.events) == 5
+    assert "歷史封存異常" in db.preview_history_restore(page.events[0], BEFORE).problem
+
+
+def test_events_in_the_same_second_keep_their_order(db):
+    """刪除人工列的回復沒有新的修訂序號，仍要排在它之前的操作後面。"""
+    entry_id = scan(db)
+    db.review_manual(entry_id, expected_zh_tw="鐵齒輪", actor="審核者", propagate=False)
+    save(db, entry_id, "A")
+    restore(db, entry_id, event_of(db, entry_id, "A"), BEFORE)
+    db._conn.execute("UPDATE history SET at='2099-01-01 00:00:00'")
+    db._conn.commit()
+    actions = [e.raw["action"] for e in events(db, entry_id)]
+    assert actions == ["revert", "review_clear", "manual", "review"]
+
+
 def test_broken_archive_blocks_the_restore_in_the_preview(db):
     """封存觸發器不見：預覽就說明不能回復，不等到寫入才失敗。"""
     entry_id = scan(db)

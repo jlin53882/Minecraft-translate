@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from translation_tool.translation_db.entry_identity import check_identity
 from translation_tool.translation_db.entry_protection import contains as is_listed
 from translation_tool.translation_db.entry_protection import (
     is_enabled as protection_enabled,
@@ -27,7 +28,6 @@ from translation_tool.translation_db.history_archive import status as archive_st
 from translation_tool.translation_db.history_evidence import ABSENT, SourceState
 from translation_tool.translation_db.history_retention import HISTORY_RETENTION_LIMIT
 from translation_tool.translation_db.history_timeline import (
-    IDENTITY,
     HistoryEvent,
     HistoryFilter,
     HistoryPage,
@@ -126,16 +126,12 @@ def _reread(
     raise HistoryRestoreChanged("這筆歷史已經移到封存、改變或不存在，請重新載入歷史")
 
 
-def _check_identity(
-    conn: sqlite3.Connection, entry_id: int, identity: tuple[str, ...]
-) -> None:
-    row = conn.execute(
-        f"SELECT {', '.join(IDENTITY)} FROM entry WHERE id=?", (entry_id,)
-    ).fetchone()
-    if row is None or tuple(row) != tuple(identity):
-        raise HistoryRestoreChanged(
-            "這個條目已經刪除，或編號已經給其他條目使用。請關閉視窗，重新整理後再選取"
-        )
+def _protection_state(conn: sqlite3.Connection, path: Path) -> str | None:
+    """保護清單的版本：啟用資料庫內保護時是啟用紀錄，否則是清單檔的內容摘要。"""
+    listing = path.with_name(PROTECTED_LIST_NAME)
+    if protection_enabled(conn) or not listing.is_file():
+        return protection_marker(conn)
+    return hashlib.sha256(listing.read_bytes()).hexdigest()
 
 
 def _is_protected(conn: sqlite3.Connection, path: Path, entry_id: int) -> bool:
@@ -193,7 +189,7 @@ class HistoryRestoreMixin:
         """
         with self._read_transaction():
             if identity is not None:
-                _check_identity(self._conn, entry_id, identity)
+                check_identity(self._conn, entry_id, identity)
             return read_page(
                 self._conn,
                 entry_id,
@@ -202,6 +198,11 @@ class HistoryRestoreMixin:
                 limit=limit,
                 merge_copies=merge_copies,
             )
+
+    def check_entry_identity(self, entry_id: int, identity: tuple[str, ...]) -> None:
+        """編號是否仍是同一個條目；不是就丟出 ``EntryIdentityChanged``。"""
+        with self._read_transaction():
+            check_identity(self._conn, entry_id, identity)
 
     def preview_history_restore(
         self, event: HistoryEvent, side: str
@@ -260,7 +261,7 @@ class HistoryRestoreMixin:
             ).fetchall(),
             "source": catalog.label(source),
             "priority": priority,
-            "protection": protection_marker(conn),
+            "protection": _protection_state(conn, Path(self.path)),
             "archive": archive_fingerprint(conn)[1],
         }
         return HistoryRestorePreview(

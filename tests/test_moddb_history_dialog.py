@@ -53,6 +53,25 @@ def texts(root):
     return "\n".join(found)
 
 
+def _dialog_stack(page):
+    """和 Flet 相同：提示訊息與對話框共用一個堆疊，``pop_dialog`` 只關最上層。回傳開過的視窗。"""
+    stack, shown = [], []
+
+    def show(control):
+        control.open = True
+        stack.append(control)
+        if isinstance(control, ft.AlertDialog):
+            shown.append(control)
+
+    def pop():
+        top = next(c for c in reversed(stack) if c.open)
+        top.open = False
+        return top
+
+    page.show_dialog, page.pop_dialog = show, pop
+    return shown
+
+
 @pytest.fixture
 def panel(tmp_path, monkeypatch):
     db = TranslationDB(tmp_path / "a.db")
@@ -60,14 +79,15 @@ def panel(tmp_path, monkeypatch):
     save(db, entry_id, *(f"譯{n}" for n in range(25)))
     page = mock_page()
     page.run_thread = lambda target: target()
-    shown = []
-    page.show_dialog = shown.append
-    page.pop_dialog = lambda: shown.pop()
+    shown = _dialog_stack(page)
     snacks = []
     for module in (history_dialog, history_dialog.entry_writes):
-        monkeypatch.setattr(
-            module, "show_snack", lambda _p, text, *_a: snacks.append(text)
-        )
+
+        def record(target, text, *args, show=module.show_snack):
+            snacks.append(text)
+            show(target, text, *args)
+
+        monkeypatch.setattr(module, "show_snack", record)
     made = entries_panel.EntriesPanel(page, lambda: db)
     made._edit_debounce = SimpleNamespace(
         call=lambda fn, *a: fn(*a), cancel=lambda: None
@@ -124,7 +144,26 @@ def test_cancel_writes_nothing(panel, dialog):
     press(panel, dialog, "返回歷史")
     assert "符合 25 筆" in texts(dialog)
     press(panel, dialog, "關閉")
-    assert panel.shown == [] and dump(panel.db().path) == before
+    assert not dialog.open and dump(panel.db().path) == before
+
+
+@pytest.mark.parametrize("notice", ["已回復", "日期"])
+def test_close_while_a_notice_is_showing(panel, dialog, notice):
+    """提示訊息還在畫面上時，關閉的是視窗本身。"""
+    if notice == "已回復":
+        press(panel, dialog, "回到操作前…")
+        press(panel, dialog, "確認回復")
+    else:
+        start = next(
+            c
+            for c in walk(dialog)
+            if isinstance(c, ft.TextField) and c.label == "起始日"
+        )
+        start.value = "不是日期"
+        press(panel, dialog, "查詢")
+    assert notice in panel.snacks[-1] and dialog.open
+    press(panel, dialog, "關閉")
+    assert not dialog.open
 
 
 def test_change_after_preview_is_reported_and_not_written(panel, dialog):
@@ -157,7 +196,7 @@ def test_view_only_event_explains_why(panel):
 def test_text_goes_to_the_editor_without_saving(panel, dialog):
     before = dump(panel.db().path)
     press(panel, dialog, "把新譯帶入編輯器", index=2)
-    assert panel.shown == [] and panel.tw_field.value == "譯22"
+    assert not dialog.open and panel.tw_field.value == "譯22"
     assert dump(panel.db().path) == before
 
 
@@ -208,7 +247,7 @@ def test_other_texts_are_listed_with_the_entry_history(panel, deleted):
     assert "其他原文的歷史只提供查看" in content
     assert ("其他原文被刪除" in content) == deleted
     press(panel, shown, "關閉")
-    assert panel.shown == []
+    assert not shown.open
 
 
 def test_dialog_stays_usable_when_a_page_cannot_be_drawn(panel, dialog, monkeypatch):
@@ -232,8 +271,16 @@ def test_reused_entry_number_is_refused(panel, dialog):
     press(panel, dialog, "回到操作前…")
     assert "重新載入歷史" in texts(dialog)
     assert not buttons(dialog, "確認回復")[0].visible
+    press(panel, dialog, "把新譯帶入編輯器")
+    assert "其他條目" in texts(dialog) and dialog.open
     press(panel, dialog, "查詢")
     assert "其他條目" in texts(dialog)
+    # 帶入之後、儲存之前才被重用：儲存時再核對一次
+    panel.tw_field.value = "寫錯"
+    panel._flush_editor()
+    panel.save_btn.disabled = False
+    history_dialog.entry_writes.save_entry(panel)
+    panel._page._run_all_tasks()
     assert dump(db.path) == before
 
 

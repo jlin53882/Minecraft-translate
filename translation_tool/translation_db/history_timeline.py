@@ -17,11 +17,11 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+from translation_tool.translation_db.entry_identity import IDENTITY
 from translation_tool.translation_db.history_archive import STATE_ENABLED, ArchiveStatus
 from translation_tool.translation_db.history_archive import status as archive_status
 from translation_tool.translation_db.history_evidence import Evidence, read_evidence
 
-IDENTITY = ("kind", "mc_version", "mod_id", "key")
 KIND_ENTRY = "history"
 KIND_VARIANT = "variant_history"
 _FIELDS = (
@@ -144,6 +144,13 @@ def _exists(conn: sqlite3.Connection, table: str) -> bool:
     )
 
 
+def _readable_archive(conn: sqlite3.Connection, table: str) -> bool:
+    """封存表存在而且有查詢要用的欄位；結構損壞時仍要能看現行歷史。"""
+    columns = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+    needed = {"archive_id", "archived_at", "reason", "history_id", *IDENTITY}
+    return needed <= columns
+
+
 def _content(raw: dict[str, Any]) -> tuple:
     return tuple(raw.get(name) for name in _FIELDS)
 
@@ -241,7 +248,7 @@ def _entry_events(
         (KIND_ENTRY, row["id"], row, identity)
         for row in _rows(conn, "SELECT * FROM history WHERE entry_id=?", (entry["id"],))
     ]
-    if _exists(conn, "history_archive"):
+    if _readable_archive(conn, "history_archive"):
         for owner, until in ((identity, _FOREVER), *merged.absorbed.items()):
             found += [
                 ("history_archive", row["archive_id"], row, owner)
@@ -304,7 +311,7 @@ def _variant_events(
                 (ref.entry_id,),
             )
         ]
-    if _exists(conn, "variant_history_archive"):
+    if _readable_archive(conn, "variant_history_archive"):
         for owner, until in ((identity, _FOREVER), *merged.absorbed.items()):
             found += [
                 (
@@ -350,9 +357,11 @@ def _fold(events: list[HistoryEvent]) -> list[HistoryEvent]:
 
 
 def _order(event: HistoryEvent) -> tuple:
-    raw = event.raw
-    revision = raw.get("new_revision") or raw.get("prev_revision") or 0
-    return raw["at"], revision, raw.get("history_id") or event.row_id
+    """時間只到秒；同一秒內先封存的較舊，現行紀錄最新，各自依編號。
+
+    刪除來源的操作沒有新的修訂序號，歷史編號會重用，都不能單獨用來排序。
+    """
+    return event.raw["at"], not event.archived_at, event.row_id
 
 
 def read_events(

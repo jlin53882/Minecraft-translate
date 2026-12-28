@@ -22,6 +22,7 @@ from app.services_impl.moddb_service import custom_date_bounds
 from app.services_impl.moddb_source_service import source_catalog_for, source_label
 from app.ui import design, kit
 from app.ui.design import C
+from app.ui.dialogs import close_page_dialog
 from app.ui.snack import show_snack
 from app.ui.update_scope import update_regions
 from app.views.moddb import entry_writes
@@ -42,7 +43,7 @@ class HistoryDialog:
         self._page = panel._page
         self._db = panel.db()
         self._entry = panel.selected
-        self._identity = _identity(panel.selected)
+        self._identity = entry_writes.identity_of(panel.selected)
         self._catalog = source_catalog_for(self._db)
         self._sources: tuple[int, ...] = ()
         self._offset = 0
@@ -325,16 +326,26 @@ class HistoryDialog:
 
     # ------------------------------------------------------------------ 其他
     def _to_editor(self, text: str) -> None:
-        if self._closed:
+        if self._busy or self._closed:
             return
+        self.notice.visible = False
+        self._read(
+            "帶入編輯器",
+            "正在核對條目…",
+            lambda: self._db.check_entry_identity(self._entry.id, self._identity),
+            lambda _checked: self._fill_editor(text),
+        )
+
+    def _fill_editor(self, text: str) -> None:
         selected = self._panel.selected
         if (
             selected is None
             or selected.id != self._entry.id
-            or _identity(selected) != self._identity
+            or entry_writes.identity_of(selected) != self._identity
             or self._panel.db() is not self._db
         ):
-            self._tell("編輯區已經換成其他條目，沒有帶入。", C.GOLD)
+            self.status.value = "編輯區已經換成其他條目，沒有帶入。"
+            self._tell(self.status.value, C.GOLD)
             return
         self._close()
         self._panel._apply_suggestion(text)
@@ -342,15 +353,12 @@ class HistoryDialog:
     def _close(self, _e=None) -> None:
         if not self._closed:
             self._dismissed()
-            self._page.pop_dialog()
+            # 提示訊息也在對話框堆疊裡，pop_dialog() 可能關到它而不是這個視窗
+            close_page_dialog(self._page, self.dialog)
 
     def _dismissed(self, _e=None) -> None:
         self._closed = True
         self._preview = None
-
-
-def _identity(entry) -> tuple[str, ...]:
-    return entry.kind, entry.mc_version, entry.mod_id, entry.key
 
 
 def open_history(panel) -> None:
