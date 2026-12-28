@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 from types import SimpleNamespace
 
 import flet as ft
 import pytest
 
+from app.services_impl.moddb_source_service import REVIEW_BADGE_LABELS
 from app.views.moddb import background_read, entries_panel, history_dialog
 from tests.conftest import mock_page
 from tests.entry_protection_support import dump
@@ -250,6 +252,18 @@ def test_other_texts_are_listed_with_the_entry_history(panel, deleted):
     assert not shown.open
 
 
+def test_damaged_archive_of_other_texts_is_skipped(panel):
+    db = panel.db()
+    _save_other_text(db)
+    db._conn.execute("DELETE FROM entry_variant")
+    db._conn.execute("DROP TRIGGER variant_history_archive_row")
+    db._conn.execute("ALTER TABLE variant_history_archive DROP COLUMN variant_en_us")
+    db._conn.commit()
+    press(panel, panel.history_col, "查看完整歷史")
+    content = texts(panel.shown[-1])
+    assert "符合 25 筆" in content and "variant_en_us" in content
+
+
 def test_dialog_stays_usable_when_a_page_cannot_be_drawn(panel, dialog, monkeypatch):
     def broken(*_args):
         raise KeyError("壞掉的紀錄")
@@ -363,6 +377,49 @@ def test_draft_survives_an_ordinary_refresh(panel, dialog, background):
     assert state(panel.db(), panel.selected.id).zh_tw == "譯23"
 
 
+@pytest.mark.parametrize("stage", ["opened", "loaded", "previewed"])
+def test_source_text_change_stops_the_restore(tmp_path, panel, stage):
+    """另一個連線的匯入補上原文：不論在哪一步，都不能把舊譯文與審核狀態寫回。"""
+    db = panel.db()
+    db.ingest(VERSION, [ScanItem(KIND_LANG, "foo", "b", "", "齒輪")])
+    panel.refresh()
+    panel.select(next(row.id for row in panel.rows if row.key == "b"))
+    panel._page._run_all_tasks()
+    entry_id = panel.selected.id
+    save(db, entry_id, "鐵齒輪")
+    db.review_manual(entry_id, expected_zh_tw="鐵齒輪", actor="甲", propagate=False)
+    save(db, entry_id, "銅輪")
+
+    def adopt():
+        with closing(TranslationDB(db.path)) as other:
+            other.ingest(VERSION, [ScanItem(KIND_LANG, "foo", "b", "Copper Wheel")])
+        assert db.get_entry(entry_id).en_us == "Copper Wheel"
+
+    if stage == "opened":
+        adopt()
+    press(panel, panel.history_col, "查看完整歷史")
+    shown = panel.shown[-1]
+    if stage == "opened":
+        assert "原文已經改變" in texts(shown)
+        assert not buttons(shown, "回到操作前…")
+        return
+    if stage == "loaded":
+        adopt()
+    press(panel, shown, "回到操作前…")
+    if stage == "previewed":
+        assert "目前原文" in texts(shown)
+        adopt()
+    before = dump(db.path)
+    if stage == "loaded":
+        assert "原文已經改變" in texts(shown)
+        assert not buttons(shown, "確認回復")[0].visible
+    else:
+        press(panel, shown, "確認回復")
+        assert panel.snacks
+    assert dump(db.path) == before
+    assert state(db, entry_id).zh_tw == "銅輪"
+
+
 def test_confirm_after_closing_does_nothing(panel, dialog):
     before = dump(panel.db().path)
     press(panel, dialog, "回到操作前…")
@@ -371,6 +428,19 @@ def test_confirm_after_closing_does_nothing(panel, dialog):
     confirm.on_click(None)
     panel._page._run_all_tasks()
     assert dump(panel.db().path) == before
+
+
+def test_manual_text_without_a_mark_is_shown_as_reviewed(panel):
+    """舊版人工譯文沒有審核標記，系統視為已審核；預覽要寫一樣的狀態。"""
+    db, entry_id = panel.db(), panel.selected.id
+    db._conn.execute("UPDATE translation SET review_status=NULL")
+    db._conn.commit()
+    save(db, entry_id, "新譯")
+    press(panel, panel.history_col, "查看完整歷史")
+    shown = panel.shown[-1]
+    press(panel, shown, "回到操作前…")
+    label = REVIEW_BADGE_LABELS["legacy_unknown"]
+    assert f"審核：{label}" in texts(shown) and "沒有審核狀態" not in texts(shown)
 
 
 def test_archive_missing_is_not_presented_as_complete(panel):

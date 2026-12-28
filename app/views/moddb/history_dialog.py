@@ -201,6 +201,7 @@ class HistoryDialog:
                 limit=PAGE_SIZE,
                 merge_copies=merge_copies,
                 identity=self._identity,
+                en_us=self._entry.en_us,
             ),
             self._show_page,
         )

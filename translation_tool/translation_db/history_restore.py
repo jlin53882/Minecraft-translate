@@ -111,7 +111,7 @@ def _reread(
 ) -> tuple[HistoryEvent, list[int]]:
     """重新讀取畫面上看到的那筆紀錄，以及能看出條目被刪除又放回的計數。
 
-    條目編號與歷史編號都會被重複使用，所以條目身分與紀錄的每個欄位都要相同。
+    條目編號與歷史編號都會被重複使用，所以條目身分、原文與紀錄的每個欄位都要相同。
     """
     events = read_events(conn, seen.entry.entry_id, merge_copies=False)
     for event in events:
@@ -123,6 +123,11 @@ def _reread(
         ):
             last = max((e.row_id for e in events if e.archived_at), default=0)
             return event, [len(events), last]
+    now = events[0].entry if events else seen.entry
+    if now.identity == seen.entry.identity and now.en_us != seen.entry.en_us:
+        raise HistoryRestoreChanged(
+            "這個條目的原文已經改變。請關閉視窗並重新整理，對照新的原文後再處理"
+        )
     raise HistoryRestoreChanged("這筆歷史已經移到封存、改變或不存在，請重新載入歷史")
 
 
@@ -182,14 +187,16 @@ class HistoryRestoreMixin:
         limit: int = 20,
         merge_copies: bool = True,
         identity: tuple[str, ...] | None = None,
+        en_us: str | None = None,
     ) -> HistoryPage:
         """條目的完整歷史（現行與封存），新的在前。
 
-        ``identity`` 是（類型、版本、模組、鍵）；編號已經屬於其他條目時丟出例外。
+        ``identity`` 是（類型、版本、模組、鍵），``en_us`` 是畫面上的原文；
+        編號已經屬於其他條目，或原文已經不同時丟出例外。
         """
         with self._read_transaction():
             if identity is not None:
-                check_identity(self._conn, entry_id, identity)
+                check_identity(self._conn, entry_id, identity, en_us)
             return read_page(
                 self._conn,
                 entry_id,

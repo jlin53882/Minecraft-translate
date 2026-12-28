@@ -214,7 +214,8 @@ def test_any_change_after_preview_stops_the_restore(db, change):
             assert other._conn.execute(sql).rowcount
             other._conn.commit()
     before = dump(db.path)
-    with pytest.raises(HistoryRestoreChanged, match="重新預覽"):
+    asked = "原文已經改變" if change == "原文" else "重新預覽"
+    with pytest.raises(HistoryRestoreChanged, match=asked):
         db.apply_history_restore(preview)
     assert dump(db.path) == before
 
@@ -338,6 +339,21 @@ def test_events_in_the_same_second_keep_their_order(db):
     db._conn.commit()
     actions = [e.raw["action"] for e in events(db, entry_id)]
     assert actions == ["revert", "review_clear", "manual", "review"]
+
+
+def test_review_kept_in_the_live_table_keeps_its_place(db):
+    """最近一次審核會越過較新的紀錄留在現行表；同一秒內仍依操作先後排列。"""
+    entry_id = scan(db)
+    save(db, entry_id, "A")
+    db.review_manual(entry_id, expected_zh_tw="A", actor="乙", propagate=False)
+    save(db, entry_id, *"BCDEFGHIJ")
+    for table in ("history", "history_archive"):
+        db._conn.execute(f"UPDATE {table} SET at='2099-01-01 00:00:00'")
+    db._conn.commit()
+    found = events(db, entry_id)
+    assert not next(e for e in found if e.raw["action"] == "review").archived_at
+    saved = [e.raw["new_zh_tw"] for e in found if e.raw["action"] != "review_clear"]
+    assert saved == [*"JIHGFEDCB", "A", "A"]
 
 
 def test_broken_archive_blocks_the_restore_in_the_preview(db):

@@ -15,7 +15,7 @@ from app.services_impl.moddb_history_service import (
     HistoryRestorePreview,
     SourceState,
 )
-from app.services_impl.moddb_service import format_taipei_time
+from app.services_impl.moddb_service import SRC_MANUAL, format_taipei_time
 from app.services_impl.moddb_source_service import (
     REVIEW_BADGE_LABELS,
     source_label,
@@ -59,7 +59,9 @@ def action_label(action: str) -> str:
     return ACTION_LABELS.get(action, "其他異動")
 
 
-def _status_label(status: str | None) -> str:
+def _status_label(status: str | None, source: int | None = None) -> str:
+    if not status and source == SRC_MANUAL:
+        status = "legacy_unknown"  # 人工譯文沒有標記時，系統視為舊版已審核
     if status == "unreviewed":
         return "未審核"
     return REVIEW_BADGE_LABELS.get(status or "", "") or "沒有審核狀態"
@@ -230,14 +232,17 @@ def event_card(event: HistoryEvent, catalog, actions: EventActions) -> ft.Contro
     )
 
 
-def _state_lines(title: str, state: SourceState, other: SourceState) -> list:
+def _state_lines(
+    title: str, state: SourceState, other: SourceState, source: int
+) -> list:
     if not state.exists:
         return [ft.Text(f"{title}：沒有這個來源", size=12.5, color=C.TEXT)]
     base = other.zh_tw if other.exists else None
     return [
         _line(f"{title}：", state.zh_tw, base),
         kit.hint_text(
-            f"審核：{_review_text(state.review_status or '', state.checker)}"
+            f"審核：{_status_label(state.review_status, source)}"
+            + (f"（{state.checker}）" if state.checker else "")
         ),
     ]
 
@@ -247,7 +252,7 @@ def _effective_text(effective, catalog) -> str:
         return "沒有生效譯文"
     return (
         f"{effective.zh_tw}（{source_label(effective.source, catalog)}，"
-        f"{_status_label(effective.review_status)}）"
+        f"{_status_label(effective.review_status, effective.source)}）"
     )
 
 
@@ -271,8 +276,9 @@ def restore_preview(preview: HistoryRestorePreview, catalog) -> ft.Control:
             size=14,
             color=C.TEXT,
         ),
-        *_state_lines("目前", preview.current, preview.target),
-        *_state_lines("回復成", preview.target, preview.current),
+        _line("目前原文：", preview.event.entry.en_us or "（原文未知）"),
+        *_state_lines("目前", preview.current, preview.target, preview.source),
+        *_state_lines("回復成", preview.target, preview.current, preview.source),
         kit.section_label("生效譯文"),
         kit.hint_text(f"目前：{_effective_text(preview.effective_before, catalog)}"),
         kit.hint_text(f"回復後：{_effective_text(preview.effective_after, catalog)}"),

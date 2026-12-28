@@ -18,7 +18,11 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from translation_tool.translation_db.entry_identity import IDENTITY
-from translation_tool.translation_db.history_archive import STATE_ENABLED, ArchiveStatus
+from translation_tool.translation_db.history_archive import (
+    STATE_ENABLED,
+    ArchiveStatus,
+    missing_columns,
+)
 from translation_tool.translation_db.history_archive import status as archive_status
 from translation_tool.translation_db.history_evidence import Evidence, read_evidence
 
@@ -51,13 +55,14 @@ _UNPROVEN = "這筆紀錄封存之後，條目曾被刪除或封存曾中斷，�
 
 @dataclass(frozen=True)
 class EntryRef:
-    """條目編號與身分；編號會被重複使用，兩者都相同才是同一個條目。"""
+    """條目編號、身分與讀取時的原文；編號會被重複使用，原文也可能被匯入更新。"""
 
     entry_id: int
     kind: str
     mc_version: str
     mod_id: str
     key: str
+    en_us: str
 
     @property
     def identity(self) -> tuple[str, ...]:
@@ -145,14 +150,8 @@ def _exists(conn: sqlite3.Connection, table: str) -> bool:
 
 
 def _readable_archive(conn: sqlite3.Connection, table: str) -> bool:
-    """封存表存在，而且來源表的欄位與封存欄位都在；結構損壞時仍要能看現行歷史。"""
-
-    def columns(name: str) -> set[str]:
-        return {row[1] for row in conn.execute(f"PRAGMA table_info({name})")}
-
-    source = columns(table.removesuffix("_archive")) - {"id"}
-    needed = {"archive_id", "archived_at", "reason", "history_id", *IDENTITY}
-    return bool(source) and needed | source <= columns(table)
+    """封存表存在而且欄位完整；結構損壞時仍要能看現行歷史。"""
+    return _exists(conn, table) and not missing_columns(conn, table)
 
 
 def _content(raw: dict[str, Any]) -> tuple:
@@ -361,11 +360,14 @@ def _fold(events: list[HistoryEvent]) -> list[HistoryEvent]:
 
 
 def _order(event: HistoryEvent) -> tuple:
-    """時間只到秒；同一秒內先封存的較舊，現行紀錄最新，各自依編號。
+    """時間只到秒；同一秒內依寫入當時的歷史編號，可能屬於舊條目的排在最舊。
 
-    刪除來源的操作沒有新的修訂序號，歷史編號會重用，都不能單獨用來排序。
+    保留筆數會越過較新的紀錄留下最近一次審核，所以封存與否不代表先後；
+    刪除來源的操作沒有新的修訂序號，也不能用來排序。編號在條目刪除後才會重用。
     """
-    return event.raw["at"], not event.archived_at, event.row_id
+    number = event.raw["history_id"] if event.archived_at else event.row_id
+    settled = event.view_only not in (_EARLIER, _UNPROVEN)
+    return event.raw["at"], settled, number, event.table
 
 
 def read_events(
@@ -376,7 +378,7 @@ def read_events(
     if not entries:
         return []
     entry = entries[0]
-    ref = EntryRef(entry_id, *(entry[name] for name in IDENTITY))
+    ref = EntryRef(entry_id, *(entry[name] for name in IDENTITY), entry["en_us"])
     merged = _merges(conn, ref.identity)
     events = _entry_events(conn, entry, ref, merged)
     if merge_copies:
