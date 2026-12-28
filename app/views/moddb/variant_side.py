@@ -11,20 +11,13 @@ from app.services_impl.moddb_source_service import source_label
 from app.ui import kit
 from app.ui.design import C
 from app.views.moddb.formatting import clip_text
+from app.views.moddb.history_events import action_label
 from app.views.moddb.text_compare import text_control
 
 ORIGIN_LABELS = {
     "main": "條目主原文的譯文（原文不同）",
     "entry": "原文相同的條目",
     "variant": "原文相同的其他原文",
-}
-ACTION_LABELS = {
-    "manual": "手動儲存（未審核）",
-    "adopt": "沿用目前譯文",
-    "review": "人工審核",
-    "review_unmark": "解除人工審核",
-    "review_clear": "審核標記退回（人工已修改）",
-    "revert": "還原",
 }
 HISTORY_SHOWN = 30
 
@@ -87,7 +80,7 @@ def build_history(
     for event in detail.history[:HISTORY_SHOWN]:
         head: list[ft.Control] = [
             ft.Text(
-                f"{ACTION_LABELS.get(event.action, '其他異動')}・"
+                f"{action_label(event.action)}・"
                 f"{source_label(event.source, catalog)}・{event.actor or '—'}",
                 size=11.5,
                 color=C.MUTED,

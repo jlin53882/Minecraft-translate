@@ -500,6 +500,14 @@ def entry_ids(conn: sqlite3.Connection) -> set[int]:
     return {r[0] for r in conn.execute("SELECT entry_id FROM main.protected_entry")}
 
 
+def contains(conn: sqlite3.Connection, entry_id: int) -> bool:
+    return bool(
+        conn.execute(
+            "SELECT 1 FROM main.protected_entry WHERE entry_id=?", (entry_id,)
+        ).fetchone()
+    )
+
+
 def entry_count(conn: sqlite3.Connection) -> int:
     return conn.execute("SELECT COUNT(*) FROM main.protected_entry").fetchone()[0]
 

@@ -80,7 +80,9 @@ from translation_tool.translation_db.cross_version_review import (
     CrossVersionReviewMixin,
 )
 from translation_tool.translation_db.duplicate_cleanup import DuplicateCleanupMixin
+from translation_tool.translation_db.entry_identity import check_identity
 from translation_tool.translation_db.history_chain import is_state_after
+from translation_tool.translation_db.history_restore import HistoryRestoreMixin
 from translation_tool.translation_db.history_retention import (
     HISTORY_RETENTION_LIMIT,
     prune_history_for_entries,
@@ -534,6 +536,7 @@ class TranslationDB(
     SameTextReviewMixin,
     CleanupMixin,
     VariantEditsMixin,
+    HistoryRestoreMixin,
 ):
     """資料庫存取物件（執行緒安全：單一連線 + 可重入鎖）。"""
 
@@ -4742,7 +4745,7 @@ class TranslationDB(
             cleared, reverse=True
         ):
             cur = conn.execute(
-                "SELECT zh_tw, revision, review_status FROM translation "
+                "SELECT zh_tw, revision, review_status, checker FROM translation "
                 "WHERE entry_id=? AND source=?",
                 (entry_id, source),
             ).fetchone()
@@ -4764,8 +4767,9 @@ class TranslationDB(
             ).fetchone()[0]
             conn.execute(
                 "INSERT INTO history (entry_id, batch, action, old_zh_tw, new_zh_tw, "
-                "note, prev_review_status, new_review_status, prev_revision, "
-                "new_revision, source_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                "note, prev_checker, prev_review_status, new_checker, "
+                "new_review_status, prev_revision, new_revision, source_id) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     entry_id,
                     batch + "-restore",
@@ -4773,7 +4777,9 @@ class TranslationDB(
                     zh_tw,
                     zh_tw,
                     f"還原審核標記 #{hid}",
+                    cur[3],
                     cur[2] or "",
+                    cur[3],
                     prev_status,
                     cur[1],
                     restored,
@@ -4788,14 +4794,22 @@ class TranslationDB(
         *,
         actor: str = "",
         propagate: bool = True,
+        identity: tuple[str, ...] | None = None,
+        en_us: str | None = None,
     ) -> list[Impact]:
-        """儲存新譯文為人工未審核；文字未變時保留原 review 狀態。"""
+        """儲存新譯文為人工未審核；文字未變時保留原 review 狀態。
+
+        ``identity`` 是（類型、版本、模組、鍵），``en_us`` 是畫面上的原文；
+        編號已經屬於其他條目，或原文已經不同時丟出例外，不寫入。
+        """
         text = new_zh_tw  # 原樣儲存：前後空白、換行、格式碼都不改動
         if not text.strip():
             raise ValueError("譯文不可為空，未儲存")
         batch = uuid.uuid4().hex
         done: list[Impact] = []
         with self._tx() as conn:
+            if identity is not None:
+                check_identity(conn, entry_id, identity, en_us)
             rows = self._same_content(conn, entry_id)
             ver_self = next((v for eid, v, *_ in rows if eid == entry_id), "")
             candidates = [row for row in rows if propagate or int(row[0]) == entry_id]

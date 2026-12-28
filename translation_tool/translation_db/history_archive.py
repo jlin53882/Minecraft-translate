@@ -97,6 +97,16 @@ def _extra_columns(table: str) -> dict[str, str]:
     return dict(item.split() for item in _TABLES[table][1])
 
 
+def missing_columns(conn: sqlite3.Connection, table: str) -> list[str]:
+    """封存表少了哪些欄位：封存專用欄位，以及來源表目前的每個欄位。"""
+    want = (
+        {item.split()[0] for item in _HEAD}
+        | set(_source_columns(conn, _TABLES[table][0]))
+        | set(_extra_columns(table))
+    )
+    return sorted(want - set(_columns(conn, table)))
+
+
 def _flagged(reason: str, body: str) -> str:
     """在觸發器內刪除歷史，期間以 meta 旗標標明封存原因。"""
     return (
@@ -187,17 +197,11 @@ def _record(conn: sqlite3.Connection) -> dict | None:
 def _incomplete_tables(conn: sqlite3.Connection) -> list[str]:
     """封存表缺少的資料表或欄位。"""
     missing = []
-    for table, (source, _extra) in _TABLES.items():
-        have = _columns(conn, table)
-        if not have:
+    for table in _TABLES:
+        if not _columns(conn, table):
             missing.append(f"資料表 {table}")
             continue
-        want = (
-            {item.split()[0] for item in _HEAD}
-            | set(_source_columns(conn, source))
-            | set(_extra_columns(table))
-        )
-        missing += [f"欄位 {table}.{name}" for name in sorted(want - set(have))]
+        missing += [f"欄位 {table}.{name}" for name in missing_columns(conn, table)]
     return missing
 
 

@@ -3,19 +3,30 @@
 from __future__ import annotations
 
 from app.services_impl.moddb_service import EntryRow
+from app.views.moddb.entry_writes import identity_of
 
 EFFECTIVE_TARGET_LABEL = "目前譯文・zh_tw"
 UNSAVED_TARGET_LABEL = "未儲存草稿・zh_tw"
 MACHINE_TARGET_LABEL = "機翻 AI 草稿（尚未寫入）"
 STALE_DRAFT_NOTICE = "資料庫中的這筆資料已更新；輸入框仍是你尚未儲存的內容。"
+REPLACED_ENTRY_NOTICE = (
+    "原本選取的條目已經不存在，這裡是另一個條目；先前未儲存的內容沒有帶過來。"
+)
+SOURCE_CHANGED_WARNING = (
+    "原文在你輸入之後已經改變；請對照目前的原文，確定要儲存請再按一次"
+)
 
 
 class EditorDraftStore:
-    """以條目 id 保存同一資料庫中尚未寫入的編輯框內容。"""
+    """以條目身分保存同一資料庫中尚未寫入的編輯框內容。
+
+    編號在條目刪除後會給別的條目使用，所以不以編號對應；草稿另記下輸入時的原文，
+    原文換掉之後內容仍保留，但儲存前要使用者再確認一次。
+    """
 
     def __init__(self) -> None:
-        self._values: dict[int, str] = {}
-        self._saved: dict[int, str] = {}
+        self._values: dict[tuple[str, ...], tuple[str, str]] = {}  # （內容, 原文）
+        self._saved: dict[tuple[str, ...], str] = {}
 
     def clear(self) -> None:
         """資料庫切換時清除舊資料庫的草稿。"""
@@ -30,29 +41,40 @@ class EditorDraftStore:
         """
         if entry is None:
             return
+        key = identity_of(entry)
         current = value or ""
-        if current == self._saved.get(entry.id) and current != (entry.zh_tw or ""):
-            self._values.pop(entry.id, None)
+        if current == self._saved.get(key) and current != (entry.zh_tw or ""):
+            self._values.pop(key, None)
             return
         # 編輯框已不是「剛寫入但未生效」的狀態，標記到此失效
-        self._saved.pop(entry.id, None)
+        self._saved.pop(key, None)
         if current == (entry.zh_tw or ""):
-            self._values.pop(entry.id, None)
-        else:
-            self._values[entry.id] = current
+            self._values.pop(key, None)
+        elif self.get(entry) != current:  # 內容沒變就保留輸入當時的原文
+            self._values[key] = (current, entry.en_us)
 
-    def get(self, entry_id: int) -> str | None:
-        """取得指定條目的未儲存內容。"""
-        return self._values.get(entry_id)
+    def get(self, entry: EntryRow) -> str | None:
+        """取得這個條目的未儲存內容。"""
+        draft = self._values.get(identity_of(entry))
+        return draft[0] if draft is not None else None
 
-    def discard(self, entry_id: int) -> None:
-        """放棄指定條目的未儲存內容。"""
-        self._values.pop(entry_id, None)
+    def discard(self, entry: EntryRow) -> None:
+        """放棄這個條目的未儲存內容。"""
+        self._values.pop(identity_of(entry), None)
 
-    def mark_saved(self, entry_id: int, text: str) -> None:
+    def mark_saved(self, entry: EntryRow, text: str) -> None:
         """``text`` 已寫入資料庫：丟掉草稿，之後也不要把這段文字當成草稿。"""
-        self.discard(entry_id)
-        self._saved[entry_id] = text
+        self.discard(entry)
+        self._saved[identity_of(entry)] = text
+
+    def take_source_warning(self, entry: EntryRow, text: str) -> str | None:
+        """草稿是對照別的原文輸入時回傳提醒；提醒過一次就改記目前的原文。"""
+        key = identity_of(entry)
+        draft = self._values.get(key)
+        if draft is None or draft[0] != text or draft[1] == entry.en_us:
+            return None
+        self._values[key] = (text, entry.en_us)
+        return SOURCE_CHANGED_WARNING
 
 
 def editor_target_label(
@@ -75,17 +97,20 @@ def stale_draft_notice(panel, previous: EntryRow | None) -> str:
     current = panel.selected
     if previous is None or current is None or previous.id != current.id:
         return ""
+    if identity_of(previous) != identity_of(current):
+        unsaved = panel._editor_drafts.get(previous) is not None
+        return REPLACED_ENTRY_NOTICE if unsaved else ""
     if (previous.zh_tw, previous.en_us, previous.check_source) == (
         current.zh_tw,
         current.en_us,
         current.check_source,
     ):
         return ""
-    draft = panel._editor_drafts.get(current.id)
+    draft = panel._editor_drafts.get(current)
     if draft is None or draft == current.zh_tw:
         return ""
     if not previous.zh_tw and draft == panel.drafts.get(current.id):
-        panel._editor_drafts.discard(current.id)
+        panel._editor_drafts.discard(current)
         return ""
     return STALE_DRAFT_NOTICE
 

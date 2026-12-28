@@ -110,7 +110,7 @@ Smart Review 的執行分頁與歷史分頁共用 `smart_review_planner.py`：�
 
 所有會提交 Mod DB 寫入的面板完成回呼，都必須通知 `ModDbView._on_database_changed`（EntriesPanel 仍保留 `_on_entries_changed` 相容轉接）。這個共通入口會遞增資料世代、使 overview／entries／scan／translate 的快照與 pending 結果失效，刷新目前頁籤，並把隱藏頁籤留在待刷新狀態。EntriesPanel 在寫入後的 row 重載不能取代這個入口，因為模組／來源選項、分頁、總覽 KPI 與其他已掛載頁籤可能仍是 resident snapshot。
 
-EntriesPanel 的編輯器另有獨立的 resident 草稿契約：`EditorDraftStore.remember()` 以條目 id 保存編輯框相對於目前資料庫值的差異；`apply_refresh_snapshot` 在替換清單與詳情前先呼叫它，`_show_editor` 再以草稿優先於資料庫快照。完整刷新仍可更新清單、篩選選項、審核標籤與統計，但不會覆蓋未儲存輸入。資料庫身分改變時，先清除草稿並重置選取條目、詳情與編輯框，再套用新資料庫的清單或背景快照，避免相同條目 id 把舊資料庫草稿帶入新資料庫。儲存回呼只有在編輯框仍等於剛寫入的原始文字時才清除，儲存完成後繼續輸入則保留並標示尚未儲存。草稿儲存元件位於 `app/views/moddb/editor_drafts.py`，讓 resident state 的規則可獨立維護與測試。
+EntriesPanel 的編輯器另有獨立的 resident 草稿契約：`EditorDraftStore.remember()` 以條目身分（類型、版本、模組、鍵；編號會重複使用，不能當鍵）保存編輯框相對於目前資料庫值的差異，並記下輸入時的原文；原文換掉後草稿仍保留，但 `take_source_warning` 讓第一次儲存只提醒、不寫入；`apply_refresh_snapshot` 在替換清單與詳情前先呼叫它，`_show_editor` 再以草稿優先於資料庫快照。完整刷新仍可更新清單、篩選選項、審核標籤與統計，但不會覆蓋未儲存輸入。資料庫身分改變時，先清除草稿並重置選取條目、詳情與編輯框，再套用新資料庫的清單或背景快照，避免相同條目 id 把舊資料庫草稿帶入新資料庫。儲存回呼只有在編輯框仍等於剛寫入的原始文字時才清除，儲存完成後繼續輸入則保留並標示尚未儲存。草稿儲存元件位於 `app/views/moddb/editor_drafts.py`，讓 resident state 的規則可獨立維護與測試。
 
 資料庫身分 transition 的共通 owner 是 `EntriesPanel._sync_database_identity`，實際清理由 `editor_drafts.reset_editor_for_database_change` 集中處理。身分改變包含從未知身分恢復為實際資料庫；除了人工草稿、選取與詳情，也必須使機翻 `entry_ids`、`drafts`、`_flagged_batch` 與審查預覽失效，不能只清理編輯框。`ModDbView._validate_entries_snapshot` 是 Entries 快照的套用邊界：完整與 filter-only 背景快照都必須同時符合請求身分、快照身分、目前 panel 身分與 `db_generation`；身分不符時清除舊 scope 並重新載入資料庫，資料代次不符時丟棄快照並重新查詢。過期快照不可把舊資料庫的 source scope、清單或批次條件套用到新資料庫。
 
@@ -210,6 +210,10 @@ Mod DB 譯文修復（`moddb_retranslate_service`）在項目上掛 `_quality_ga
 ## 可比對譯文呈現
 
 `text_compare.py` 把譯文呈現成可比對的唯讀 `ft.Text`，供同文一致性審核與版本差異審核共用，只影響畫面：標記只存在於 `ft.TextSpan`，不修改也不回傳加了標記的字串，複製與寫入的譯文不變。`text_control(text, base, ...)` 以 `plan_segments` 切片：不可見字元（前後與連續空白、NBSP、全形空白、零寬字元、Tab、換行）顯示為標記符號（`marked_indexes`、`marker_glyph`），與 `base` 不同的字元加底色（`diff_ranges`：短譯文不套用相似度門檻，較長且整句不同時不標，任一邊超過 `MAX_DIFF_CHARS` 時不做字元級比對），格式碼與佔位符（`&a`、`§a`、`%s`）淡化為等寬字，提示列出差異與不可見字元的 Unicode 編號與名稱（`difference_tooltip`）；`highlight` 換差異底色，`code_dim`、`mark_invisible`、`show_diff`、`max_lines` 可個別關閉或限制。`compare_notes` 說明差在哪（多出／缺少的不可見字元、全形半形互換），`compare_chips` 組出標籤列與「差異：」一行，沒有可說的內容時回傳空清單。以上純邏輯函式不需要建立畫面即可測試。條目校對的建議清單（`suggestions.py`）與異動歷史（`history_renderer.py`）也使用它：「同鍵值・其他版本」「相同原文」的候選譯文與目前譯文比對（`text_control(candidate, current)`，標籤與「差異：」說明由 `compare_chips(base_label="目前譯文")` 產生，原有來源標籤以 `lead` 帶入），原文行只標不可見字元；「套用」帶入的永遠是原字串。歷史的「原譯」「新譯」互相比對（前綴在文字片段之外），沒有舊譯時與各來源譯文列都只標不可見字元，不逐列計算差異。批次取代預覽卡片（`batch_replace_preview._diff_line`）的「舊／新」兩行互為 `base`，只標出這次取代改變的字元與前後空白；批量審核候選列（`BulkReviewDialog._text_line`）用 `show_diff=False` 只顯示不可見字元標記，先以 `formatting.clip_text` 截斷（不折疊空白）再呈現，結尾空白不會被吃掉。
+
+## 完整歷史視窗
+
+`HistoryDialog`（`history_dialog.py`）擁有篩選、分頁、忙碌狀態與預覽；`history_events.py` 只把一筆 `HistoryEvent` 或一個 `HistoryRestorePreview` 組成畫面（`event_card`、`restore_preview`），不讀資料庫，操作名稱的對照 `ACTION_LABELS` 也在這裡，供記錄卡與其他原文的修改記錄共用。畫面經 `app/services_impl/moddb_history_service.py` 使用資料庫層；能不能回復、為什麼不能回復由資料庫層決定，畫面只顯示原因。預覽與清單共用同一個視窗，不疊第二層對話框。
 
 ## 版本差異審核
 
