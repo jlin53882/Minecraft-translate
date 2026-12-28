@@ -102,7 +102,7 @@ def disable_platform_wmi_queries() -> None:
     """讓標準庫 ``platform`` 不經 WMI 取得系統資訊，必須在 ``ft.run`` 之前呼叫。
 
     Flet 啟動時會呼叫 ``platform.system()``，Python 3.12 起在 Windows 上會先詢問 WMI；
-    WMI 忙碌時沒有逾時限制，視窗會晚數秒到二十幾秒才出現。
+    WMI 忙碌時等待時間沒有可靠上限，視窗會晚數秒到二十幾秒才出現。
     沒有這個內部函式的 Python 版本不受影響，直接略過。
     """
     if hasattr(platform, "_wmi_query"):

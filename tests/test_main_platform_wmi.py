@@ -15,13 +15,15 @@ ROOT = Path(main.__file__).resolve().parent
 # 以腳本方式執行 main.py，只把 ft.run 換成查詢系統資訊；期間任何 WMI 查詢都算失敗。
 _RUN_ENTRY = """
 import platform, runpy, sys
-import flet as ft
 
 def forbidden(*keys):
     print("WMI-QUERIED", keys)
     raise OSError("unexpected WMI query")
 
 platform._wmi_query = forbidden
+import flet as ft
+
+platform._uname_cache = None
 ft.run = lambda *a, **k: print("SYSTEM", platform.system(), bool(platform.machine()))
 runpy.run_path(sys.argv[1], run_name="__main__")
 """
@@ -38,6 +40,8 @@ def test_disabled_queries_fall_back_without_wmi(monkeypatch):
 
     main.disable_platform_wmi_queries()
 
+    with pytest.raises(OSError, match="WMI query disabled"):
+        platform._wmi_query("CPU", "Architecture")
     assert platform.system() == expected.get(sys.platform, platform.system())
     assert platform.machine()
     assert platform.release()
