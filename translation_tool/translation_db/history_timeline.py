@@ -145,10 +145,14 @@ def _exists(conn: sqlite3.Connection, table: str) -> bool:
 
 
 def _readable_archive(conn: sqlite3.Connection, table: str) -> bool:
-    """封存表存在而且有查詢要用的欄位；結構損壞時仍要能看現行歷史。"""
-    columns = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+    """封存表存在，而且來源表的欄位與封存欄位都在；結構損壞時仍要能看現行歷史。"""
+
+    def columns(name: str) -> set[str]:
+        return {row[1] for row in conn.execute(f"PRAGMA table_info({name})")}
+
+    source = columns(table.removesuffix("_archive")) - {"id"}
     needed = {"archive_id", "archived_at", "reason", "history_id", *IDENTITY}
-    return needed <= columns
+    return bool(source) and needed | source <= columns(table)
 
 
 def _content(raw: dict[str, Any]) -> tuple:

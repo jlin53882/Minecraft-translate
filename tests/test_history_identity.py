@@ -132,10 +132,30 @@ def test_reused_numbers_cannot_be_previewed_from_an_old_page(db):
             db.preview_history_restore(seen, side)
     for call in (
         lambda: db.history_page(entry_id, identity=identity),
-        lambda: db.check_entry_identity(entry_id, identity),
+        lambda: db.check_entry_identity(entry_id, identity, "Iron Gear"),
         lambda: db.save_manual(entry_id, "寫錯", identity=identity),
     ):
         with pytest.raises(EntryIdentityChanged, match="其他條目"):
+            call()
+    assert dump(db.path) == before
+
+
+def test_same_key_with_another_source_text_is_refused(db):
+    """同一個鍵刪除後重建，編號與身分都相同、原文不同：不能把舊原文的譯文存進去。"""
+    entry_id = scan(db)
+    save(db, entry_id, "A")
+    ref = events(db, entry_id)[0].entry
+    old = db.get_entry(entry_id).en_us
+    db._conn.execute("DELETE FROM entry")
+    db._conn.commit()
+    db.ingest(ref.mc_version, [ScanItem(ref.kind, ref.mod_id, ref.key, "Copper Wheel")])
+    assert db.get_entry(entry_id).en_us == "Copper Wheel" != old
+    before = dump(db.path)
+    for call in (
+        lambda: db.check_entry_identity(entry_id, ref.identity, old),
+        lambda: db.save_manual(entry_id, "寫錯", identity=ref.identity, en_us=old),
+    ):
+        with pytest.raises(EntryIdentityChanged, match="原文已經改變"):
             call()
     assert dump(db.path) == before
 

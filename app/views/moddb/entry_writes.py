@@ -176,7 +176,9 @@ def save_entry(panel) -> None:
     text = panel.pending_text()
     if entry is None or db is None or not text or panel._save_running:
         return
-    warning = needs_format_ack(panel, entry, text)
+    warning = panel._editor_drafts.take_source_warning(entry, text) or needs_format_ack(
+        panel, entry, text
+    )
     if warning:
         panel.saved_text.value = warning
         update_regions(panel.saved_text)
@@ -195,6 +197,7 @@ def save_entry(panel) -> None:
             actor=ACTOR,
             propagate=propagate,
             identity=identity_of(entry),
+            en_us=entry.en_us,
         )
         # 來源優先序檢查也要讀資料庫，一併在背景做完
         shadow = shadowing_source(db, entry.id, text)

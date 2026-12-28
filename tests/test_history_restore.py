@@ -316,11 +316,12 @@ def test_changed_list_file_is_noticed(db):
     assert state(db, entry_id).zh_tw == "B"
 
 
-def test_damaged_archive_table_still_shows_recent_history(db):
+@pytest.mark.parametrize("column", ["archived_at", "at", "action", "batch"])
+def test_damaged_archive_table_still_shows_recent_history(db, column):
     entry_id = scan(db)
     save(db, entry_id, *(f"譯{n}" for n in range(7)))
     db._conn.execute("DROP TRIGGER history_archive_row")
-    db._conn.execute("ALTER TABLE history_archive DROP COLUMN archived_at")
+    db._conn.execute(f"ALTER TABLE history_archive DROP COLUMN {column}")
     db._conn.commit()
     page = db.history_page(entry_id)
     assert page.archive.problem and len(page.events) == 5

@@ -181,8 +181,8 @@ def test_pending_selection_never_stores_previous_text_as_draft(view):
     # 載入期間輸入框仍是上一筆：這時的變更事件不能把內容記到新條目底下
     entries._on_text_change()
     _settle(view._page)
-    assert entries._editor_drafts.get(entries.selected.id) is None
-    assert entries._editor_drafts.get(current.id) == "尚未儲存的草稿"
+    assert entries._editor_drafts.get(entries.selected) is None
+    assert entries._editor_drafts.get(current) == "尚未儲存的草稿"
 
 
 # ------------------------------------------------------------------ 輸入

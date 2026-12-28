@@ -110,7 +110,7 @@ Smart Review 的執行分頁與歷史分頁共用 `smart_review_planner.py`：�
 
 所有會提交 Mod DB 寫入的面板完成回呼，都必須通知 `ModDbView._on_database_changed`（EntriesPanel 仍保留 `_on_entries_changed` 相容轉接）。這個共通入口會遞增資料世代、使 overview／entries／scan／translate 的快照與 pending 結果失效，刷新目前頁籤，並把隱藏頁籤留在待刷新狀態。EntriesPanel 在寫入後的 row 重載不能取代這個入口，因為模組／來源選項、分頁、總覽 KPI 與其他已掛載頁籤可能仍是 resident snapshot。
 
-EntriesPanel 的編輯器另有獨立的 resident 草稿契約：`EditorDraftStore.remember()` 以條目 id 保存編輯框相對於目前資料庫值的差異；`apply_refresh_snapshot` 在替換清單與詳情前先呼叫它，`_show_editor` 再以草稿優先於資料庫快照。完整刷新仍可更新清單、篩選選項、審核標籤與統計，但不會覆蓋未儲存輸入。資料庫身分改變時，先清除草稿並重置選取條目、詳情與編輯框，再套用新資料庫的清單或背景快照，避免相同條目 id 把舊資料庫草稿帶入新資料庫。儲存回呼只有在編輯框仍等於剛寫入的原始文字時才清除，儲存完成後繼續輸入則保留並標示尚未儲存。草稿儲存元件位於 `app/views/moddb/editor_drafts.py`，讓 resident state 的規則可獨立維護與測試。
+EntriesPanel 的編輯器另有獨立的 resident 草稿契約：`EditorDraftStore.remember()` 以條目身分（類型、版本、模組、鍵；編號會重複使用，不能當鍵）保存編輯框相對於目前資料庫值的差異，並記下輸入時的原文；原文換掉後草稿仍保留，但 `take_source_warning` 讓第一次儲存只提醒、不寫入；`apply_refresh_snapshot` 在替換清單與詳情前先呼叫它，`_show_editor` 再以草稿優先於資料庫快照。完整刷新仍可更新清單、篩選選項、審核標籤與統計，但不會覆蓋未儲存輸入。資料庫身分改變時，先清除草稿並重置選取條目、詳情與編輯框，再套用新資料庫的清單或背景快照，避免相同條目 id 把舊資料庫草稿帶入新資料庫。儲存回呼只有在編輯框仍等於剛寫入的原始文字時才清除，儲存完成後繼續輸入則保留並標示尚未儲存。草稿儲存元件位於 `app/views/moddb/editor_drafts.py`，讓 resident state 的規則可獨立維護與測試。
 
 資料庫身分 transition 的共通 owner 是 `EntriesPanel._sync_database_identity`，實際清理由 `editor_drafts.reset_editor_for_database_change` 集中處理。身分改變包含從未知身分恢復為實際資料庫；除了人工草稿、選取與詳情，也必須使機翻 `entry_ids`、`drafts`、`_flagged_batch` 與審查預覽失效，不能只清理編輯框。`ModDbView._validate_entries_snapshot` 是 Entries 快照的套用邊界：完整與 filter-only 背景快照都必須同時符合請求身分、快照身分、目前 panel 身分與 `db_generation`；身分不符時清除舊 scope 並重新載入資料庫，資料代次不符時丟棄快照並重新查詢。過期快照不可把舊資料庫的 source scope、清單或批次條件套用到新資料庫。
 

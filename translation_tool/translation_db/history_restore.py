@@ -199,10 +199,12 @@ class HistoryRestoreMixin:
                 merge_copies=merge_copies,
             )
 
-    def check_entry_identity(self, entry_id: int, identity: tuple[str, ...]) -> None:
-        """編號是否仍是同一個條目；不是就丟出 ``EntryIdentityChanged``。"""
+    def check_entry_identity(
+        self, entry_id: int, identity: tuple[str, ...], en_us: str
+    ) -> None:
+        """編號是否仍是同一個條目、原文也相同；不是就丟出 ``EntryIdentityChanged``。"""
         with self._read_transaction():
-            check_identity(self._conn, entry_id, identity)
+            check_identity(self._conn, entry_id, identity, en_us)
 
     def preview_history_restore(
         self, event: HistoryEvent, side: str

@@ -77,7 +77,7 @@ def test_filter_refresh_does_not_turn_the_old_text_into_a_draft(panel):
     panel.select(entry_id)
     panel._page._run_all_tasks()
 
-    assert panel._editor_drafts.get(entry_id) is None
+    assert panel._editor_drafts.get(panel.selected) is None
     assert panel.tw_field.value == FIXED
 
 
@@ -98,7 +98,7 @@ def test_filter_refresh_keeps_an_unsaved_edit_and_labels_it(panel):
 def test_retyping_an_earlier_saved_text_is_kept_as_a_draft(panel):
     entry_id = panel.selected.id
     other = next(row.id for row in panel.rows if row.id != entry_id)
-    panel._editor_drafts.mark_saved(entry_id, FIXED)
+    panel._editor_drafts.mark_saved(panel.selected, FIXED)
     _change_effective_translation(panel, FIXED)
     panel.apply_refresh_snapshot(_filter_only_snapshot(panel))
     _change_effective_translation(panel, WRONG)

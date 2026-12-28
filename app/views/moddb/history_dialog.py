@@ -332,7 +332,9 @@ class HistoryDialog:
         self._read(
             "帶入編輯器",
             "正在核對條目…",
-            lambda: self._db.check_entry_identity(self._entry.id, self._identity),
+            lambda: self._db.check_entry_identity(
+                self._entry.id, self._identity, self._entry.en_us
+            ),
             lambda _checked: self._fill_editor(text),
         )
 
@@ -342,9 +344,10 @@ class HistoryDialog:
             selected is None
             or selected.id != self._entry.id
             or entry_writes.identity_of(selected) != self._identity
+            or selected.en_us != self._entry.en_us
             or self._panel.db() is not self._db
         ):
-            self.status.value = "編輯區已經換成其他條目，沒有帶入。"
+            self.status.value = "編輯區的條目或原文已經不同，沒有帶入。"
             self._tell(self.status.value, C.GOLD)
             return
         self._close()

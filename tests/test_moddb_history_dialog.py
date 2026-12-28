@@ -284,6 +284,85 @@ def test_reused_entry_number_is_refused(panel, dialog):
     assert dump(db.path) == before
 
 
+def _rebuild(panel, key, english):
+    """條目被清理後重新匯入，沿用原編號。"""
+    db, entry = panel.db(), panel.selected
+    db._conn.execute("DELETE FROM entry")
+    db._conn.commit()
+    db.ingest(VERSION, [ScanItem(KIND_LANG, "foo", key, english)])
+    assert db.get_entry(entry.id).key == key
+
+
+def _refresh(panel, background):
+    if not background:
+        panel.refresh()
+    else:
+        detail = panel.db().entry_detail(panel.selected.id)
+        rows = {"rows": [detail.entry], "total": 1, "detail": detail}
+        panel.apply_refresh_snapshot({"filter_only": True, **rows})
+    panel._page._run_all_tasks()
+
+
+def _press_save(panel):
+    history_dialog.entry_writes.save_entry(panel)
+    panel._page._run_all_tasks()
+
+
+def test_same_key_with_another_source_text_is_refused(panel, dialog):
+    """編號與鍵都相同但原文不同：舊譯文不能帶入，也不能從舊畫面存進去。"""
+    _rebuild(panel, "a", "Copper Wheel")
+    before = dump(panel.db().path)
+    press(panel, dialog, "把新譯帶入編輯器")
+    assert "原文已經改變" in texts(dialog) and dialog.open
+    panel.tw_field.value = "寫錯"
+    panel._on_text_change()
+    _press_save(panel)
+    assert "原文已經改變" in panel.snacks[-1]
+    assert dump(panel.db().path) == before
+
+
+@pytest.mark.parametrize("background", [False, True])
+def test_draft_does_not_follow_a_reused_number(panel, dialog, background):
+    """帶入之後編號給了別的鍵：重新整理不能把舊草稿放進新條目。"""
+    press(panel, dialog, "把原譯帶入編輯器")
+    assert panel.tw_field.value == "譯23"
+    _rebuild(panel, "b", "Copper Wheel")
+    _refresh(panel, background)
+    before = dump(panel.db().path)
+    assert panel.selected.key == "b"
+    assert (panel.tw_field.value or "") == ""
+    assert not background or "另一個條目" in panel.saved_text.value
+    _press_save(panel)
+    assert dump(panel.db().path) == before
+
+
+@pytest.mark.parametrize("background", [False, True])
+def test_draft_for_a_changed_source_text_needs_a_second_press(
+    panel, dialog, background
+):
+    """同一個條目的原文換掉：草稿保留，但儲存前要對照新原文再確認一次。"""
+    press(panel, dialog, "把原譯帶入編輯器")
+    _rebuild(panel, "a", "Copper Wheel")
+    _refresh(panel, background)
+    before = dump(panel.db().path)
+    assert panel.src_text.value == "Copper Wheel"
+    assert panel.tw_field.value == "譯23"
+    _press_save(panel)
+    assert "再按一次" in panel.saved_text.value
+    assert dump(panel.db().path) == before
+    _press_save(panel)
+    assert state(panel.db(), panel.selected.id).zh_tw == "譯23"
+
+
+@pytest.mark.parametrize("background", [False, True])
+def test_draft_survives_an_ordinary_refresh(panel, dialog, background):
+    press(panel, dialog, "把原譯帶入編輯器")
+    _refresh(panel, background)
+    assert panel.tw_field.value == "譯23"
+    _press_save(panel)
+    assert state(panel.db(), panel.selected.id).zh_tw == "譯23"
+
+
 def test_confirm_after_closing_does_nothing(panel, dialog):
     before = dump(panel.db().path)
     press(panel, dialog, "回到操作前…")

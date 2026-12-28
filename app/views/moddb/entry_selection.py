@@ -83,7 +83,7 @@ def select_entry(panel, entry_id: int | None) -> None:
 
 def text_to_show(panel, row: EntryRow) -> str:
     """選取 ``row`` 後編輯框會顯示的內容（草稿 > 機翻預填 > 生效譯文）。"""
-    draft = panel._editor_drafts.get(row.id)
+    draft = panel._editor_drafts.get(row)
     if draft is not None:
         return draft if draft.strip() else ""
     machine = panel.drafts.get(row.id) if not row.zh_tw else None

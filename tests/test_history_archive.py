@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import re
 import sqlite3
 import subprocess
 import sys
@@ -600,15 +599,13 @@ def _content(db):
     content = {}
     for table in tables:
         rows = _rows(db._conn, f"SELECT * FROM {table}")
+        for row in rows:
+            # 優先序紀錄的時間存在 JSON 裡；不排除的話兩份資料庫跨過一秒就不同
+            if table == "meta" and row["key"] == "priority_log":
+                log = json.loads(row["value"])
+                row["value"] = [{k: v for k, v in e.items() if k != "at"} for e in log]
         content[table] = sorted(
-            # meta 的值是 JSON，裡面的時間也要遮掉，否則兩份資料庫跨過一秒就不同
-            re.sub(
-                r"\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d",
-                "<時間>",
-                json.dumps(
-                    {k: v for k, v in row.items() if k not in clock}, default=str
-                ),
-            )
+            json.dumps({k: v for k, v in row.items() if k not in clock}, default=str)
             for row in rows
             if row.get("key") != "history_archive"
         )

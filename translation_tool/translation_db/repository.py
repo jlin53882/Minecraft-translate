@@ -4795,10 +4795,12 @@ class TranslationDB(
         actor: str = "",
         propagate: bool = True,
         identity: tuple[str, ...] | None = None,
+        en_us: str | None = None,
     ) -> list[Impact]:
         """儲存新譯文為人工未審核；文字未變時保留原 review 狀態。
 
-        ``identity`` 是（類型、版本、模組、鍵）；編號已經屬於其他條目時丟出例外，不寫入。
+        ``identity`` 是（類型、版本、模組、鍵），``en_us`` 是畫面上的原文；
+        編號已經屬於其他條目，或原文已經不同時丟出例外，不寫入。
         """
         text = new_zh_tw  # 原樣儲存：前後空白、換行、格式碼都不改動
         if not text.strip():
@@ -4807,7 +4809,7 @@ class TranslationDB(
         done: list[Impact] = []
         with self._tx() as conn:
             if identity is not None:
-                check_identity(conn, entry_id, identity)
+                check_identity(conn, entry_id, identity, en_us)
             rows = self._same_content(conn, entry_id)
             ver_self = next((v for eid, v, *_ in rows if eid == entry_id), "")
             candidates = [row for row in rows if propagate or int(row[0]) == entry_id]

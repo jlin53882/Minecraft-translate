@@ -695,7 +695,7 @@ class EntriesPanel(ft.Column):
 
     def _fill_editor_text(self, entry: EntryRow) -> None:
         """輸入框內容：未儲存草稿 > 本次機翻的預填譯文 > 生效譯文。"""
-        editor_draft = self._editor_drafts.get(entry.id)
+        editor_draft = self._editor_drafts.get(entry)
         machine_draft = self.drafts.get(entry.id) if not entry.zh_tw else None
         if editor_draft is not None:
             self.tw_field.value = editor_draft
@@ -885,7 +885,7 @@ class EntriesPanel(ft.Column):
 
     def _reset_input(self) -> None:
         if self.selected is not None:
-            self._editor_drafts.discard(self.selected.id)
+            self._editor_drafts.discard(self.selected)
             self.tw_field.value = self.selected.zh_tw
             self._on_text_replaced()
 
