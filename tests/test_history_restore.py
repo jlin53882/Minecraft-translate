@@ -125,7 +125,7 @@ def test_incomplete_evidence_is_view_only(db, column):
     assert "紀錄缺少" in event.restore_problem(AFTER)
     before = dump(db.path)
     with pytest.raises(HistoryRestoreError, match="紀錄缺少"):
-        db.preview_history_restore(entry_id, event.table, event.row_id, AFTER)
+        db.preview_history_restore(event, AFTER)
     assert dump(db.path) == before
 
 
@@ -152,7 +152,7 @@ def test_unregistered_or_renamed_source_code(db):
     conn.commit()
     event = event_of(db, entry_id, "B")
     with pytest.raises(HistoryRestoreError, match="不在登錄中"):
-        db.preview_history_restore(entry_id, event.table, event.row_id, BEFORE)
+        db.preview_history_restore(event, BEFORE)
 
     def register(name):
         conn.execute(
@@ -162,7 +162,7 @@ def test_unregistered_or_renamed_source_code(db):
         conn.commit()
 
     register("甲來源")
-    preview = db.preview_history_restore(entry_id, event.table, event.row_id, BEFORE)
+    preview = db.preview_history_restore(event, BEFORE)
     assert not preview.problem
     register("乙來源")
     with pytest.raises(HistoryRestoreChanged):
@@ -175,13 +175,11 @@ def test_protected_entry_can_be_previewed_but_not_restored(tmp_path):
     entry_id = scan(db)
     save(db, entry_id, "A", "B")
     event = event_of(db, entry_id, "B")
-    open_preview = db.preview_history_restore(
-        entry_id, event.table, event.row_id, BEFORE
-    )
+    open_preview = db.preview_history_restore(event, BEFORE)
     db.close()
     assert protect(db.path, [entry_id]) == 0
     db = TranslationDB(tmp_path / "a.db")
-    preview = db.preview_history_restore(entry_id, event.table, event.row_id, BEFORE)
+    preview = db.preview_history_restore(event, BEFORE)
     assert "保護清單" in preview.problem
     before = dump(db.path)
     with pytest.raises(HistoryRestoreError, match="保護清單"):
@@ -201,7 +199,7 @@ def test_any_change_after_preview_stops_the_restore(db, change):
     entry_id = scan(db)
     save(db, entry_id, "A", "B")
     event = event_of(db, entry_id, "B")
-    preview = db.preview_history_restore(entry_id, event.table, event.row_id, BEFORE)
+    preview = db.preview_history_restore(event, BEFORE)
     with closing(TranslationDB(db.path)) as other:
         if change == "改掉再改回來":
             save(other, entry_id, "X", "B")
@@ -227,7 +225,7 @@ def test_absent_source_recreated_and_deleted_again_is_noticed(db):
     save(db, entry_id, "A")
     event = event_of(db, entry_id, "A")
     restore(db, entry_id, event, BEFORE)
-    preview = db.preview_history_restore(entry_id, event.table, event.row_id, AFTER)
+    preview = db.preview_history_restore(event, AFTER)
     save(db, entry_id, "A")
     restore(db, entry_id, events(db, entry_id)[0], BEFORE)
     assert state(db, entry_id) == preview.current == ABSENT
@@ -240,7 +238,7 @@ def test_simultaneous_restores_apply_once(db):
     entry_id = scan(db)
     save(db, entry_id, "A", "B")
     event = event_of(db, entry_id, "B")
-    preview = db.preview_history_restore(entry_id, event.table, event.row_id, BEFORE)
+    preview = db.preview_history_restore(event, BEFORE)
     results, barrier = [], threading.Barrier(2)
 
     def work():
@@ -265,7 +263,7 @@ def test_failed_write_leaves_nothing_behind(db):
     entry_id = scan(db)
     save(db, entry_id, "A", "B")
     event = event_of(db, entry_id, "B")
-    preview = db.preview_history_restore(entry_id, event.table, event.row_id, BEFORE)
+    preview = db.preview_history_restore(event, BEFORE)
     before = dump(db.path)
     db._conn.execute(
         "CREATE TEMP TRIGGER fail_restore BEFORE INSERT ON main.history "
@@ -284,7 +282,7 @@ def test_preview_does_not_write(db):
     save(db, entry_id, "A", "B")
     before = dump(db.path)
     event = event_of(db, entry_id, "B")
-    preview = db.preview_history_restore(entry_id, event.table, event.row_id, AFTER)
+    preview = db.preview_history_restore(event, AFTER)
     assert "目前已經是" in preview.problem
     assert dump(db.path) == before
 
@@ -298,12 +296,22 @@ def test_without_archive_refuses_when_history_would_be_lost(db):
     restore(db, entry_id, event_of(db, entry_id, "B"), BEFORE)
     save(db, entry_id, "C", "D")
     event = event_of(db, entry_id, "D")
-    preview = db.preview_history_restore(entry_id, event.table, event.row_id, BEFORE)
+    preview = db.preview_history_restore(event, BEFORE)
     assert "沒有啟用歷史封存" in preview.problem
     before = dump(db.path)
     with pytest.raises(HistoryRestoreError, match="沒有啟用歷史封存"):
         db.apply_history_restore(preview)
     assert dump(db.path) == before
+
+
+def test_broken_archive_blocks_the_restore_in_the_preview(db):
+    """封存觸發器不見：預覽就說明不能回復，不等到寫入才失敗。"""
+    entry_id = scan(db)
+    save(db, entry_id, "A", "B")
+    db._conn.execute("DROP TRIGGER history_archive_row")
+    db._conn.commit()
+    preview = db.preview_history_restore(event_of(db, entry_id, "B"), BEFORE)
+    assert "歷史封存異常" in preview.problem
 
 
 def test_simplified_text_is_never_deleted(db):
@@ -313,7 +321,7 @@ def test_simplified_text_is_never_deleted(db):
     db._conn.execute("UPDATE translation SET zh_cn='简' WHERE source=?", (SRC_MANUAL,))
     db._conn.commit()
     event = event_of(db, entry_id, "A")
-    preview = db.preview_history_restore(entry_id, event.table, event.row_id, BEFORE)
+    preview = db.preview_history_restore(event, BEFORE)
     assert "簡中" in preview.problem
 
 

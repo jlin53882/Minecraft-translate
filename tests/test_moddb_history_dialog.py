@@ -11,7 +11,8 @@ from app.views.moddb import background_read, entries_panel, history_dialog
 from tests.conftest import mock_page
 from tests.entry_protection_support import dump
 from tests.history_restore_support import VERSION, event_of, save, scan, state
-from translation_tool.translation_db import TranslationDB
+from translation_tool.translation_db import KIND_LANG, ScanItem, TranslationDB
+from translation_tool.translation_db.variant_edits import ExpectedState, VariantTarget
 
 
 def walk(control):
@@ -177,6 +178,73 @@ def test_result_after_closing_is_dropped(panel, monkeypatch):
     waiting.pop()()
     assert controller.events.controls == []
     assert background_read.run_read is not later
+
+
+def _save_other_text(db):
+    """同一個條目多一份其他原文，並各留一筆現行歷史。"""
+    db.ingest(VERSION, [ScanItem(KIND_LANG, "foo", "a", "Draw Layer")])
+    ((row,), _total) = db.list_variants(VERSION)
+    target = VariantTarget(
+        row.variant_id, row.mc_version, row.kind, row.mod_id, row.key, row.en_us
+    )
+    db.save_variant_translation(target, "圖層", ExpectedState())
+    for table in ("history", "history_archive"):  # 讓其他原文的紀錄排在第一頁
+        db._conn.execute(f"UPDATE {table} SET at='2026-01-01 00:00:00'")
+    db._conn.commit()
+
+
+@pytest.mark.parametrize("deleted", [False, True])
+def test_other_texts_are_listed_with_the_entry_history(panel, deleted):
+    """其他原文的歷史欄位不同；現行與封存的都要和主條目的紀錄一起顯示，而且只能查看。"""
+    db = panel.db()
+    _save_other_text(db)
+    if deleted:
+        db._conn.execute("DELETE FROM entry_variant")
+        db._conn.commit()
+    press(panel, panel.history_col, "查看完整歷史")
+    shown = panel.shown[-1]
+    content = texts(shown)
+    assert "符合 26 筆" in content and "圖層" in content and "譯24" in content
+    assert "其他原文的歷史只提供查看" in content
+    assert ("其他原文被刪除" in content) == deleted
+    press(panel, shown, "關閉")
+    assert panel.shown == []
+
+
+def test_dialog_stays_usable_when_a_page_cannot_be_drawn(panel, dialog, monkeypatch):
+    def broken(*_args):
+        raise KeyError("壞掉的紀錄")
+
+    monkeypatch.setattr(history_dialog, "event_card", broken)
+    with pytest.raises(KeyError):
+        press(panel, dialog, "查詢")
+    assert not buttons(dialog, "關閉")[0].disabled
+
+
+def test_reused_entry_number_is_refused(panel, dialog):
+    """視窗開著時條目被刪、編號給了別的條目：不預覽、不寫入，也不顯示別人的歷史。"""
+    db, entry_id = panel.db(), panel.selected.id
+    db._conn.execute("DELETE FROM entry")
+    db._conn.commit()
+    db.ingest("1.20.1", [ScanItem(KIND_LANG, "other", "other.key", "Iron Gear")])
+    save(db, entry_id, "譯0")
+    before = dump(db.path)
+    press(panel, dialog, "回到操作前…")
+    assert "重新載入歷史" in texts(dialog)
+    assert not buttons(dialog, "確認回復")[0].visible
+    press(panel, dialog, "查詢")
+    assert "其他條目" in texts(dialog)
+    assert dump(db.path) == before
+
+
+def test_confirm_after_closing_does_nothing(panel, dialog):
+    before = dump(panel.db().path)
+    press(panel, dialog, "回到操作前…")
+    confirm = buttons(dialog, "確認回復")[0]
+    press(panel, dialog, "關閉")
+    confirm.on_click(None)
+    panel._page._run_all_tasks()
+    assert dump(panel.db().path) == before
 
 
 def test_archive_missing_is_not_presented_as_complete(panel):

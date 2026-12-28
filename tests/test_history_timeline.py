@@ -33,6 +33,15 @@ BASE = {
     "prev_revision": 1,
     "new_revision": 2,
 }
+MANUAL_UNMARK = {"action": "review_unmark", "source_id": 6}
+REVERT_TO_ABSENT = {
+    "action": "revert",
+    "source_id": 6,
+    "new_zh_tw": "",
+    "new_checker": None,
+    "new_review_status": None,
+    "new_revision": None,
+}
 
 
 @pytest.fixture
@@ -56,17 +65,25 @@ def _entry(db, key):
         ({"action": "review_clear", "source_id": 3}, "生效", "新"),
         ({"action": "quality_repair", "source_id": 3}, "生效", "新"),
         ({"action": "revert", "source_id": 3}, "生效", "新"),
+        (REVERT_TO_ABSENT, "生效", ""),
+        # 譯文有值而其他欄位空白是紀錄不完整，不能當成刪除
+        (REVERT_TO_ABSENT | {"new_zh_tw": "新"}, "生效", None),
+        # 還原特殊字元修復而刪除修正列時，新譯文記的是修復前的文字
         (
-            {
-                "action": "revert",
-                "source_id": 6,
-                "new_checker": None,
-                "new_review_status": None,
-                "new_revision": None,
-            },
+            REVERT_TO_ABSENT | {"source_id": 7, "new_zh_tw": "新", "new_checker": ""},
             "生效",
             "",
         ),
+        # 直接改寫既有的修正列；AI 重翻的 old_zh_tw 則是原 AI 譯文，不能代替
+        ({"action": "quality_repair", "source_id": 7}, "生效", "新"),
+        ({"action": "quality_repair_review", "source_id": 7}, "生效", "新"),
+        ({"action": "ai_retranslate", "source_id": 7}, None, "新"),
+        (
+            MANUAL_UNMARK | {"prev_review_status": "legacy_unknown"},
+            None,
+            "新",
+        ),
+        (MANUAL_UNMARK | {"prev_review_status": "reviewed"}, "舊", "新"),
         ({"action": "revert"}, None, None),  # 沒有寫明來源
         ({"action": "review_migrate", "source_id": 6}, None, None),
         ({"action": "將來的操作", "source_id": 6}, None, None),

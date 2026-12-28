@@ -81,17 +81,28 @@ def _before(row: Mapping[str, Any], source: int) -> tuple[SourceState | None, st
         text = row["prev_manual"]
     elif source == SRC_AI_REPAIR and action in _REPAIRS:
         text = row["repair_prev_zh_tw"]
+        if text is None and revision is not None and action != "ai_retranslate":
+            text = row["old_zh_tw"]  # 直接改寫既有的修正列；AI 重翻記的則是原 AI 譯文
     if revision is None and row["new_revision"] is not None:
         if action in _ROW_WRITES or action in _REVERTS:
-            absent = checker is None and (action in _REVERTS or text is None)
+            absent = checker is None and not text
+            if action in _ROW_WRITES:
+                absent = absent and text is None
         else:
             absent = source == SRC_AI_REPAIR and text is None
         if absent:
             return ABSENT, ""
     status = row["prev_review_status"]
     if action == "review_unmark" and status == "legacy_unknown":
-        status = None  # 解除審核時記的是畫面上的狀態，譯文列本身沒有值
+        return None, "紀錄分不出審核狀態原本是空白還是舊版標記"
     return _recorded(text, checker, status, revision)
+
+
+def _records_deletion(row: Mapping[str, Any]) -> bool:
+    """還原時刪掉來源列的寫法；譯文有值而校驗者空缺是紀錄不完整，不是刪除。"""
+    if row["source_id"] == SRC_AI_REPAIR and row["new_checker"] == "":
+        return True  # 還原特殊字元修復時，新譯文仍記著修復前的文字
+    return row["new_checker"] is None and not row["new_zh_tw"]
 
 
 def _after(row: Mapping[str, Any]) -> tuple[SourceState | None, str]:
@@ -99,8 +110,8 @@ def _after(row: Mapping[str, Any]) -> tuple[SourceState | None, str]:
         row["action"] in _REVERTS
         and row["new_revision"] is None
         and row["prev_revision"] is not None
-        and not row["new_checker"]
         and not row["new_review_status"]
+        and _records_deletion(row)
     ):
         return ABSENT, ""
     return _recorded(

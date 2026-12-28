@@ -42,6 +42,7 @@ class HistoryDialog:
         self._page = panel._page
         self._db = panel.db()
         self._entry = panel.selected
+        self._identity = _identity(panel.selected)
         self._catalog = source_catalog_for(self._db)
         self._sources: tuple[int, ...] = ()
         self._offset = 0
@@ -198,6 +199,7 @@ class HistoryDialog:
                 offset=offset,
                 limit=PAGE_SIZE,
                 merge_copies=merge_copies,
+                identity=self._identity,
             ),
             self._show_page,
         )
@@ -213,11 +215,13 @@ class HistoryDialog:
             if self._closed or generation != self._generation:
                 return
             self._busy = False
-            if error is None:
-                show(value)
-            else:
-                self._read_failed(name, error)
-            self._redraw()
+            try:
+                if error is None:
+                    show(value)
+                else:
+                    self._read_failed(name, error)
+            finally:  # 內容組不出來時，關閉與查詢仍要能按
+                self._redraw()
 
         self._redraw()
         if not run_read(self._page, work, apply, name=name, owner=OWNER):
@@ -259,15 +263,13 @@ class HistoryDialog:
 
     # ------------------------------------------------------------------ 回復
     def _start_preview(self, event: HistoryEvent, side: str) -> None:
-        if self._busy:
+        if self._busy or self._closed:
             return
         self.notice.visible = False
         self._read(
             "預覽歷史回復",
             "正在預覽…",
-            lambda: self._db.preview_history_restore(
-                self._entry.id, event.table, event.row_id, side
-            ),
+            lambda: self._db.preview_history_restore(event, side),
             self._show_preview,
         )
 
@@ -281,7 +283,7 @@ class HistoryDialog:
 
     def _confirm(self, _e=None) -> None:
         preview = self._preview
-        if preview is None or preview.problem or self._busy:
+        if preview is None or preview.problem or self._busy or self._closed:
             return
         self._busy = True
         self._redraw()
@@ -292,15 +294,15 @@ class HistoryDialog:
             name="歷史回復",
             owner=OWNER,
             label="歷史回復結果",
-            on_failure=self._write_ended,
+            on_failure=self._release,
         )
         if not launched:
-            self._write_ended()
+            self._release()
             self._tell("歷史回復無法啟動，或應用程式正在關閉。", C.GOLD)
 
-    def _write_ended(self) -> None:
+    def _release(self) -> None:
+        """結果送不回畫面時只收回忙碌狀態；可能在背景執行緒呼叫，不更新控制項。"""
         self._busy = False
-        self._redraw()
 
     def _restored(self, _result, error: BaseException | None) -> None:
         self._busy = False
@@ -323,8 +325,15 @@ class HistoryDialog:
 
     # ------------------------------------------------------------------ 其他
     def _to_editor(self, text: str) -> None:
+        if self._closed:
+            return
         selected = self._panel.selected
-        if selected is None or selected.id != self._entry.id:
+        if (
+            selected is None
+            or selected.id != self._entry.id
+            or _identity(selected) != self._identity
+            or self._panel.db() is not self._db
+        ):
             self._tell("編輯區已經換成其他條目，沒有帶入。", C.GOLD)
             return
         self._close()
@@ -332,11 +341,16 @@ class HistoryDialog:
 
     def _close(self, _e=None) -> None:
         if not self._closed:
-            self._closed = True
+            self._dismissed()
             self._page.pop_dialog()
 
     def _dismissed(self, _e=None) -> None:
         self._closed = True
+        self._preview = None
+
+
+def _identity(entry) -> tuple[str, ...]:
+    return entry.kind, entry.mc_version, entry.mod_id, entry.key
 
 
 def open_history(panel) -> None:

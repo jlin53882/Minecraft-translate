@@ -114,6 +114,15 @@ def _header(event: HistoryEvent, catalog) -> ft.Control:
     )
 
 
+def _review_states(event: HistoryEvent) -> list[tuple[str | None, str | None]]:
+    """操作前後的（審核狀態, 校驗者）；其他原文的歷史用不同的欄位名稱。"""
+    old = "old" if event.is_variant else "prev"
+    return [
+        (event.raw[f"{side}_review_status"], event.raw[f"{side}_checker"])
+        for side in (old, "new")
+    ]
+
+
 def _details(event: HistoryEvent) -> list[ft.Control]:
     raw = event.raw
     lines = []
@@ -123,8 +132,7 @@ def _details(event: HistoryEvent) -> list[ft.Control]:
     if old:
         lines.append(_line("原譯：", old, new))
     lines.append(_line("新譯：", new, old or None))
-    old_state = raw["prev_review_status"], raw["prev_checker"]
-    new_state = raw["new_review_status"], raw["new_checker"]
+    old_state, new_state = _review_states(event)
     if old_state != new_state:
         lines.append(
             kit.hint_text(
@@ -132,7 +140,7 @@ def _details(event: HistoryEvent) -> list[ft.Control]:
             )
         )
     lines.append(kit.hint_text(f"批次 {raw['batch']}"))
-    if raw["note"]:
+    if raw.get("note"):  # 其他原文的歷史沒有備註欄位
         lines.append(kit.hint_text(raw["note"]))
     return lines
 
@@ -269,15 +277,18 @@ def restore_preview(preview: HistoryRestorePreview, catalog) -> ft.Control:
         kit.hint_text(f"目前：{_effective_text(preview.effective_before, catalog)}"),
         kit.hint_text(f"回復後：{_effective_text(preview.effective_after, catalog)}"),
         kit.hint_text(_outcome(preview)),
-        kit.hint_text(
-            "只改這一個來源；其他來源、其他版本與其他原文都不動。"
-            "回復會新增一筆歷史，原本的紀錄都保留。"
-        ),
     ]
     if not preview.target.exists:
         controls.append(kit.hint_text("紀錄證明當時沒有這個來源，回復會刪除它的譯文。"))
     if preview.problem:
         controls.append(kit.hint_text(preview.problem, error=True))
+    else:
+        controls.append(
+            kit.hint_text(
+                "只改這一個來源；其他來源、其他版本與其他原文都不動。"
+                "回復會新增一筆歷史，原本的紀錄都保留。"
+            )
+        )
     return _panel(controls)
 
 

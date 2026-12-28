@@ -43,6 +43,6 @@ def event_of(db, entry_id, text, action="manual"):
 
 
 def restore(db, entry_id, event, side):
-    preview = db.preview_history_restore(entry_id, event.table, event.row_id, side)
+    preview = db.preview_history_restore(event, side)
     db.apply_history_restore(preview, actor="乙")
     return preview

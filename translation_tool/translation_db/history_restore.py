@@ -12,6 +12,7 @@ import sqlite3
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from translation_tool.translation_db.entry_protection import contains as is_listed
 from translation_tool.translation_db.entry_protection import (
@@ -26,6 +27,7 @@ from translation_tool.translation_db.history_archive import status as archive_st
 from translation_tool.translation_db.history_evidence import ABSENT, SourceState
 from translation_tool.translation_db.history_retention import HISTORY_RETENTION_LIMIT
 from translation_tool.translation_db.history_timeline import (
+    IDENTITY,
     HistoryEvent,
     HistoryFilter,
     HistoryPage,
@@ -64,9 +66,7 @@ class EffectiveText:
 class HistoryRestorePreview:
     """``problem`` 有內容時不能套用。"""
 
-    entry_id: int
-    table: str
-    row_id: int
+    event: HistoryEvent
     side: str
     source: int
     current: SourceState
@@ -75,6 +75,10 @@ class HistoryRestorePreview:
     effective_after: EffectiveText | None
     problem: str
     token: str
+
+    @property
+    def entry_id(self) -> int:
+        return self.event.entry.entry_id
 
 
 @dataclass(frozen=True)
@@ -102,13 +106,36 @@ def _translations(conn: sqlite3.Connection, entry_id: int) -> dict[int, _Row]:
     }
 
 
-def _find_event(
-    conn: sqlite3.Connection, entry_id: int, table: str, row_id: int
-) -> HistoryEvent:
-    for event in read_events(conn, entry_id, merge_copies=False):
-        if (event.table, event.row_id) == (table, row_id):
-            return event
-    raise HistoryRestoreChanged("這筆歷史已經移到封存或不存在，請重新載入歷史")
+def _reread(
+    conn: sqlite3.Connection, seen: HistoryEvent
+) -> tuple[HistoryEvent, list[int]]:
+    """重新讀取畫面上看到的那筆紀錄，以及能看出條目被刪除又放回的計數。
+
+    條目編號與歷史編號都會被重複使用，所以條目身分與紀錄的每個欄位都要相同。
+    """
+    events = read_events(conn, seen.entry.entry_id, merge_copies=False)
+    for event in events:
+        if (event.entry, event.table, event.row_id, event.raw) == (
+            seen.entry,
+            seen.table,
+            seen.row_id,
+            seen.raw,
+        ):
+            last = max((e.row_id for e in events if e.archived_at), default=0)
+            return event, [len(events), last]
+    raise HistoryRestoreChanged("這筆歷史已經移到封存、改變或不存在，請重新載入歷史")
+
+
+def _check_identity(
+    conn: sqlite3.Connection, entry_id: int, identity: tuple[str, ...]
+) -> None:
+    row = conn.execute(
+        f"SELECT {', '.join(IDENTITY)} FROM entry WHERE id=?", (entry_id,)
+    ).fetchone()
+    if row is None or tuple(row) != tuple(identity):
+        raise HistoryRestoreChanged(
+            "這個條目已經刪除，或編號已經給其他條目使用。請關閉視窗，重新整理後再選取"
+        )
 
 
 def _is_protected(conn: sqlite3.Connection, path: Path, entry_id: int) -> bool:
@@ -126,6 +153,9 @@ def _problem(
     target: SourceState,
 ) -> str:
     """證據完整但目前不能回復的原因。"""
+    archive = archive_status(conn)
+    if archive.problem:
+        return f"歷史封存異常（{archive.problem}），已停止寫入，所以不能回復"
     if (row.state if row else ABSENT) == target:
         return "目前已經是這個內容，不需要回復"
     if _is_protected(conn, path, entry_id):
@@ -135,8 +165,7 @@ def _problem(
     recorded = conn.execute(
         "SELECT COUNT(*) FROM history WHERE entry_id=?", (entry_id,)
     ).fetchone()[0]
-    archived = archive_status(conn).state == STATE_ENABLED
-    if recorded >= HISTORY_RETENTION_LIMIT and not archived:
+    if recorded >= HISTORY_RETENTION_LIMIT and archive.state != STATE_ENABLED:
         return (
             "這個資料庫沒有啟用歷史封存，再寫入會永久刪除這個條目最舊的紀錄，所以沒有回復。"
             "可以把譯文帶入編輯器，自行決定是否儲存"
@@ -146,7 +175,7 @@ def _problem(
 
 class HistoryRestoreMixin:
     """需要主類別提供 ``_tx``、``_read_transaction``、``_conn``、``path``、``_refresh``、``_stored_priority``、
-    ``_priority_order`` 與 ``_load_source_catalog``。"""
+    ``_priority_order``、``_database_identity`` 與 ``_load_source_catalog``。"""
 
     def history_page(
         self,
@@ -156,9 +185,15 @@ class HistoryRestoreMixin:
         offset: int = 0,
         limit: int = 20,
         merge_copies: bool = True,
+        identity: tuple[str, ...] | None = None,
     ) -> HistoryPage:
-        """條目的完整歷史（現行與封存），新的在前。"""
+        """條目的完整歷史（現行與封存），新的在前。
+
+        ``identity`` 是（類型、版本、模組、鍵）；編號已經屬於其他條目時丟出例外。
+        """
         with self._read_transaction():
+            if identity is not None:
+                _check_identity(self._conn, entry_id, identity)
             return read_page(
                 self._conn,
                 entry_id,
@@ -169,20 +204,18 @@ class HistoryRestoreMixin:
             )
 
     def preview_history_restore(
-        self, entry_id: int, table: str, row_id: int, side: str
+        self, event: HistoryEvent, side: str
     ) -> HistoryRestorePreview:
         """回到這筆紀錄操作前（``before``）或操作後（``after``）的結果；只讀。"""
         with self._read_transaction():
-            return self._restore_plan(self._conn, entry_id, table, row_id, side)
+            return self._restore_plan(self._conn, event, side)
 
     def apply_history_restore(
         self, preview: HistoryRestorePreview, *, actor: str = ""
     ) -> None:
         """套用預覽；資料和預覽時不同就丟出例外，不寫入。"""
         with self._tx(bump_generation_on_noop=False, keep_review=True) as conn:
-            plan = self._restore_plan(
-                conn, preview.entry_id, preview.table, preview.row_id, preview.side
-            )
+            plan = self._restore_plan(conn, preview.event, preview.side)
             if plan.token != preview.token:
                 raise HistoryRestoreChanged(
                     "預覽之後條目、歷史或設定有變動，沒有寫入。請重新預覽"
@@ -195,16 +228,12 @@ class HistoryRestoreMixin:
                 raise HistoryRestoreChanged("回復後的生效譯文和預覽不同，沒有寫入")
 
     def _restore_plan(
-        self,
-        conn: sqlite3.Connection,
-        entry_id: int,
-        table: str,
-        row_id: int,
-        side: str,
+        self, conn: sqlite3.Connection, seen: HistoryEvent, side: str
     ) -> HistoryRestorePreview:
         if side not in (BEFORE, AFTER):
             raise ValueError(f"不支援的回復位置：{side}")
-        event = _find_event(conn, entry_id, table, row_id)
+        event, recorded = _reread(conn, seen)
+        entry_id = event.entry.entry_id
         problem = event.restore_problem(side)
         target = getattr(event.evidence, side)
         source = event.evidence.source
@@ -216,8 +245,10 @@ class HistoryRestoreMixin:
         rows = _translations(conn, entry_id)
         row = rows.get(source)
         priority = self._stored_priority(conn)
-        facts = {
-            "event": [table, row_id, side, event.raw],
+        facts: dict[str, Any] = {
+            "database": self._database_identity(),
+            "recorded": recorded,
+            "event": [event.table, event.row_id, side, event.raw],
             "entry": conn.execute(
                 "SELECT * FROM entry WHERE id=?", (entry_id,)
             ).fetchone(),
@@ -233,9 +264,7 @@ class HistoryRestoreMixin:
             "archive": archive_fingerprint(conn)[1],
         }
         return HistoryRestorePreview(
-            entry_id=entry_id,
-            table=table,
-            row_id=row_id,
+            event=event,
             side=side,
             source=source,
             current=row.state if row else ABSENT,
@@ -305,7 +334,7 @@ def _write(conn: sqlite3.Connection, plan: HistoryRestorePreview, actor: str) ->
             (target.zh_tw, target.checker, target.review_status, *key),
         )
     new = _translations(conn, plan.entry_id).get(plan.source)
-    place = "歷史" if plan.table == "history" else "封存"
+    place = "封存" if plan.event.archived_at else "歷史"
     side = "前" if plan.side == BEFORE else "後"
     conn.execute(
         "INSERT INTO history (entry_id, batch, actor, action, old_zh_tw, new_zh_tw, "
@@ -318,7 +347,7 @@ def _write(conn: sqlite3.Connection, plan: HistoryRestorePreview, actor: str) ->
             actor,
             old.zh_tw if old else "",
             new.zh_tw if new else "",
-            f"回到{place} #{plan.row_id} 操作{side}的內容",
+            f"回到{place} #{plan.event.row_id} 操作{side}的內容",
             old.checker if old else None,
             old.review_status if old else None,
             new.checker if new else None,
