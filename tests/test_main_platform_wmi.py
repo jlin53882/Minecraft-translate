@@ -33,6 +33,7 @@ def test_disabled_queries_fall_back_without_wmi(monkeypatch):
         platform, "_wmi_query", lambda *keys: calls.append(keys), raising=False
     )
     monkeypatch.setattr(platform, "_uname_cache", None)
+    monkeypatch.setattr(platform, "_platform_cache", {})
     expected = {"win32": "Windows", "linux": "Linux", "darwin": "Darwin"}
 
     main.disable_platform_wmi_queries()
