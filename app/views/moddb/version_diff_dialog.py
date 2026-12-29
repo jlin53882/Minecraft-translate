@@ -16,6 +16,7 @@ from app.services_impl.moddb_service import (
     ApplyItem,
     CrossVersionRow,
     QueryCancelled,
+    RevertTicket,
     VersionRef,
     pack_label,
     reference_issues,
@@ -41,6 +42,7 @@ from app.ui.dialogs import (
 from app.ui.page_post import post_to_ui
 from app.ui.snack import show_snack
 from app.ui.update_scope import isolate, update_regions
+from app.views.moddb import entry_writes
 from app.views.moddb.formatting import format_count, kind_label
 from app.views.moddb.result_mod_options import ResultModOptions
 from app.views.moddb.text_compare import compare_chips, text_control
@@ -156,7 +158,7 @@ class VersionDiffDialog:
         version: str | None,
         on_complete,
         *,
-        last_history_id: int | None = None,
+        last_ticket: RevertTicket | None = None,
     ) -> None:
         self.page = page
         self.get_db = get_db
@@ -164,7 +166,7 @@ class VersionDiffDialog:
         self.rows: list[CrossVersionRow] = []
         self.tab = TAB_DIFF
         self.current_page = 1
-        self.last_history_id = last_history_id  # 匯入後自動沿用的批次，可直接復原
+        self.last_ticket = last_ticket  # 匯入後自動沿用的批次，可直接復原
         self.selected: set[int] = set()
         self._confirm_overwrite = False
         self._confirm_row: tuple[int, int] | None = (
@@ -257,7 +259,7 @@ class VersionDiffDialog:
         self.revert_btn = kit.button(
             "復原上一次沿用／套用", "secondary", on_click=self._revert
         )
-        self.revert_btn.visible = self.last_history_id is not None
+        self.revert_btn.visible = self.last_ticket is not None
         self.close_btn = ft.TextButton("關閉", on_click=self._close)
 
     def _set_ref_options(self, versions: list[str]) -> None:
@@ -901,7 +903,7 @@ class VersionDiffDialog:
         if error is not None or result is None:
             show_snack(self.page, f"{name}失敗：{error}；詳情見後台 log", C.RED)
             return
-        self.last_history_id = result.history_id
+        self.last_ticket = result.ticket
         self.revert_btn.visible = bool(result.applied)
         stale = f"、已過期略過 {result.stale} 筆" if result.stale else ""
         blocked = (
@@ -959,18 +961,13 @@ class VersionDiffDialog:
 
     def _revert(self, _e=None) -> None:
         db = self.get_db()
-        if db is None or self._busy or self.last_history_id is None:
+        if db is None or self._busy or self.last_ticket is None:
             return
-        history_id = self.last_history_id
+        ticket = self.last_ticket
         self._set_busy(True, "復原上一次套用…")
 
         def work() -> None:
-            count = error = None
-            try:
-                count = db.revert(history_id)
-            except Exception as exc:  # noqa: BLE001 - worker boundary
-                error = exc
-                log_exception("版本差異審核：復原失敗")
+            count, error = entry_writes.try_revert(db, ticket, "版本差異審核")
             self._post(self._reverted, count, error)
 
         self._launch_write(work, "Mod 資料庫版本差異審核復原")
@@ -978,9 +975,9 @@ class VersionDiffDialog:
     def _reverted(self, count, error) -> None:
         self._set_busy(False)
         if error is not None:
-            show_snack(self.page, f"復原失敗：{error}；詳情見後台 log", C.RED)
+            entry_writes.show_revert_problem(self.page, error, "復原")
             return
-        self.last_history_id = None
+        self.last_ticket = None
         self.revert_btn.visible = False
         show_snack(self.page, f"已復原 {format_count(count)} 筆", C.EM)
         self._after_write()

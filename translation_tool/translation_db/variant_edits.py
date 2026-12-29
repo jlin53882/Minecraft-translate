@@ -324,24 +324,22 @@ def set_review(
 def revert(
     conn: sqlite3.Connection,
     target: VariantTarget,
-    history_id: int,
+    seen: VariantHistoryRow,
     *,
     actor: str = "",
 ) -> int:
     """還原一次操作（同一批次的列一起還原），回傳還原的列數。
 
-    只接受目前可還原的記錄（見 ``revertible_ids``）；連帶退回審核標記的列之後被改過則略過。
+    ``seen`` 是畫面上的那筆記錄；編號會被重複使用，所以內容也要相同。只接受目前可還原的記錄
+    （見 ``revertible_ids``）；連帶退回審核標記的列之後被改過時整批不還原。
     """
     _require_target(conn, target)
     vid = target.variant_id
-    record = conn.execute(
-        "SELECT batch, action FROM variant_history WHERE id=? AND variant_id=?",
-        (history_id, vid),
-    ).fetchone()
-    if record is None or record[1] not in REVERTIBLE_ACTIONS:
-        raise ValueError("這筆記錄無法還原")
-    batch = record[0]
-    if history_id not in revertible_ids(conn, vid, history(conn, vid)):
+    records = history(conn, vid)
+    if seen not in records or seen.action not in REVERTIBLE_ACTIONS:
+        raise ValueError("這筆記錄無法還原，或已經和畫面上的不同")
+    batch = seen.batch
+    if seen.id not in revertible_ids(conn, vid, records):
         raise ValueError("這份譯文之後又有變更，無法還原這筆記錄")
     entries = conn.execute(
         "SELECT id, source, old_zh_tw, old_checker, old_review_status, "
@@ -355,7 +353,7 @@ def revert(
         source = int(entry[1])
         row = current.get(source)
         if row != _Row(source, entry[5], entry[6], entry[7]):
-            continue
+            raise ValueError("同一次操作改過的其他來源之後又有變更，所以沒有還原")
         _write_row(
             conn,
             vid,

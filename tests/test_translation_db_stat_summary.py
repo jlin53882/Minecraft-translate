@@ -187,7 +187,7 @@ def test_bulk_review_and_revert(db):
     result = db.execute_bulk_review(plan, actor="checker")
     assert result.reviewed
     assert_summary_matches(db)
-    assert db.revert_review_batch(result.batch)
+    assert db.revert_update(result.ticket)
     assert_summary_matches(db)
 
 

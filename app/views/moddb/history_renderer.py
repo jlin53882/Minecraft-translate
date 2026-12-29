@@ -17,6 +17,15 @@ from app.views.moddb.history_dialog import open_history
 from app.views.moddb.history_events import action_label
 from app.views.moddb.text_compare import text_control
 
+_REVERT_LABELS = {
+    "manual": "還原這次更新",
+    "review": "還原這次更新",
+    "review_unmark": "還原這次更新",
+    "quality_repair": "還原這次修復",
+    "quality_repair_review": "還原這次修復",
+    "batch_replace": "整批還原這次取代",
+}
+
 
 def render_history(panel, *, catalog=None) -> None:
     detail = panel.detail
@@ -112,32 +121,22 @@ def _append_history_details(controls, panel, event) -> None:
                 selectable=True,
             )
         )
-    if event.action in (
-        "manual",
-        "review",
-        "review_unmark",
-        "quality_repair",
-        "quality_repair_review",
-    ):
-        controls.append(
-            kit.button(
-                "還原這次修復"
-                if event.action in ("quality_repair", "quality_repair_review")
-                else "還原這次更新",
-                "ghost",
-                size="sm",
-                on_click=lambda _e, history_id=event.id: panel._revert(history_id),
-            )
+    label = _REVERT_LABELS.get(event.action)
+    ticket = panel.detail.revert_tickets.get(event.id)
+    if label is None or ticket is None:
+        return
+    records = ticket.batch_size[0]
+    controls.append(
+        kit.button(
+            label,
+            "ghost",
+            size="sm",
+            tooltip=f"同一次操作的 {records:,} 筆記錄會一起還原"
+            if records > 1
+            else None,
+            on_click=lambda _e: panel._revert(ticket),
         )
-    elif event.action == "batch_replace":
-        controls.append(
-            kit.button(
-                "整批還原這次取代",
-                "ghost",
-                size="sm",
-                on_click=lambda _e, batch=event.batch: panel._revert_batch(batch),
-            )
-        )
+    )
 
 
 def _translation_row(row, catalog, history) -> ft.Control:

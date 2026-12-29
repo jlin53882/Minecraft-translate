@@ -56,6 +56,7 @@ from translation_tool.translation_db import (
     EntryFilter,
     EntryRow,
     QualityFilter,
+    RevertTicket,
     ReviewPreviewItem,
     SmartReviewCandidate,
     SmartReviewRunResult,
@@ -83,6 +84,7 @@ from translation_tool.translation_db.cross_version_review import (
     target_issues,
 )
 from translation_tool.translation_db.db_status import quick_write_problem
+from translation_tool.translation_db.history_revert import RevertChanged
 from translation_tool.translation_db.models import QUALITY_TOKEN_CATEGORIES
 from translation_tool.translation_db.quality import token_issues, whitespace_note
 from translation_tool.translation_db.query_interrupt import (
@@ -164,6 +166,8 @@ __all__ = [
     "EntryRow",
     "QualityFilter",
     "QueryCancelled",
+    "RevertChanged",
+    "RevertTicket",
     "ReviewPreviewItem",
     "SameTextApplyItem",
     "SameTextApplyResult",
@@ -482,7 +486,7 @@ def _reuse_reviewed_after_scan(session, db, options, report) -> None:
     report.reuse_source_changed = result.source_changed
     report.reuse_quality_blocked = result.quality_blocked
     report.reuse_jar_english = result.jar_english
-    report.reuse_history_id = result.history_id
+    report.reuse_ticket = result.ticket
     session.set_summary(report.as_dict())
     if (
         result.applied

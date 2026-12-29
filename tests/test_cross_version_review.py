@@ -160,7 +160,7 @@ def test_reuse_is_undoable(db):
     _seed_reviewed(db)
     ids = _import(db, "26.1", [_item("k", "Bright", "明亮")])
     result = db.reuse_reviewed_translations("26.1", entry_ids=ids)
-    assert db.revert(result.history_id) == 1
+    assert db.revert_update(result.ticket) == 1
     row = _entry(db, "26.1", "k")
     assert row.zh_tw == "明亮" and row.source == SRC_JAR_TW
 
@@ -185,7 +185,7 @@ def test_reuse_keeps_the_targets_own_translation_even_with_the_same_source(
     assert rows[SRC_CROSS_VERSION] == ("亮色", "reviewed")
     effective = _entry(db, "26.1", "k")
     assert (effective.zh_tw, effective.source) == ("亮色", SRC_CROSS_VERSION)
-    assert db.revert(result.history_id) == 1
+    assert db.revert_update(result.ticket) == 1
     assert SRC_CROSS_VERSION not in _translation_rows(db, "26.1", "k")
     assert _entry(db, "26.1", "k").zh_tw == "明亮"
 
@@ -238,7 +238,7 @@ def test_apply_reference_and_stale_guard(db):
     result = db.apply_cross_version_references([_apply_item(row)])
     assert result.applied == 1
     assert _entry(db, "26.1", "k").zh_tw == "亮色"
-    assert db.revert(result.history_id) == 1
+    assert db.revert_update(result.ticket) == 1
     assert _entry(db, "26.1", "k").zh_tw == "明亮"
 
 
@@ -372,8 +372,8 @@ def test_scan_service_helper_reuses_and_reports(db):
     assert report.reuse_applied == 1
     assert summaries[-1]["reuse_applied"] == 1
     # 自動沿用的歷史編號帶進摘要，之後可從對話框直接復原
-    assert summaries[-1]["reuse_history_id"] == report.reuse_history_id is not None
-    assert db.revert(report.reuse_history_id) == 1
+    assert summaries[-1]["reuse_ticket"] == report.reuse_ticket is not None
+    assert db.revert_update(report.reuse_ticket) == 1
     assert _entry(db, "26.1", "k").zh_tw == "明亮"
 
     off = ScanReport(version="26.1")
@@ -406,7 +406,7 @@ def test_apply_replaces_a_reviewed_target_whatever_the_sources(
     assert result.applied == 1
     assert (after.zh_tw, after.review_status) == ("亮色", "reviewed")
     assert db.list_cross_version_differences("1.20.1", ref_version="1.21.1") == []
-    assert db.revert(result.history_id) == 1
+    assert db.revert_update(result.ticket) == 1
     assert _entry(db, "1.20.1", "k").zh_tw == "明亮"
 
 
@@ -498,7 +498,7 @@ def test_legacy_manual_target_is_treated_as_a_reviewed_target(db):
     result = db.apply_cross_version_references([_apply_item(row)])
     after = _entry(db, "26.1", "k")
     assert (result.applied, after.zh_tw, after.review_status) == (1, "亮色", "reviewed")
-    assert db.revert(result.history_id) == 1
+    assert db.revert_update(result.ticket) == 1
     restored = _entry(db, "26.1", "k")
     assert (restored.zh_tw, restored.review_status) == ("明亮", "legacy_unknown")
 

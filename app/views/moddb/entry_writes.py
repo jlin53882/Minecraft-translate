@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-import sqlite3
 from collections.abc import Callable
 from typing import Any
 
@@ -14,6 +13,7 @@ from app.services_impl.moddb_format_diff_service import (
     analyze_format_diagnostics,
     compare_source_pair,
 )
+from app.services_impl.moddb_service import RevertChanged, RevertTicket
 from app.tasks.operation_registry import (
     CancellationPolicy,
     CommitPolicy,
@@ -26,7 +26,7 @@ from app.ui.page_post import has_background_scheduler, post_to_ui
 from app.ui.snack import show_snack
 from app.ui.update_scope import update_regions
 from app.views.moddb.editor_save_state import shadowed_versions, shadowing_source
-from translation_tool.utils.log_unit import log_exception, log_info
+from translation_tool.utils.log_unit import log_exception, log_info, log_warning
 
 ACTOR = "使用者"
 
@@ -234,65 +234,47 @@ def save_entry(panel) -> None:
 
 
 # ---------------------------------------------------------------- 還原
-def revert_history(panel, history_id: int) -> None:
+def show_revert_problem(page, error: BaseException, action: str) -> None:
+    """還原沒有執行的原因：資料和畫面上的不同時照原文說明，其他錯誤請使用者看後台記錄。"""
+    if isinstance(error, RevertChanged):
+        log_warning(str(error))
+        show_snack(page, str(error), C.GOLD)
+        return
+    show_snack(page, f"{action}失敗：{error}；詳情見後台 log", C.RED)
+
+
+def try_revert(db, ticket: RevertTicket, name: str) -> tuple[int | None, Any]:
+    """在 worker 還原 ``ticket`` 的整個批次，回傳（還原筆數, 錯誤）；``name`` 是後台記錄用的操作名稱。"""
+    try:
+        return db.revert_update(ticket), None
+    except RevertChanged as exc:  # 沒有寫入，原因直接給使用者看
+        return None, exc
+    except Exception as exc:  # noqa: BLE001 - worker 邊界：交給畫面顯示
+        log_exception(f"{name}：還原失敗，batch={ticket}")
+        return None, exc
+
+
+def revert_update(panel, ticket: RevertTicket) -> None:
+    """還原記錄卡上的那一次更新（含同一批次的其他條目）；``ticket`` 是顯示記錄時取得的。"""
     db = panel.db()
     if db is None:
         return
     update_regions(panel.history_card)
 
-    def apply(count, error) -> None:
+    def apply(value, launch_error) -> None:
+        count, error = value if value is not None else (None, launch_error)
         if error is not None:
-            if isinstance(error, sqlite3.Error):
-                log_exception(f"Mod 資料庫還原失敗：history_id={history_id}")
-                show_snack(
-                    panel._page,
-                    f"還原失敗（資料庫錯誤：{error}）；詳情見後台 log",
-                    C.RED,
-                )
-                return
-            raise error
-        log_info(f"Mod 資料庫還原：history_id={history_id}，還原 {count} 筆")
+            show_revert_problem(panel._page, error, "還原")
+            return
+        log_info(f"Mod 資料庫還原：batch={ticket}，還原 {count} 筆")
         after_data_change(panel)  # 先交出背景重載請求，再顯示提示
-        show_snack(
-            panel._page,
-            f"已還原 {count} 筆" if count else "沒有可還原的內容（之後已被再次修改）",
-            C.EM if count else C.GOLD,
-        )
+        show_snack(panel._page, f"已還原 {count:,} 筆", C.EM)
 
     run_write(
         panel._page,
-        lambda: db.revert(history_id),
+        lambda: try_revert(db, ticket, "Mod 資料庫"),
         apply,
         name="Mod 資料庫還原",
         owner="moddb-revert",
         label="Mod 資料庫還原結果",
-    )
-
-
-def revert_batch(panel, batch_id: str) -> None:
-    db = panel.db()
-    if db is None:
-        return
-
-    def apply(result, error) -> None:
-        if error is not None:
-            if isinstance(error, sqlite3.Error):
-                log_exception(f"Mod 資料庫批次取代還原失敗：batch={batch_id}")
-                show_snack(panel._page, f"整批還原失敗（資料庫錯誤：{error}）", C.RED)
-                return
-            raise error
-        show_snack(
-            panel._page,
-            f"已還原 {result.reverted:,} 筆；因後續修改略過 {result.skipped:,} 筆。",
-            C.EM if result.reverted else C.GOLD,
-        )
-        after_data_change(panel)
-
-    run_write(
-        panel._page,
-        lambda: db.revert_batch_replace(batch_id),
-        apply,
-        name="Mod 資料庫批次取代還原",
-        owner="moddb-revert-batch",
-        label="Mod 資料庫批次還原結果",
     )

@@ -18,6 +18,7 @@ from app.services_impl.moddb_source_service import source_label, source_tone
 from app.services_impl.moddb_variants_service import (
     SRC_MANUAL,
     ExpectedState,
+    VariantHistoryRow,
     VariantTarget,
 )
 from app.ui import design, kit
@@ -51,7 +52,7 @@ class EditorActions:
     review: Callable[[bool], None]
     adopt: Callable[[], None]
     delete: Callable[[], None]
-    revert: Callable[[int], None]
+    revert: Callable[[VariantHistoryRow, str], None]
     step: Callable[[int], None]
 
 

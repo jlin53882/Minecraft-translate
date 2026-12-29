@@ -83,7 +83,9 @@ class VariantsPanel(ft.Column):
             review=lambda reviewed: variant_actions.review(self, reviewed),
             adopt=lambda: self._adopt(self.editor.row),
             delete=lambda: variant_actions.confirm_delete(self),
-            revert=lambda hid: variant_actions.revert(self, hid),
+            revert=lambda record, database: variant_actions.revert(
+                self, record, database
+            ),
             step=self._step,
         )
 

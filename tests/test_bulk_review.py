@@ -200,7 +200,7 @@ def test_sync_replaces_other_versions_and_is_reverted_as_one_batch(db):
         assert row.zh_tw == "鋼" and row.review_status == "reviewed"
         assert row.source == SRC_JAR_TW
 
-    assert db.revert_review_batch(result.batch) == 3
+    assert db.revert_update(result.ticket) == 3
     assert _entry(db, "1.20.1", "k").zh_tw == "鋼鐵"
     assert _entry(db, "1.20.1", "k").review_status == "unreviewed"
 
@@ -669,7 +669,7 @@ def test_dialog_revert_shows_busy_text_and_disables_buttons(db, monkeypatch):
     from tests.conftest import mock_page
 
     dialog = module.BulkReviewDialog(mock_page(), lambda: db, "1.21.1", None)
-    dialog.result = type("R", (), {"batch": "b"})()
+    dialog.result = type("R", (), {"batch": "b", "ticket": object()})()
     monkeypatch.setattr(module, "launch_page_operation", lambda *a, **k: True)
 
     dialog._revert()

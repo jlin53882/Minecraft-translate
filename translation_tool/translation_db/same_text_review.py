@@ -47,6 +47,7 @@ from .content_identity import (
     pack_scope_of,
     same_text_kinds,
 )
+from .models import RevertTicket
 from .quality import translation_issues
 from .query_interrupt import QueryCancelled
 from .schema import SAME_TEXT_CHECKER, SRC_MANUAL
@@ -196,7 +197,7 @@ class SameTextApplyResult:
     quality_blocked: int = 0  # 統一譯文的特殊字元與目標原文不一致，未寫入
     duplicates: int = 0  # 同一批內重複的條目（只套用第一筆）
     stale: int = 0  # 套用時畫面資料已過期而略過
-    history_id: int | None = None  # 任一筆歷史編號，可傳給 ``TranslationDB.revert``
+    ticket: RevertTicket | None = None  # 整批還原的憑據；沒有寫入時為 None
     entry_ids: list[int] = field(default_factory=list)
 
 
@@ -780,8 +781,8 @@ def _write_canonical(
     item: SameTextApplyItem,
     batch: str,
     actor: str,
-) -> int:
-    """把統一譯文以已審核狀態寫入目標條目，回傳歷史編號。
+) -> None:
+    """把統一譯文以已審核狀態寫入目標條目，並記錄歷史。
 
     目標尚未審核：寫入 ``SRC_MANUAL`` 列（已審核列贏過未審核列）。目標已經是已審核：
     改寫目標目前生效的那一列，否則新列與目標列同為已審核，誰生效取決於來源優先序，
@@ -808,7 +809,7 @@ def _write_canonical(
         "SELECT checker, revision FROM translation WHERE entry_id=? AND source=?",
         (item.entry_id, target_source),
     ).fetchone()
-    cur = conn.execute(
+    conn.execute(
         "INSERT INTO history (entry_id, batch, actor, action, old_zh_tw, new_zh_tw, "
         "prev_manual, note, prev_checker, prev_review_status, new_checker, "
         "new_review_status, prev_revision, new_revision, source_id) "
@@ -831,7 +832,6 @@ def _write_canonical(
             target_source,
         ),
     )
-    return int(cur.lastrowid or 0)
 
 
 def apply_canonical(
@@ -865,11 +865,12 @@ def apply_canonical(
             elif outcome == "quality":
                 result.quality_blocked += 1
             else:
-                hid = _write_canonical(conn, item, batch, actor)
+                _write_canonical(conn, item, batch, actor)
                 result.applied += 1
                 result.entry_ids.append(item.entry_id)
-                result.history_id = result.history_id or hid
+
         db._refresh(conn, result.entry_ids)
+        result.ticket = db._batch_ticket(conn, batch)
     return result
 
 

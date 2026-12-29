@@ -28,10 +28,12 @@ class VariantDetail:
     history: list[VariantHistoryRow]
     revertible: set[int]
     suggestions: list[VariantSuggestion]
+    database: str  # 讀取時的資料庫，還原記錄時核對
 
 
 class VariantEditsMixin:
-    """需要主類別提供 ``_tx``、``_lock``、``_conn``、``_stored_priority``、``_priority_parts``。"""
+    """需要主類別提供 ``_tx``、``_lock``、``_conn``、``_stored_priority``、``_priority_parts``、
+    ``_database_identity``。"""
 
     def variant_detail(self, variant_id: int) -> VariantDetail:
         """一份其他原文的操作記錄與參考譯文（只讀）。"""
@@ -42,6 +44,7 @@ class VariantEditsMixin:
                 records,
                 revertible_ids(self._conn, variant_id, records),
                 suggestions(self._conn, variant_id, group, rank),
+                self._database_identity(),
             )
 
     def save_variant_translation(
@@ -78,11 +81,18 @@ class VariantEditsMixin:
             set_review(conn, target, reviewed, expected, group, rank, actor=actor)
 
     def revert_variant_history(
-        self, target: VariantTarget, history_id: int, *, actor: str = ""
+        self,
+        target: VariantTarget,
+        record: VariantHistoryRow,
+        database: str,
+        *,
+        actor: str = "",
     ) -> int:
-        """還原其他原文的一次操作，回傳還原的列數。"""
+        """還原其他原文的一次操作，回傳還原的列數；``record`` 與 ``database`` 取自 ``VariantDetail``。"""
         with self._tx(bump_generation_on_noop=False) as conn:
-            return revert(conn, target, history_id, actor=actor)
+            if self._database_identity() != database:
+                raise ValueError("資料庫已經切換或更換，沒有還原。請重新整理後再操作")
+            return revert(conn, target, record, actor=actor)
 
     def delete_variant(self, target: VariantTarget) -> None:
         """刪除一份其他原文（含譯文與記錄；之後掃描到同一段原文會重新登記）。"""

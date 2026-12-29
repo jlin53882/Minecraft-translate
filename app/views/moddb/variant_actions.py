@@ -68,8 +68,8 @@ def review(panel, reviewed: bool) -> None:
     )
 
 
-def revert(panel, history_id: int) -> None:
-    """還原一筆修改記錄。"""
+def revert(panel, record, database: str) -> None:
+    """還原一筆修改記錄；``record`` 與 ``database`` 是顯示記錄時讀到的。"""
     row, db = panel.editor.row, panel.get_db()
     if row is None or db is None:
         return
@@ -82,7 +82,9 @@ def revert(panel, history_id: int) -> None:
         panel,
         row,
         "還原",
-        lambda: db.revert_variant_history(target_of(row), history_id, actor=ACTOR),
+        lambda: db.revert_variant_history(
+            target_of(row), record, database, actor=ACTOR
+        ),
         done,
     )
 

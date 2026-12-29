@@ -47,6 +47,12 @@ def _target(db, row=None) -> VariantTarget:
     )
 
 
+def _revert(db, record, target=None):
+    target = target or _target(db)
+    database = db.variant_detail(target.variant_id).database
+    return db.revert_variant_history(target, record, database)
+
+
 def _state(db) -> ExpectedState:
     row = _row(db)
     return ExpectedState(row.source, row.zh_tw, row.review_status)
@@ -104,7 +110,7 @@ def test_save_over_a_reviewed_source_clears_its_review_so_it_takes_effect(db):
     assert {h.action for h in history} == {ACTION_MANUAL, ACTION_REVIEW_CLEAR}
     # 還原這次儲存：審核標記一起回來
     manual = next(h for h in history if h.action == ACTION_MANUAL)
-    assert db.revert_variant_history(_target(db), manual.id) == 2
+    assert _revert(db, manual) == 2
     assert _state(db) == ExpectedState(SRC_AI, "機翻", "reviewed")
 
 
@@ -136,18 +142,18 @@ def test_revert_walks_back_step_by_step_and_refuses_overtaken_records(db):
     newest, oldest = detail.history
     assert detail.revertible == {newest.id}
     with pytest.raises(ValueError, match="之後又有變更"):
-        db.revert_variant_history(_target(db), oldest.id)
-    db.revert_variant_history(_target(db), newest.id)
+        _revert(db, oldest)
+    _revert(db, newest)
     assert _state(db).zh_tw == "甲"
     assert oldest.id in db.variant_detail(vid).revertible
-    db.revert_variant_history(_target(db), oldest.id)
+    _revert(db, oldest)
     assert _state(db) == ExpectedState()
     # 還原成空字串：仍算沒有譯文，AI 寫回可以補上
     assert db.count_untranslated_variants(VERSION) == 1
     actions = [h.action for h in db.variant_detail(vid).history]
     assert actions[:2] == [ACTION_REVERT, ACTION_REVERT]
     with pytest.raises(ValueError, match="無法還原"):
-        db.revert_variant_history(_target(db), db.variant_detail(vid).history[0].id)
+        _revert(db, db.variant_detail(vid).history[0])
 
 
 def test_review_record_can_be_reverted(db):
@@ -156,16 +162,14 @@ def test_review_record_can_be_reverted(db):
     db.review_variant_translation(_target(db), _state(db))
     review = db.variant_detail(vid).history[0]
     assert review.action == ACTION_REVIEW
-    db.revert_variant_history(_target(db), review.id)
+    _revert(db, review)
     assert _state(db).review_status == "unreviewed"
 
 
 def test_adopting_after_a_revert_fills_the_empty_row_and_is_recorded(db):
     row = _row(db)
     db.save_variant_translation(_target(db, row), "甲", ExpectedState())
-    db.revert_variant_history(
-        _target(db), db.variant_detail(row.variant_id).history[0].id
-    )
+    _revert(db, db.variant_detail(row.variant_id).history[0])
     done, reason = db.adopt_current_translation_for_variant(
         row.entry_id, row.en_us, "顯示背景"
     )
@@ -204,7 +208,7 @@ def test_writes_refuse_a_reused_variant_id(db, write):
     """刪除後新登記的其他原文會拿到同一個編號；過期畫面的寫入不可落在它身上。"""
     db.save_variant_translation(_target(db), "甲", ExpectedState())
     old, state = _target(db), _state(db)
-    record = db.variant_detail(old.variant_id).history[0].id
+    record = db.variant_detail(old.variant_id).history[0]
     db.delete_variant(old)
     db.ingest(VERSION, [_item("bar", "item.bar.b", "Another Original")])
     assert _row(db).variant_id == old.variant_id
@@ -214,7 +218,7 @@ def test_writes_refuse_a_reused_variant_id(db, write):
     actions = {
         "save": lambda: db.save_variant_translation(old, "乙", ExpectedState()),
         "review": lambda: db.review_variant_translation(old, state),
-        "revert": lambda: db.revert_variant_history(old, record),
+        "revert": lambda: _revert(db, record, old),
         "delete": lambda: db.delete_variant(old),
     }
     with pytest.raises(ValueError, match="已不存在"):
@@ -225,10 +229,10 @@ def test_writes_refuse_a_reused_variant_id(db, write):
 
 def test_revert_refuses_a_record_of_another_variant(db):
     db.save_variant_translation(_target(db), "甲", ExpectedState())
-    record = db.variant_detail(_row(db).variant_id).history[0].id
+    record = db.variant_detail(_row(db).variant_id).history[0]
     db.ingest(VERSION, [_item("bar", "item.bar.b", "Another Original")])
     with pytest.raises(ValueError, match="無法還原"):
-        db.revert_variant_history(_target(db), record)
+        _revert(db, record)
 
 
 def test_untranslated_variants_do_not_crowd_out_a_translated_suggestion(db):
