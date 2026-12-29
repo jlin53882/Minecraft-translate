@@ -33,12 +33,12 @@ class VariantDetail:
 
 
 class VariantEditsMixin:
-    """需要主類別提供 ``_tx``、``_lock``、``_conn``、``_stored_priority``、``_priority_parts``、
+    """需要主類別提供 ``_tx``、``_read_transaction``、``_conn``、``_stored_priority``、``_priority_parts``、
     ``_database_identity``。"""
 
     def variant_detail(self, variant_id: int) -> VariantDetail:
         """一份其他原文的操作記錄與參考譯文（只讀）。"""
-        with self._lock:
+        with self._read_transaction():  # 狀態摘要要和顯示的記錄來自同一份資料
             group, rank = self._priority_parts(self._stored_priority(self._conn))
             records = history(self._conn, variant_id)
             return VariantDetail(

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shutil
+import sqlite3
 from contextlib import closing
 from dataclasses import replace
 
@@ -18,6 +19,7 @@ from translation_tool.translation_db import (
     ScanItem,
     TranslationDB,
     history_revert,
+    variant_edit_ops,
     variant_edits,
 )
 from translation_tool.translation_db import history_archive as archive
@@ -53,6 +55,11 @@ def refused(db, ticket, match):
     with pytest.raises(RevertChanged, match=match):
         db.revert_update(ticket)
     assert dump(db.path) == before
+
+
+def _without_archive(db):
+    with db._tx() as conn:
+        archive.disable(conn)
 
 
 def _delete(db, entry_id):
@@ -370,6 +377,83 @@ def test_variant_mate_record_gone_blocks_the_revert(db):
     with db._tx() as conn:
         conn.execute("DELETE FROM variant_history WHERE action='review_clear'")
     _refused_variant(db, target, record, stamp, "和畫面上的不同")
+    fresh = db.variant_detail(target.variant_id)  # 重新整理後封存仍看得出批次不完整
+    assert record.id not in fresh.revertible
+    _refused_variant(db, target, record, fresh.stamp, "記錄不完整")
+
+
+def test_variant_history_put_back_by_cleanup_can_be_reverted(db, tmp_path):
+    target, record, _stamp = _variant_with_cleared_review(db)
+    with db._tx() as conn:
+        conn.execute("CREATE TEMP TABLE kept AS SELECT * FROM variant_history")
+        conn.execute("DELETE FROM variant_history")
+        conn.execute("INSERT INTO variant_history SELECT * FROM kept")
+    fresh = db.variant_detail(target.variant_id)
+    assert db.revert_variant_history(target, record, fresh.stamp) == 2
+
+
+def _delete_between(db, monkeypatch, owner, name, sql):
+    """``owner.name`` 執行前，由另一條連線提交 ``sql``（只做一次）。"""
+    real, pending = getattr(owner, name), [sql]
+
+    def wrapped(*args, **kwargs):
+        if pending:
+            with closing(sqlite3.connect(db.path)) as other:
+                other.execute(pending.pop())
+                other.commit()
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(owner, name, wrapped)
+
+
+def test_variant_stamp_and_shown_history_are_one_snapshot(db, monkeypatch):
+    """讀完記錄、算摘要之前另一條連線刪掉關聯記錄：畫面與摘要仍是同一份資料。"""
+    _without_archive(db)
+    target, record, _stamp = _variant_with_cleared_review(db)
+    _delete_between(
+        db,
+        monkeypatch,
+        variant_edit_ops,
+        "state_digest",
+        "DELETE FROM variant_history WHERE action='review_clear'",
+    )
+    seen = db.variant_detail(target.variant_id)
+    assert {r.action for r in seen.history} >= {"manual", "review_clear"}
+    _refused_variant(db, target, record, seen.stamp, "和畫面上的不同")
+
+
+def test_ticket_and_shown_history_are_one_snapshot(db, monkeypatch):
+    _without_archive(db)
+    entry_id, _before = _reviewed_jar(db)
+    _delete_between(
+        db,
+        monkeypatch,
+        history_revert,
+        "_batch_size",
+        "DELETE FROM history WHERE action='review_clear'",
+    )
+    detail = db.entry_detail(entry_id)
+    assert "review_clear" in {r.action for r in detail.history}
+    (ticket,) = [
+        t for t in detail.revert_tickets.values() if t.record.new_zh_tw == "人工"
+    ]
+    refused(db, ticket, "其他記錄或條目原文已經改變")
+
+
+def test_old_record_notices_text_changed_and_changed_back(db):
+    """沒有修訂序號的舊記錄：別的程式改了又改回來，畫面上的還原仍要拒絕。"""
+    entry_id, sibling = _propagated(db)
+    with db._tx() as conn:
+        conn.execute("UPDATE history SET prev_revision=NULL, new_revision=NULL")
+    ticket = ticket_of(db, entry_id)
+    for text in ("乙", "甲"):
+        with closing(sqlite3.connect(db.path)) as other:
+            other.execute(
+                "UPDATE translation SET zh_tw=? WHERE entry_id=? AND source=?",
+                (text, sibling, SRC_MANUAL),
+            )
+            other.commit()
+    refused(db, ticket, "其他記錄或條目原文已經改變")
 
 
 def test_original_of_another_entry_in_the_batch_blocks_the_revert(db):

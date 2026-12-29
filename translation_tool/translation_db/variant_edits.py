@@ -345,7 +345,7 @@ def revert(
         raise ValueError("這份原文的譯文或記錄已經和畫面上的不同，沒有還原。請重新整理")
     batch = seen.batch
     if seen.id not in revertible_ids(conn, vid, records):
-        raise ValueError("這份譯文之後又有變更，無法還原這筆記錄")
+        raise ValueError("這份譯文之後又有變更，或同一次操作的記錄不完整，無法還原")
     entries = conn.execute(
         "SELECT id, source, old_zh_tw, old_checker, old_review_status, "
         "new_zh_tw, new_checker, new_review_status FROM variant_history "
@@ -468,13 +468,42 @@ def state_digest(conn: sqlite3.Connection, vid: int) -> str:
     return digest.hexdigest()
 
 
+_ARCHIVED_FIELDS = (
+    "batch, at, action, source, old_zh_tw, old_checker, old_review_status, "
+    "new_zh_tw, new_checker, new_review_status"
+)
+
+
+def _archived_batches(conn: sqlite3.Connection, vid: int) -> set[str]:
+    """這份原文有哪些批次的部分記錄移到封存，而且沒有放回來。"""
+    if (
+        conn.execute(
+            "SELECT 1 FROM sqlite_master "
+            "WHERE type='table' AND name='variant_history_archive'"
+        ).fetchone()
+        is None
+    ):
+        return set()
+    archived = conn.execute(
+        f"SELECT {_ARCHIVED_FIELDS} FROM variant_history_archive "
+        "WHERE (kind, mc_version, mod_id, key, variant_en_us) = ("
+        "SELECT e.kind, e.mc_version, e.mod_id, e.key, v.en_us "
+        "FROM entry_variant v JOIN entry e ON e.id=v.entry_id WHERE v.id=?)",
+        (vid,),
+    )
+    live = conn.execute(
+        f"SELECT {_ARCHIVED_FIELDS} FROM variant_history WHERE variant_id=?", (vid,)
+    )
+    return {row[0] for row in set(archived) - set(live)}
+
+
 def revertible_ids(
     conn: sqlite3.Connection, vid: int, rows: list[VariantHistoryRow]
 ) -> set[int]:
     """目前可以還原的記錄編號；``rows`` 是 ``history`` 的結果（新的在前）。
 
     同一批次的每一列（含連帶退回的審核標記）都要是該來源最新一筆尚未還原的操作，
-    而且該來源的內容仍是它寫入的結果才算。
+    而且該來源的內容仍是它寫入的結果才算；部分記錄已移到封存的批次不算。
     """
     reverted = {
         r.batch.removeprefix(_REVERT_BATCH_PREFIX)
@@ -482,7 +511,7 @@ def revertible_ids(
         if r.action == ACTION_REVERT
     }
     newest: dict[int, int] = {}
-    superseded: set[str] = set()
+    superseded = _archived_batches(conn, vid)
     for r in rows:
         if r.action == ACTION_REVERT or r.batch in reverted:
             continue

@@ -242,14 +242,19 @@ def _batch_size(conn: sqlite3.Connection, history_id: int, batch: str) -> int:
 
 
 def _batch_digest(conn: sqlite3.Connection, history_id: int, batch: str) -> str:
-    """整個批次每一筆記錄與所屬條目身分、原文的摘要。"""
+    """整個批次每一筆記錄與所屬條目身分、原文的摘要。
+
+    沒有修訂序號的舊記錄看不出譯文改過又改回來，另外納入譯文目前的序號。
+    """
     where, value = _batch_where(history_id, batch)
     digest = hashlib.sha256()
     for row in conn.execute(
-        f"SELECT h.*, {', '.join(f'e.{name}' for name in IDENTITY)}, e.en_us "
+        f"SELECT h.*, {', '.join(f'e.{name}' for name in IDENTITY)}, e.en_us, "
+        "CASE WHEN h.new_revision IS NULL THEN (SELECT t.revision FROM translation t "
+        "WHERE t.entry_id=h.entry_id AND t.source=COALESCE(h.source_id, ?)) END "
         f"FROM history h LEFT JOIN entry e ON e.id=h.entry_id WHERE h.{where}=? "
         "ORDER BY h.id",
-        (value,),
+        (SRC_MANUAL, value),
     ):
         digest.update(repr(row).encode("utf-8", "surrogatepass"))
     return digest.hexdigest()
@@ -324,7 +329,9 @@ class HistoryRevertMixin:
     ) -> dict[int, RevertTicket]:
         """條目目前顯示的各筆記錄的還原憑據，以歷史編號為鍵。"""
         records = [row for row in history if row.action in _ACTION_GROUPS]
-        if not records:
+        # 唯讀開啟的舊版資料庫沒有修訂序號，也不能還原
+        readable = self.has_translation_revision and self.has_history_revision
+        if not records or not readable:
             return {}
         database = self._database_identity()
         identity = (entry.kind, entry.mc_version, entry.mod_id, entry.key)

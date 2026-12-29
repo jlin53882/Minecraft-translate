@@ -4288,6 +4288,12 @@ class TranslationDB(
         self, entry_id: int, *, text_limit: int = 200
     ) -> EntryDetail | None:
         """編輯區需要的全部資料：各來源譯文、同鍵值其他版本、相同原文建議、異動記錄。"""
+        with self._read_transaction():  # 還原憑據要和顯示的內容來自同一份資料
+            return self._read_entry_detail(entry_id, text_limit=text_limit)
+
+    def _read_entry_detail(
+        self, entry_id: int, *, text_limit: int = 200
+    ) -> EntryDetail | None:
         entry = self.get_entry(entry_id)
         if entry is None:
             return None
@@ -4403,10 +4409,7 @@ class TranslationDB(
                 (entry_id,),
             )
         ]
-        with self._lock:
-            detail.revert_tickets = self._entry_tickets(
-                self._conn, entry, detail.history
-            )
+        detail.revert_tickets = self._entry_tickets(self._conn, entry, detail.history)
         return detail
 
     # ------------------------------------------------------------ 手動更新
