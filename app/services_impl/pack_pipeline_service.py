@@ -6,6 +6,7 @@ import logging
 import traceback
 
 from app.services_impl.moddb_service import open_database_for_output
+from app.services_impl.moddb_translate_drafts import plain_summary
 from app.services_impl.moddb_translate_service import (
     TranslateOptions,
     run_moddb_translate_service,
@@ -49,7 +50,7 @@ def _pack_translation_runner(target_version: str, use_translation_db: bool):
         mod_ids = tuple(sorted({item.mod_id for item in result.items if item.mod_id}))
         if not mod_ids or not use_translation_db:
             return _empty_translation_report(dry_run=pipeline_options.dry_run)
-        return run_moddb_translate_service(
+        summary = run_moddb_translate_service(
             TranslateOptions(
                 version=target_version,
                 mod_ids=mod_ids,
@@ -61,6 +62,7 @@ def _pack_translation_runner(target_version: str, use_translation_db: bool):
             manage_session=False,
             db_override=current_db,
         )
+        return plain_summary(summary)
 
     return translate_pack_missing
 

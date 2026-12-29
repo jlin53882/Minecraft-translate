@@ -8,7 +8,7 @@
 
 from __future__ import annotations
 
-from app.services_impl.moddb_service import EntryRow
+from app.services_impl.moddb_translate_drafts import MachineDraft
 from app.tasks.operation_registry import (
     CancellationPolicy,
     OperationPresentation,
@@ -19,6 +19,8 @@ from app.ui.design import C
 from app.ui.page_post import has_background_scheduler, post_to_ui
 from app.ui.snack import show_snack
 from app.ui.update_scope import update_regions
+from app.views.moddb import editor_drafts
+from app.views.moddb.machine_drafts import fitting_draft
 from app.views.moddb.review_scope_dialog import compute_impact
 from translation_tool.utils.log_unit import log_debug, log_exception
 
@@ -32,20 +34,21 @@ def select_entry(panel, entry_id: int | None) -> None:
         render_selection_change(panel)
         return
     panel._sync_database_identity(panel._database_identity(db))
-    panel._editor_drafts.remember(panel.selected, panel.tw_field.value)
+    editor_drafts.remember_editor(panel)
     panel._select_ticket += 1
     ticket = panel._select_ticket
     panel._loading_id = entry_id
     panel.editor_card.disabled = True
     update_regions(*panel.tiles.set_selected(entry_id), panel.editor_card)
-    text = text_to_show(panel, row)
-    propagate = bool(panel.sync_row.value)
+    manual, machine = panel._editor_drafts.get(row), panel.drafts.get(entry_id)
+    propagate, identity = bool(panel.sync_row.value), panel._db_identity
 
     def load() -> None:
         detail = impact = error = None
         try:
             detail = db.entry_detail(entry_id)
             if detail is not None:
+                text = text_to_show(manual, machine, detail, identity)
                 impact = compute_impact(db, detail.entry, text, propagate)
         except Exception as exc:  # noqa: BLE001 - worker 邊界：回報錯誤並恢復編輯區
             error = exc
@@ -81,13 +84,14 @@ def select_entry(panel, entry_id: int | None) -> None:
         update_regions(panel.editor_card)
 
 
-def text_to_show(panel, row: EntryRow) -> str:
-    """選取 ``row`` 後編輯框會顯示的內容（草稿 > 機翻預填 > 生效譯文）。"""
-    draft = panel._editor_drafts.get(row)
-    if draft is not None:
-        return draft if draft.strip() else ""
-    machine = panel.drafts.get(row.id) if not row.zh_tw else None
-    text = machine if machine is not None else row.zh_tw
+def text_to_show(
+    manual: str | None, machine: MachineDraft | None, detail, identity: tuple | None
+) -> str:
+    """選取後編輯框會顯示的內容（人工草稿 > 適用的機翻草稿 > 生效譯文）。"""
+    text = manual
+    if text is None:
+        prefill = fitting_draft(machine, detail.entry, detail.source_locale, identity)
+        text = prefill.text if prefill else detail.entry.zh_tw
     return text if text.strip() else ""
 
 
@@ -116,7 +120,7 @@ def select_now(panel, entry_id: int | None) -> None:
     panel._sync_database_identity(
         panel._database_identity(db) if db is not None else None
     )
-    panel._editor_drafts.remember(panel.selected, panel.tw_field.value)
+    editor_drafts.remember_editor(panel)
     panel._select_ticket += 1
     panel._loading_id = None
     detail = db.entry_detail(entry_id) if (db and entry_id) else None

@@ -115,7 +115,7 @@ flowchart TD
     F --> G{"有錯誤？"}
     G -- 是 --> H["依 validation、database、unexpected 分類顯示提示"]
     G -- 否 --> I{"self.db() 仍是同一個物件？"}
-    I -- 是 --> J["_resolve_flagged：新譯文已生效、與原文特殊字元一致，且 batch 與條目編號皆相符才移出 AI 異常清單"]
+    I -- 是 --> J["machine_drafts.resolve_flagged：新譯文已生效、與原文特殊字元一致，且 batch 與條目身分皆相符才移出 AI 異常清單"]
     J --> K["after_data_change：由上層背景快照保留頁碼、捲動與選取位置重載，並通知 ModDbView._on_entries_changed"]
     I -- 否 --> L["僅顯示結果，不改動畫面狀態"]
 ```
@@ -286,6 +286,11 @@ flowchart TD
 - 進階篩選的「品質狀態」另有「參數順序調換（提示）」「參數引用次數變動（提示）」「格式無法可靠解析（提示）」「參數格式改為 %s（提示）」「新增字面百分號（提示）」「原文語系不確定（提示）」「外語原文與推定英文結果不同（提示）」，由品質旗標位元直接分頁，與「特殊字元不一致」互不包含。有推定英文原文的外語 KubeJS 條目只在兩份原文都沒有指出問題時才算「特殊字元相符」；只有來源差異的條目歸在「外語原文與推定英文結果不同」，清單列顯示提示圖示（未確認格式完全一致、不阻擋儲存），批次審核的「只收格式一致」也不納入。
 - 外語來源的 KubeJS 條目有同 namespace 模組語言檔的英文對照時（`EntryRow.check_source`），清單狀態、篩選與人工儲存／審核的二次確認只認兩個原文都指出的問題（`entry_writes.blocking_format_issues`）；確認快照包含兩個原文，任一個改變都要重新確認。編輯框下方的提示只把共同問題列為不一致，只有一邊指出的項目逐項標明是哪個原文（`entry_source_pair`）；差異預覽的高亮仍以儲存的原文標示。規則見 [Minecraft 格式碼文件](../developer-guide/minecraft-format.md)。
 - 譯文面板標題依內容顯示「目前譯文」「未儲存草稿」或「機翻 AI 草稿（尚未寫入）」（`editor_target_label`）。背景快照換掉目前條目的原文或譯文時重建編輯區：使用者打的草稿保留並提示資料已更新（`stale_draft_notice`），系統預填的機翻草稿讓位給新譯文。
+- 機翻草稿（`MachineDraft`）記下產生當時的資料庫、類型、版本、模組、鍵、原文與來源語系，同組條目各記各的。預填前逐項核對（`machine_drafts.fitting_draft`）：不符時不預填，並顯示當時的譯文供查閱。結果來自另一個資料庫時，`machine_drafts.accept_drafts` 拒絕開啟清單並提示，機翻頁的結果保留；切回原資料庫仍可檢視。沒動過的預填不會變成人工草稿，「還原輸入」回到預填內容；使用者改過的內容照人工草稿保存。
+- 儲存時再核對一次：資料庫檔案已換成另一個就不寫入，預填過機翻草稿的條目另外核對草稿的資料庫、條目與原文，並在寫入交易內核對來源語系（`save_manual(source_locale=…)`），不同就拒絕，輸入內容都保留。
+- 批次機翻頁「檢視」旁的清單圖示開啟 `machine_draft_dialog`：直接列出這次未寫入的全部 AI 譯文與當時的條目、原文，不查資料庫、只供查閱。條目已刪除、已有譯文或換了資料庫時也看得到全文；存檔處理完的條目會移出。
+- 背景快照後仍選取同一筆時，草稿清單或來源語系有變就重填編輯區（`machine_drafts.editor_is_outdated`）；清除清單後不會留下舊的預填。已有人工草稿時，內容剛好和機翻預填相同、或刻意清空，仍算人工草稿。
+- 流水線的報告是 JSON，機翻草稿先由 `plain_summary` 換成「編號 → 譯文」，不含資料庫路徑。
 - 草稿跟著條目身分，不跟著編號：編號改給別的條目後，草稿不會填進新條目，並提示原條目已不存在。原文在輸入之後改變時，第一次按儲存只提醒對照新原文，再按一次才寫入；資料庫的原文比畫面新時拒絕儲存，要先重新整理。
 - Minecraft 預覽依條目種類與原文決定是否解讀 `&`（`ampersand_formatting`），顯示顏色、粗體、斜體、底線與刪除線。
 - Patchouli `<link;分類;顯示文字[;start]>` 標籤只比對分類與 `start`，第三欄的顯示文字可翻譯。
@@ -317,9 +322,9 @@ flowchart TD
     H -- 否 --> J["_translate_rows 分批送 AI（只送代表條目）"]
     J --> K{"translation_issues 特殊字元與指南標記是否一致？"}
     K -- 是 --> L["代表與同組條目放入 buffer，_flush_buffer 呼叫 db.write_back"]
-    K -- 否 --> M["記入 report.flagged_entries，不寫入"]
+    K -- 否 --> M["連同條目身分記入 report.flagged_entries，不寫入"]
     M --> N["結果檢視的異常按鈕 → ModDbView.open_flagged"]
-    N --> O["EntriesPanel.show_flagged：只列異常條目並預填 AI 譯文"]
+    N --> O["EntriesPanel.show_flagged：核對資料庫後只列異常條目，身分與原文相符才預填 AI 譯文"]
 ```
 
 相同原文只送 AI 一次（`app/services_impl/moddb_translate_merge.py`）：類型相同、內容模組識別相同（`content_mod_value`，KubeJS／FTB 語系不分模組包版本）、原文完全相同，且來源語系的批次身分相同（預設語系與無法確認的語系同一組，其他語系各自一組）的條目併成一組；語言檔（含 KubeJS）中不含空白的原文（`min`、`N`、` to`、單詞）意思取決於用途，分組鍵另外加上用途（`lm_format_policy.usage_key`）：鍵的類別是遊戲內容名稱（`NAME_USAGES`：方塊與物品同一類，流體、實體、效果、附魔、生態域各一類）以類別為用途，介面、提示與設定等其他類別只認同一個鍵。用途不同就各自送 AI（`merge_key`；規則固定，不隨短字串略過設定變動），送出的項目附上鍵（`build_payload_item` 的 `key` 欄位，系統提示詞附 `LANG_KEY_CONTEXT_PROMPT`）；帶前後空白的單字片段（中間沒有空白，且很短或整段是字母數字，例如 ` and `、` nand `，以及掃描補回的時間格式 ` %1$ss `；只看原文，不看目前的短字串設定，前後空白以 Unicode 空白判斷），AI 譯文寫回時改用原文的前後空白（`with_fragment_edges`，` and ` 譯成 `與` 時寫回 ` 與 `）。範圍說明的快速估算 `count_untranslated_merged` 用同一個規則分組。原文為空或只有空白的條目沒有可送 AI 的內容，`select_merged_rows` 不納入分組（不計入 `candidates`、`ai_items`）。每組依查詢順序的第一筆是代表條目，只有它送 AI；代表的譯文通過品質檢查後，同組條目以相同譯文一起寫回（`_write_back_items`），代表被品質檢查拒絕或回填原文時整組都不寫入；被品質檢查拒絕時同組條目也列進待人工確認，預填同一個譯文，計入 `flagged`。翻譯快取只記錄代表條目。單次上限算的是組數：沒有上限、或前綴會讀到範圍四分之一以上時，`_load_merged_selection` 讀出整個範圍再分組；其他情況先依查詢順序讀一段前綴（組數不足上限就加倍），再重讀這些組所屬命名空間（含所有模組包版本）的全部待翻列，結果與讀出整個範圍再分組相同，上限之內的組別即使同組條目排在後面也一併納入。`_select_rows` 與範圍估算 `estimate_scope_plan` 共用這個讀取。
@@ -444,7 +449,7 @@ flowchart TD
 
 - `ModDbView` 狀態：`_db`、`_db_loaded`、`_db_sig`（資料庫路徑與來源優先序簽章）、`_data_revision`（資料變動計數）、`_panel_refresh_generation`、`_panel_refresh_needed`、`_pending_panel_results`。
 - 背景載入使用唯讀連線（`open_database(create=False, readonly=True)`），並在套用前比對 generation、簽章與 `data_revision`。
-- `EntriesPanel` 的 AI 異常清單狀態：`entry_ids`、`drafts`、`_flagged_batch`。每次 `_set_flagged` 會把 `_flagged_batch` 加一。
+- `EntriesPanel` 的 AI 異常清單狀態：`entry_ids`、`drafts`、`_flagged_batch`。每次 `machine_drafts.set_flagged` 會把 `_flagged_batch` 加一。
 - 修復審查草稿存放在資料庫旁的 sidecar 檔（`moddb_repair_review_store.store_path`，後綴 `.repair-review.sqlite3`）。
 - 從 `history`、`variant_history` 刪除的列由資料庫觸發器存進封存表（`translation_tool/translation_db/history_archive.py`）；封存結構異常時拒絕可寫開啟與寫入交易。
 - 譯文變更的歷史紀錄存於資料庫 `history` 表，畫面上的還原以 `RevertTicket` 核對後整批進行（見 `translation_tool/translation_db/history_revert.py` 的 `revert_update`）。

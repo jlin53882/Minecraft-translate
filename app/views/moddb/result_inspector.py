@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import flet as ft
 
+from app.services_impl.moddb_translate_drafts import MachineDraft
 from app.ui import kit
 from app.ui.design import C
+from app.ui.kit.inputs import BUTTON_HEIGHTS
 from app.ui.snack import show_snack
+from app.views.moddb.machine_draft_dialog import open_machine_drafts
 from app.views.moddb.repair_reviewer import open_repair_reviewer
 from app.views.moddb.source_text_label import source_text_name
 
@@ -51,7 +54,7 @@ class TranslationResultInspector:
         self._page = page
         self._on_view_flagged = on_view_flagged
         self._on_repair_review_changed = on_repair_review_changed
-        self._normal_entries: dict[int, str] = {}
+        self._normal_entries: dict[int, MachineDraft] = {}
         self._normal_version = ""
         self._repair_entries: list[dict] = []
         self._repair_omitted = 0
@@ -67,6 +70,18 @@ class TranslationResultInspector:
             icon=ft.Icons.FILTER_ALT_OUTLINED,
             on_click=lambda _e: self.inspect(),
         )
+        self.list_button = ft.IconButton(
+            ft.Icons.LIST_ALT,
+            icon_size=18,
+            padding=0,  # 與「檢視」同高，不把統計卡標題列撐高
+            width=BUTTON_HEIGHTS["sm"],
+            height=BUTTON_HEIGHTS["sm"],
+            tooltip="查閱這次未寫入的全部 AI 譯文（含已不適用的）",
+            on_click=lambda _e: open_machine_drafts(
+                self._page, self._normal_entries.values()
+            ),
+        )
+        self.actions = ft.Row([self.button, self.list_button], spacing=0, tight=True)
         self._sync_button()
 
     def set_mode(self, mode: str, repair_condition: str) -> None:
@@ -75,7 +90,7 @@ class TranslationResultInspector:
         self._sync_button()
 
     @property
-    def normal_entries(self) -> dict[int, str]:
+    def normal_entries(self) -> dict[int, MachineDraft]:
         return self._normal_entries
 
     def set_normal_results(self, summary: dict, version: str) -> None:
@@ -88,9 +103,13 @@ class TranslationResultInspector:
         self._repair_reviewable_count = 0
         self._sync_button()
 
-    def drop_normal_entry(self, entry_id: int) -> bool:
-        """A flagged entry was fixed by hand; stop listing it. True when it was listed."""
-        if entry_id not in self._normal_entries:
+    def drop_normal_entry(self, entry_id: int, draft: MachineDraft) -> bool:
+        """A flagged entry was fixed by hand; stop listing it. True when it was listed.
+
+        A later run may list another entry, or another database, under the same id.
+        """
+        listed = self._normal_entries.get(entry_id)
+        if listed is None or not listed.same_entry(draft):
             return False
         del self._normal_entries[entry_id]
         self._sync_button()
@@ -120,9 +139,9 @@ class TranslationResultInspector:
             if self._mode == "repair"
             else "跳到條目校對，只看這次特殊字元不一致、未寫入的條目"
         )
-        self.button.visible = (
-            self._mode == "normal" and bool(self._normal_entries)
-        ) or (
+        listed = self._mode == "normal" and bool(self._normal_entries)
+        self.list_button.visible = listed
+        self.button.visible = listed or (
             self._mode == "repair"
             and self._repair_condition == "quality_mismatch"
             and bool(self._repair_entries or self._repair_reviewable_count)

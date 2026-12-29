@@ -24,6 +24,7 @@ from app.services_impl.moddb_service import (
     open_database,
     warm_stats_quietly,
 )
+from app.services_impl.moddb_translate_drafts import DraftOrigin, MachineDraft
 from app.services_impl.moddb_translate_merge import (
     MergedSelection,
     select_merged_rows,
@@ -159,8 +160,8 @@ class TranslateReport:
     # 整個範圍（版本＋所選模組）仍未翻譯的筆數；預覽與執行結束時各算一次，讀取失敗為 None
     scope_remaining: int | None = None
     flagged_samples: list[str] = field(default_factory=list)
-    # 特殊字元不一致而沒寫入的條目：條目 id → AI 回傳的譯文（畫面「檢視」用，預填給人工修正）
-    flagged_entries: dict[int, str] = field(default_factory=dict)
+    # 特殊字元不一致而沒寫入的條目：條目 id → AI 回傳的譯文與當時的條目身分（畫面「檢視」用，預填給人工修正）
+    flagged_entries: dict[int, MachineDraft] = field(default_factory=dict)
     batches: int = 0  # 實際完成的批數
     planned_batches: int = 0  # 開始時依相同 planner 估出的批數下界
     elapsed_sec: float = 0.0
@@ -189,7 +190,7 @@ class TranslateReport:
     metrics: dict[str, Any] = field(default_factory=dict)
 
     def as_dict(self) -> dict[str, Any]:
-        """將目前物件轉成供 UI、log 或測試使用的可序列化字典。"""
+        """轉成供 UI、log 或測試使用的字典；寫進 JSON 前先經過 ``plain_summary``。"""
         return {
             "candidates": self.candidates,
             "ai_items": self.ai_items,
@@ -623,12 +624,13 @@ def _merge_summary_text(report: TranslateReport) -> str:
 
 def _select_rows(
     session, db, options: TranslateOptions, report: TranslateReport
-) -> tuple[MergedSelection, dict[int, str | None]] | None:
+) -> tuple[MergedSelection, dict[int, str | None], str] | None:
     """沿用其他版本譯文後挑出要機翻的條目並合併相同原文。
 
-    回傳（合併結果, 來源語系）；預覽或沒有條目時回傳 None（已寫好摘要）。
+    回傳（合併結果, 來源語系, 讀取前的資料庫身分）；預覽或沒有條目時回傳 None（已寫好摘要）。
     上限套在合併後的組數上（見 ``_load_merged_selection``）。
     """
+    database = db._database_identity()
     mods, kind = list(options.mod_ids), options.kind
     if options.reuse_other_versions and not options.dry_run:
         report.reused = db.reuse_from_other_versions(options.version, mods, kind=kind)
@@ -675,7 +677,7 @@ def _select_rows(
         session.set_progress(1.0)
         session.set_summary(report.as_dict())
         return None
-    return selection, locales
+    return selection, locales, database
 
 
 def _report_preview_plan(
@@ -772,16 +774,18 @@ def _quality_issues_for_item(
 def _record_quality_rejection(
     report: TranslateReport,
     item: dict[str, Any],
-    selection: MergedSelection | None = None,
+    selection: MergedSelection,
+    origin: DraftOrigin,
 ) -> None:
     """把共享迴圈判定品質不符的項目計入報告（計數、樣本與完整清單）。
 
-    同組條目（相同原文合併、沒有另外送 AI）一樣沒寫入，也列進待人工確認，預填同一個譯文。
+    同組條目（相同原文合併、沒有另外送 AI）一樣沒寫入，也列進待人工確認，預填同一個譯文；
+    每筆草稿記自己的條目身分與原文，不沿用代表條目的。
     """
     report.translated += 1
     report.ai_response = report.translated
     entry_id = item.get("_entry_id")
-    twins = selection.twins_of(entry_id) if selection else ()
+    twins = selection.twins_of(entry_id)
     report.quality_rejected += 1
     report.flagged_twins += len(twins)
     report.flagged = report.quality_rejected + report.flagged_twins
@@ -791,10 +795,11 @@ def _record_quality_rejection(
     if not issues:
         issues = list(_quality_issues_for_item(item, source, translated))
     if isinstance(entry_id, int) and not is_variant_row(entry_id):
-        report.flagged_entries[entry_id] = translated
+        row = (entry_id, item["_kind"], item["_mod_id"], item["path"], source)
+        report.flagged_entries[entry_id] = origin.draft(row, translated)
     for twin in twins:
         if not is_variant_row(twin[0]):  # 其他原文不是條目，不能在條目校對開啟
-            report.flagged_entries[int(twin[0])] = translated
+            report.flagged_entries[int(twin[0])] = origin.draft(twin, translated)
     if len(report.flagged_samples) < _FLAGGED_LOG_LIMIT:
         report.flagged_samples.append(
             f"{item.get('_mod_id', '')} / {item.get('path', '')}：{'、'.join(issues)}"
@@ -1035,7 +1040,8 @@ def _translate_rows(
     session, db, options: TranslateOptions, report: TranslateReport, selected, cancelled
 ) -> None:
     """分批機翻並寫回；每批先檢查特殊字元，一致者才寫入（同組條目跟著代表條目寫入）。"""
-    selection, locales = selected
+    selection, locales, database = selected
+    origin = DraftOrigin(database, options.version, locales or {})
     buffer: list[WriteBackItem] = []
     failures = {"streak": 0, "aborted": False, "db_error": "", "db_stop": False}
     last_batch_counts = dict.fromkeys(_BATCH_COUNT_KEYS, 0)
@@ -1069,7 +1075,7 @@ def _translate_rows(
         )
         if quality_rejected:
             failures["streak"] = 0
-            _record_quality_rejection(report, item, selection)
+            _record_quality_rejection(report, item, selection, origin)
             return
         if item.get("_untranslated"):
             report.source_fallback += 1

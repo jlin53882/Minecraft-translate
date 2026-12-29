@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from app.services_impl.moddb_service import EntryRow
+from app.services_impl.moddb_translate_drafts import MachineDraft
 from app.views.moddb.entry_writes import identity_of
+from app.views.moddb.machine_drafts import show_flagged_banner
 
 EFFECTIVE_TARGET_LABEL = "目前譯文・zh_tw"
 UNSAVED_TARGET_LABEL = "未儲存草稿・zh_tw"
@@ -33,8 +35,10 @@ class EditorDraftStore:
         self._values.clear()
         self._saved.clear()
 
-    def remember(self, entry: EntryRow | None, value: str | None) -> None:
-        """只保存與目前資料庫譯文不同的內容，避免把已儲存值當成草稿。
+    def remember(
+        self, entry: EntryRow | None, value: str | None, prefill: str | None = None
+    ) -> None:
+        """只保存使用者改過的內容，避免把已儲存值或沒動過的機翻預填（``prefill``）當成草稿。
 
         剛寫入的內容即使因來源優先序而不是生效譯文，也不算草稿；
         畫面上的列還沒重新載入時尤其如此。
@@ -43,15 +47,23 @@ class EditorDraftStore:
             return
         key = identity_of(entry)
         current = value or ""
+        untouched = (entry.zh_tw or "") if prefill is None else prefill
         if current == self._saved.get(key) and current != (entry.zh_tw or ""):
             self._values.pop(key, None)
             return
         # 編輯框已不是「剛寫入但未生效」的狀態，標記到此失效
         self._saved.pop(key, None)
-        if current == (entry.zh_tw or ""):
+        if current == untouched and not self._typed(entry, current, prefill):
             self._values.pop(key, None)
         elif self.get(entry) != current:  # 內容沒變就保留輸入當時的原文
             self._values[key] = (current, entry.en_us)
+
+    def _typed(self, entry: EntryRow, current: str, prefill: str | None) -> bool:
+        """已有人工草稿時，內容剛好和機翻預填相同、或刻意清空，仍是使用者自己的內容。"""
+        typed = self.get(entry)
+        return typed is not None and (
+            (prefill is not None and current == prefill) or current == typed == ""
+        )
 
     def get(self, entry: EntryRow) -> str | None:
         """取得這個條目的未儲存內容。"""
@@ -77,13 +89,19 @@ class EditorDraftStore:
         return SOURCE_CHANGED_WARNING
 
 
+def remember_editor(panel) -> None:
+    """切換條目或重載前保存輸入框；沒動過的機翻預填不算人工草稿。"""
+    prefill = panel._prefill.text if panel._prefill is not None else None
+    panel._editor_drafts.remember(panel.selected, panel.tw_field.value, prefill)
+
+
 def editor_target_label(
-    entry: EntryRow | None, text: str, machine_drafts: dict[int, str]
+    entry: EntryRow | None, text: str, prefill: MachineDraft | None
 ) -> str:
     """格式差異檢視要如實標示正在檢查的是生效譯文還是哪一種草稿。"""
     if entry is None or text == (entry.zh_tw or ""):
         return EFFECTIVE_TARGET_LABEL
-    if not entry.zh_tw and text == machine_drafts.get(entry.id):
+    if prefill is not None and text == prefill.text:
         return MACHINE_TARGET_LABEL
     return UNSAVED_TARGET_LABEL
 
@@ -91,8 +109,8 @@ def editor_target_label(
 def stale_draft_notice(panel, previous: EntryRow | None) -> str:
     """背景快照換掉目前條目的原文或譯文時，整理暫存內容並回傳要顯示的提醒。
 
-    使用者自己打的內容保留並提醒資料已更新；只是系統預填的機翻草稿則讓位給新譯文。
-    呼叫前要先用舊的列 ``remember`` 目前輸入框內容。
+    使用者自己打的內容保留並提醒資料已更新；沒動過的機翻預填不在草稿裡，直接讓位給新譯文。
+    呼叫前要先用舊的列 ``remember_editor``。
     """
     current = panel.selected
     if previous is None or current is None or previous.id != current.id:
@@ -109,9 +127,6 @@ def stale_draft_notice(panel, previous: EntryRow | None) -> str:
     draft = panel._editor_drafts.get(current)
     if draft is None or draft == current.zh_tw:
         return ""
-    if not previous.zh_tw and draft == panel.drafts.get(current.id):
-        panel._editor_drafts.discard(current)
-        return ""
     return STALE_DRAFT_NOTICE
 
 
@@ -121,7 +136,8 @@ def reset_editor_for_database_change(panel) -> None:
     panel.entry_ids = None
     panel.drafts.clear()
     panel._flagged_batch += 1
-    panel._show_flagged_banner()
+    panel._prefill = None
+    show_flagged_banner(panel)
     panel.selected = None
     panel.detail = None
     panel.tw_field.value = ""
