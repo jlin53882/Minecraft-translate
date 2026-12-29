@@ -13,6 +13,7 @@ from app.services_impl import moddb_service
 from app.views.moddb import entry_writes
 from tests.conftest import mock_page
 from tests.entry_protection_support import dump
+from tests.history_archive_support import drop_history_archive
 from tests.history_restore_support import VERSION, save, scan, state
 from translation_tool.translation_db import (
     EntryFilter,
@@ -372,6 +373,22 @@ def test_variant_mate_changed_and_changed_back_blocks_the_revert(db):
     assert db.revert_variant_history(target, record, fresh.stamp) == 2
 
 
+def test_external_edit_that_was_undone_blocks_the_variant_revert(db):
+    """外部 SQL 改寫不遞增修訂序號：改了又改回來，內容相同也不能用舊畫面還原。"""
+    target, record, stamp = _variant_with_cleared_review(db)
+    for status in ("reviewed", "unreviewed"):
+        with closing(sqlite3.connect(db.path)) as other:
+            other.execute(
+                "UPDATE variant_translation SET review_status=? "
+                "WHERE variant_id=? AND source=?",
+                (status, target.variant_id, SRC_AI),
+            )
+            other.commit()
+    _refused_variant(db, target, record, stamp, "和畫面上的不同")
+    fresh = db.variant_detail(target.variant_id)
+    assert db.revert_variant_history(target, record, fresh.stamp) == 2
+
+
 def test_variant_mate_record_gone_blocks_the_revert(db):
     target, record, stamp = _variant_with_cleared_review(db)
     with db._tx() as conn:
@@ -502,3 +519,20 @@ def test_low_level_revert_still_skips_changed_entries(db):
     assert state(db, sibling) == SourceState(
         True, "之後的修改", state(db, sibling, SRC_MANUAL).checker, "unreviewed"
     )
+
+
+def test_readonly_database_without_the_history_source_opens_without_tickets(db):
+    """唯讀開啟、記錄還沒有來源欄位的資料庫：記錄照常顯示，只是不能還原。"""
+    entry_id = scan(db)
+    save(db, entry_id, "人工")
+    path = db.path
+    db.close()
+    with closing(sqlite3.connect(path)) as conn:
+        drop_history_archive(conn)
+        conn.execute("ALTER TABLE history DROP COLUMN source_id")
+        conn.execute("UPDATE meta SET value='3' WHERE key='schema_version'")
+        conn.commit()
+    with closing(TranslationDB(path, readonly=True, create=False)) as old:
+        detail = old.entry_detail(entry_id)
+    assert "人工" in [row.new_zh_tw for row in detail.history]
+    assert detail.revert_tickets == {}

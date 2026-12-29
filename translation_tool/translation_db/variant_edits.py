@@ -17,6 +17,7 @@ import sqlite3
 import uuid
 from dataclasses import dataclass
 
+from translation_tool.translation_db.change_tracker import SEQ_KEY
 from translation_tool.translation_db.content_identity import same_text_kinds
 from translation_tool.translation_db.schema import SRC_MANUAL
 from translation_tool.translation_db.variants import UNTRANSLATED_SQL, variant_id
@@ -458,8 +459,14 @@ def suggestions(
 
 
 def state_digest(conn: sqlite3.Connection, vid: int) -> str:
-    """這份原文所有譯文（含修訂序號）與記錄的摘要；任何一列寫入過就會不同。"""
+    """這份原文所有譯文（含修訂序號）與記錄的摘要；任何一列寫入過就會不同。
+
+    外部 SQL 直接改寫不會遞增修訂序號，改了又改回來時內容完全相同，所以一併納入
+    外部寫入序號（見 ``change_tracker``）；其他位置的外部寫入也會讓憑據失效，重新整理即可。
+    """
     digest = hashlib.sha256()
+    seq = conn.execute("SELECT value FROM meta WHERE key=?", (SEQ_KEY,)).fetchone()
+    digest.update(repr(seq).encode())
     for table in ("variant_translation", "variant_history"):
         for row in conn.execute(
             f"SELECT * FROM {table} WHERE variant_id=? ORDER BY id", (vid,)

@@ -329,8 +329,12 @@ class HistoryRevertMixin:
     ) -> dict[int, RevertTicket]:
         """條目目前顯示的各筆記錄的還原憑據，以歷史編號為鍵。"""
         records = [row for row in history if row.action in _ACTION_GROUPS]
-        # 唯讀開啟的舊版資料庫沒有修訂序號，也不能還原
-        readable = self.has_translation_revision and self.has_history_revision
+        # 唯讀開啟的舊版資料庫沒有修訂序號或來源欄位，也不能還原
+        readable = (
+            self.has_translation_revision
+            and self.has_history_revision
+            and self.has_history_source
+        )
         if not records or not readable:
             return {}
         database = self._database_identity()
