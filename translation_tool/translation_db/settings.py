@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import threading
 import time
@@ -96,8 +97,9 @@ class DbSettings:
         from translation_tool.utils.config_manager import resolve_project_path
 
         path = resolve_project_path(self.path or DEFAULT_DB_FILE)
-        # 填的是資料夾：使用該資料夾內的預設檔名
-        return path / DEFAULT_DB_FILE if path.is_dir() else path
+        # 填的是資料夾：使用該資料夾內的預設檔名。頁面建構與開始任務都會呼叫，
+        # 所以讀不到檔案狀態時（``Path.is_dir()`` 會丟例外）照原路徑回傳，由開啟時說明原因
+        return path / DEFAULT_DB_FILE if os.path.isdir(path) else path
 
 
 # 路徑文字整理共用 utils.path_text（資料庫路徑、各頁路徑欄位、路徑解析同一套規則）
@@ -195,7 +197,7 @@ def read_stored_priority(path: Path) -> source_priority.StoredPriority:
 def _read_source_state(
     path: Path,
 ) -> tuple[dict[str, int], source_priority.StoredPriority]:
-    if not path.is_file():
+    if not os.path.isfile(path):  # 讀不到狀態時不丟例外
         return {}, source_priority.parse(None)
     sig = _file_signature(path)
     cached = _registry_cache.get(path)
@@ -645,18 +647,27 @@ def query_db[T](settings: DbSettings, read: Callable[[TranslationDB], T]) -> T |
     path = Path(settings.path or DEFAULT_DB_FILE)
     try:
         path = settings.resolved_path()
-        try:
-            path.stat()  # ``is_file()`` 會把權限或磁碟錯誤也當成檔案不存在
-        except (FileNotFoundError, NotADirectoryError):
+        if _is_absent(path):
             log_info(f"📚 預翻譯資料庫尚未建立（{path}），已略過")
             return None
         db = _open_db(settings, create=False, readonly=True, sync_priority=None)
-        if db is None:
+        if db is not None:
+            with closing(db):
+                return read(db)
+        if _is_absent(path):  # 確認存在之後才被移走
             return None
-        with closing(db):
-            return read(db)
+        raise OSError("檔案存在，但讀不到它的狀態或不是一般檔案")
     except (sqlite3.Error, OSError, ValueError) as exc:
         raise _unavailable_error(path, exc) from exc
+
+
+def _is_absent(path: Path) -> bool:
+    """檔案是否確實不存在；``is_file()`` 會把部分權限或磁碟錯誤也當成不存在，這裡原樣丟出。"""
+    try:
+        path.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    return False
 
 
 def _unavailable_error(path: Path, exc: Exception) -> DatabaseUnavailableError:

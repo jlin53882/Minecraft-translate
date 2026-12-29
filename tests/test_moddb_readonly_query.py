@@ -13,6 +13,7 @@ from app.views.merge import merge_db_options
 from app.views.moddb import lm_db_options, version_picker
 from tests.test_moddb_view import seed
 from translation_tool.translation_db import DbSettings, TranslationDB
+from translation_tool.translation_db import settings as settings_module
 from translation_tool.translation_db.required_structure import required_columns
 from translation_tool.translation_db.schema import (
     DB_BUSY,
@@ -23,6 +24,7 @@ from translation_tool.translation_db.schema import (
     SCHEMA_VERSION,
     DatabaseUnavailableError,
 )
+from translation_tool.utils import config_manager
 
 VERSIONS = ["1.21.1", "1.20.1"]
 _connect = sqlite3.connect
@@ -55,7 +57,8 @@ def writable_opens(monkeypatch):
         return _connect(database, *args, **kwargs)
 
     monkeypatch.setattr(sqlite3, "connect", connect)
-    return opened
+    yield opened
+    assert opened == []
 
 
 def _downgrade(path, version: int) -> None:
@@ -233,21 +236,57 @@ def test_lm_page_explains_a_failed_version_list(settings, monkeypatch):
     assert "資料庫無法使用：資料庫正被占用" in options.info.value
 
 
-def test_unreadable_file_state_is_not_reported_as_missing(settings, monkeypatch):
-    path = settings.resolved_path()
-    real_stat = type(path).stat
+def _break_stat(monkeypatch, path, *, after: int = 0) -> None:
+    """``path`` 前 ``after`` 次狀態查詢正常，之後都因權限失敗。"""
+    real_stat, seen = type(path).stat, []
 
     def stat(self, **kwargs):
         if self == path:
-            raise PermissionError(13, "Permission denied")
+            seen.append(self)
+            if len(seen) > after:
+                raise PermissionError(13, "Permission denied")
         return real_stat(self, **kwargs)
 
     monkeypatch.setattr(type(path), "stat", stat)
-    monkeypatch.setattr(type(path), "is_file", lambda _self: False)
+
+
+@pytest.mark.parametrize("after", [0, 1])
+@pytest.mark.parametrize("is_file_raises", [True, False])
+def test_unreadable_file_state_is_not_reported_as_missing(
+    settings, monkeypatch, after, is_file_raises
+):
+    path = settings.resolved_path()
+    if not is_file_raises:  # 較新的 Python 遇到任何 OSError 都回傳 False
+        monkeypatch.setattr(type(path), "is_file", lambda _self: False)
+    _break_stat(monkeypatch, path, after=after)
     with pytest.raises(DatabaseUnavailableError) as raised:
         moddb_service.database_version_choices(settings)
     assert raised.value.kind == DB_UNREADABLE
-    assert str(path) in moddb_service.summarize_database(settings)["problem"]
+
+
+def test_file_removed_after_the_first_check_is_missing(settings, monkeypatch):
+    path = settings.resolved_path()
+    monkeypatch.setattr(
+        settings_module, "_open_db", lambda *_a, **_k: path.unlink() or None
+    )
+    assert moddb_service.summarize_database(settings) is None
+
+
+def test_pages_open_when_the_configured_path_cannot_be_inspected(settings, monkeypatch):
+    """設定載入、頁面建構與任務快照都會先解析路徑，不能在顯示原因之前就中斷。"""
+    path = settings.resolved_path()
+    config = {"translation_db": {"path": str(path), "version": "1.21.1"}}
+    monkeypatch.setattr(config_manager, "load_config", lambda *_a, **_k: config)
+    _break_stat(monkeypatch, path)
+
+    assert str(path) in moddb_service.summarize_database()["problem"]
+    with pytest.raises(DatabaseUnavailableError):
+        moddb_service.database_version_choices()
+    lm = lm_db_options.LmDbOptions(lambda: None)
+    assert "資料庫無法使用" in lm.info.value
+    assert lm.snapshot_for_run() is not None
+    merge = merge_db_options.MergeDbOptions(lambda: None)
+    assert "資料庫不能用" in merge.snapshot_for_run().warning
 
 
 def test_unresolvable_path_is_reported(settings, monkeypatch):
