@@ -1737,7 +1737,7 @@ def test_content_lookups_use_the_content_index_even_without_statistics(db_path):
     seed(db_path)
     db = TranslationDB(db_path)
     row = db.list_entries("1.21.1")[0][0]
-    for method in (db.entry_detail, db._same_content):
+    for method in (db._read_entry_detail, db._same_content):
         assert "_content_table" in inspect.getsource(method)
     assert "INDEXED BY idx_entry_content_ns" in db._content_table()
     plan = _plan(

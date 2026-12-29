@@ -1012,11 +1012,8 @@ class EntriesPanel(ft.Column):
     def _clear_review(self, _e=None) -> None:
         self._review_controller.clear_review(_e)
 
-    def _revert(self, history_id: int) -> None:
-        entry_writes.revert_history(self, history_id)
-
-    def _revert_batch(self, batch_id: str) -> None:
-        entry_writes.revert_batch(self, batch_id)
+    def _revert(self, ticket) -> None:
+        entry_writes.revert_update(self, ticket)
 
     def show_filter(self, state: str) -> None:
         """從其他頁籤（總覽／掃描結果）跳進來時套用狀態篩選。"""

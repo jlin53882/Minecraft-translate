@@ -276,7 +276,7 @@ def test_apply_writes_reviewed_manual_rows_and_keeps_old_translations(db):
     ).fetchall()
     assert rows == [(SRC_JAR_TW, "閉合", None), (SRC_MANUAL, "關閉", "reviewed")]
     note = db._conn.execute(
-        "SELECT note, action FROM history WHERE id=?", (result.history_id,)
+        "SELECT note, action FROM history WHERE id=?", (result.ticket.record.id,)
     ).fetchone()
     assert note == ("同文統一", "review")
     assert _groups(db) == []  # 統一後沒有不一致了
@@ -371,7 +371,7 @@ def test_apply_is_one_history_batch_and_revertible(db):
     ).fetchall()
     assert len(batches) == 1
 
-    assert db.revert(result.history_id) == 2
+    assert db.revert_update(result.ticket) == 2
     assert _zh(db, "b") == "閉合" and _zh(db, "c") == ""
     (group,) = _groups(db)
     assert group.distinct_translations == 2
@@ -388,7 +388,7 @@ def test_revert_restores_an_overwritten_reviewed_translation(db):
         _apply_items(group, "關閉", include_reviewed=True)
     )
     assert _zh(db, "b") == "關閉"
-    assert db.revert(result.history_id) == 1
+    assert db.revert_update(result.ticket) == 1
     assert _zh(db, "b") == "閉合"
 
 

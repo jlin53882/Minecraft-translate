@@ -87,6 +87,7 @@ from translation_tool.translation_db.history_retention import (
     HISTORY_RETENTION_LIMIT,
     prune_history_for_entries,
 )
+from translation_tool.translation_db.history_revert import HistoryRevertMixin
 from translation_tool.translation_db.models import (
     QUALITY_ADVISORY_STATUSES,
     AITranslationReplaceResult,
@@ -94,7 +95,6 @@ from translation_tool.translation_db.models import (
     BatchReplacePlan,
     BatchReplaceResult,
     BatchReplaceSkipped,
-    BatchRevertResult,
     EffectivePackTranslation,
     EffectiveSourceStat,
     EntryDetail,
@@ -537,6 +537,7 @@ class TranslationDB(
     CleanupMixin,
     VariantEditsMixin,
     HistoryRestoreMixin,
+    HistoryRevertMixin,
 ):
     """資料庫存取物件（執行緒安全：單一連線 + 可重入鎖）。"""
 
@@ -3945,92 +3946,6 @@ class TranslationDB(
                     shadowed += 1
         return shadowed
 
-    def revert_batch_replace(self, batch_id: str) -> BatchRevertResult:
-        """CAS 還原仍維持目前內容的批次資料列，保留較新的編輯。"""
-        reverted: list[int] = []
-        skipped = 0
-        with self._tx(bump_generation_on_noop=False) as conn:
-            rows = conn.execute(
-                "SELECT id,entry_id,new_zh_tw,prev_manual,prev_checker,prev_review_status,"
-                "new_checker,new_review_status,prev_revision,new_revision FROM history "
-                "WHERE batch=? AND action='batch_replace' ORDER BY id DESC",
-                (batch_id,),
-            ).fetchall()
-            revert_batch = uuid.uuid4().hex
-            for (
-                hid,
-                eid,
-                new_text,
-                prev_text,
-                prev_checker,
-                prev_status,
-                new_checker,
-                new_status,
-                prev_revision,
-                new_revision,
-            ) in rows:
-                cur = conn.execute(
-                    "SELECT zh_tw,checker,review_status,revision FROM translation "
-                    "WHERE entry_id=? AND source=?",
-                    (eid, SRC_MANUAL),
-                ).fetchone()
-                if (
-                    cur is None
-                    or cur[0] != new_text
-                    or cur[1] != new_checker
-                    or cur[2] != new_status
-                    or not self._is_state_after(
-                        conn, eid, SRC_MANUAL, cur[3], new_revision
-                    )
-                ):
-                    skipped += 1
-                    continue
-                if prev_text is not None and (
-                    prev_checker is None or prev_status is None
-                ):
-                    skipped += 1
-                    continue
-                if prev_text is None:
-                    conn.execute(
-                        "DELETE FROM translation WHERE entry_id=? AND source=?",
-                        (eid, SRC_MANUAL),
-                    )
-                    restored = None
-                else:
-                    conn.execute(
-                        "UPDATE translation SET zh_tw=?,checker=?,review_status=?,"
-                        "updated_at=CURRENT_TIMESTAMP WHERE entry_id=? AND source=?",
-                        (prev_text, prev_checker, prev_status, eid, SRC_MANUAL),
-                    )
-                    restored = conn.execute(
-                        "SELECT checker,review_status,revision FROM translation "
-                        "WHERE entry_id=? AND source=?",
-                        (eid, SRC_MANUAL),
-                    ).fetchone()
-                conn.execute(
-                    "INSERT INTO history (entry_id,batch,action,old_zh_tw,new_zh_tw,note,"
-                    "prev_checker,prev_review_status,new_checker,new_review_status,"
-                    "prev_revision,new_revision) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-                    (
-                        eid,
-                        revert_batch,
-                        "batch_revert",
-                        new_text,
-                        prev_text or "",
-                        f"批次還原 #{hid}",
-                        cur[1],
-                        cur[2],
-                        restored[0] if restored else None,
-                        restored[1] if restored else None,
-                        cur[3],
-                        restored[2] if restored else None,
-                    ),
-                )
-                self._restore_cleared_reviews(conn, batch_id, eid)
-                reverted.append(eid)
-            self._refresh(conn, reverted)
-        return BatchRevertResult(len(reverted), skipped, len(reverted) + skipped)
-
     def get_entry(self, entry_id: int) -> EntryRow | None:
         effective_created = (
             "et.created_at" if self.has_translation_created_at else "NULL"
@@ -4373,6 +4288,12 @@ class TranslationDB(
         self, entry_id: int, *, text_limit: int = 200
     ) -> EntryDetail | None:
         """編輯區需要的全部資料：各來源譯文、同鍵值其他版本、相同原文建議、異動記錄。"""
+        with self._read_transaction():  # 還原憑據要和顯示的內容來自同一份資料
+            return self._read_entry_detail(entry_id, text_limit=text_limit)
+
+    def _read_entry_detail(
+        self, entry_id: int, *, text_limit: int = 200
+    ) -> EntryDetail | None:
         entry = self.get_entry(entry_id)
         if entry is None:
             return None
@@ -4488,6 +4409,7 @@ class TranslationDB(
                 (entry_id,),
             )
         ]
+        detail.revert_tickets = self._entry_tickets(self._conn, entry, detail.history)
         return detail
 
     # ------------------------------------------------------------ 手動更新
@@ -4732,15 +4654,18 @@ class TranslationDB(
 
     def _restore_cleared_reviews(
         self, conn: sqlite3.Connection, batch: str, entry_id: int
-    ) -> None:
-        """還原人工寫入時，把同一個 batch 退回的審核標記復原（列沒被動過才復原）。"""
+    ) -> int:
+        """還原人工寫入時，把同一個 batch 退回的審核標記復原（列沒被動過才復原），回傳復原數。"""
         # 不寫 ORDER BY id：有排序時規劃器會改走 idx_history_batch（同一批次可有數十萬列，
         # 每個條目都讀完整批），沒有排序才用 (entry_id, action) 索引；每個條目最多數列，在 Python 排序。
+        if not batch:  # 沒有批次編號的舊記錄彼此無關
+            return 0
         cleared = conn.execute(
             "SELECT id, source_id, new_zh_tw, prev_review_status, new_revision "
             "FROM history WHERE entry_id=? AND action='review_clear' AND batch=?",
             (entry_id, batch),
         ).fetchall()
+        restored_count = 0
         for hid, source, zh_tw, prev_status, new_revision in sorted(
             cleared, reverse=True
         ):
@@ -4786,6 +4711,8 @@ class TranslationDB(
                     source,
                 ),
             )
+            restored_count += 1
+        return restored_count
 
     def save_manual(
         self,
@@ -5253,229 +5180,6 @@ class TranslationDB(
             target_revision,
             manual_source=SRC_MANUAL,
         )
-
-    def revert(self, history_id: int, *, whole_batch: bool = True) -> int:
-        """依 history 記錄還原單筆或整批變更，並回傳實際還原的條目數。"""
-        row = self._one("SELECT batch, action FROM history WHERE id=?", (history_id,))
-        if row is None:
-            return 0
-        if row[1] in ("quality_repair", "quality_repair_review"):
-            where, params = (
-                ("batch = ?", [row[0]]) if whole_batch else ("id = ?", [history_id])
-            )
-            reverted: list[int] = []
-            new_batch = uuid.uuid4().hex
-            with self._tx(bump_generation_on_noop=False, keep_review=True) as conn:
-                rows = conn.execute(
-                    "SELECT id, entry_id, old_zh_tw, new_zh_tw, source_id, "
-                    "prev_checker, prev_review_status, new_checker, "
-                    "new_review_status, prev_revision, new_revision, "
-                    "repair_prev_zh_tw FROM history "
-                    "WHERE action IN ('quality_repair','quality_repair_review') "
-                    f"AND {where} ORDER BY id DESC",
-                    params,
-                ).fetchall()
-                for (
-                    hid,
-                    eid,
-                    old_text,
-                    new_text,
-                    source_id,
-                    previous_checker,
-                    previous_review,
-                    new_checker,
-                    new_review,
-                    previous_revision,
-                    new_revision,
-                    previous_repair_text,
-                ) in rows:
-                    if source_id is None:
-                        continue
-                    current = conn.execute(
-                        "SELECT zh_tw, checker, review_status, revision FROM translation "
-                        "WHERE entry_id=? AND source=?",
-                        (eid, source_id),
-                    ).fetchone()
-                    if current is None or current[0] != new_text:
-                        continue
-                    if new_revision is not None and not self._is_state_after(
-                        conn, eid, source_id, current[3], new_revision
-                    ):
-                        continue
-                    if current[1] != new_checker or current[2] != new_review:
-                        continue
-                    if source_id == SRC_AI_REPAIR and previous_revision is None:
-                        conn.execute(
-                            "DELETE FROM translation WHERE entry_id=? AND source=?",
-                            (eid, source_id),
-                        )
-                    else:
-                        conn.execute(
-                            "UPDATE translation SET zh_tw=?, checker=?, review_status=?, "
-                            "updated_at=CURRENT_TIMESTAMP WHERE entry_id=? AND source=?",
-                            (
-                                previous_repair_text
-                                if source_id == SRC_AI_REPAIR
-                                and previous_repair_text is not None
-                                else old_text,
-                                previous_checker or "",
-                                previous_review,
-                                eid,
-                                source_id,
-                            ),
-                        )
-                    restored = conn.execute(
-                        "SELECT checker, review_status, revision FROM translation "
-                        "WHERE entry_id=? AND source=?",
-                        (eid, source_id),
-                    ).fetchone()
-                    conn.execute(
-                        "INSERT INTO history (entry_id, batch, action, old_zh_tw, "
-                        "new_zh_tw, note, prev_checker, prev_review_status, "
-                        "new_checker, new_review_status, prev_revision, new_revision, "
-                        "source_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                        (
-                            eid,
-                            new_batch,
-                            "revert",
-                            new_text,
-                            (
-                                previous_repair_text
-                                if source_id == SRC_AI_REPAIR
-                                and previous_repair_text is not None
-                                else old_text
-                            ),
-                            f"還原 #{hid}",
-                            current[1],
-                            current[2],
-                            restored[0] if restored else "",
-                            restored[1] if restored else None,
-                            current[3],
-                            restored[2] if restored else None,
-                            source_id,
-                        ),
-                    )
-                    reverted.append(eid)
-                self._refresh(conn, reverted)
-            return len(reverted)
-        where, params = (
-            ("batch = ?", [row[0]]) if whole_batch else ("id = ?", [history_id])
-        )
-        reverted: list[int] = []
-        new_batch = uuid.uuid4().hex
-        with self._tx(bump_generation_on_noop=False, keep_review=True) as conn:
-            for (
-                hid,
-                eid,
-                new_tw,
-                prev_manual,
-                prev_checker,
-                prev_review_status,
-                new_checker,
-                new_review_status,
-                prev_revision,
-                new_revision,
-                row_source,
-                row_batch,
-                row_action,
-            ) in conn.execute(
-                f"SELECT id, entry_id, new_zh_tw, prev_manual, prev_checker, "
-                f"prev_review_status, new_checker, new_review_status, "
-                f"prev_revision, new_revision, source_id, batch, action FROM history "
-                f"WHERE action IN ('manual','review','review_unmark','smart_review_apply') AND {where} "
-                "ORDER BY id DESC",
-                params,
-            ).fetchall():
-                # 審核不改變來源：history 記錄實際被改的來源，舊紀錄一律是人工
-                rsrc = SRC_MANUAL if row_source is None else int(row_source)
-                cur = conn.execute(
-                    "SELECT zh_tw, checker, review_status, revision FROM translation "
-                    "WHERE entry_id=? AND source=?",
-                    (eid, rsrc),
-                ).fetchone()
-                if cur is None or cur[0] != new_tw:
-                    continue  # 之後又被改過，不覆蓋
-                if new_revision is not None:
-                    # 序號全庫遞增，A→B→C→B 不會讓舊紀錄看起來又是最新；
-                    # 只有逐步還原回來、紀錄相接的才算同一個狀態。
-                    if not self._is_state_after(conn, eid, rsrc, cur[3], new_revision):
-                        continue
-                else:
-                    # Legacy histories have no revision. Require no later known
-                    # manual mutation and refuse to invent missing old metadata.
-                    later = conn.execute(
-                        "SELECT 1 FROM history WHERE entry_id=? AND id>? "
-                        "AND action IN ('manual','review','review_unmark','smart_review_apply','revert','batch_replace',"
-                        "'batch_revert','quality_repair','quality_repair_review') LIMIT 1",
-                        (eid, hid),
-                    ).fetchone()
-                    if later:
-                        continue
-                if new_review_status is not None:
-                    if cur[1] != new_checker or cur[2] != new_review_status:
-                        continue
-                elif cur[2] not in (None, "legacy_unknown"):
-                    continue  # 舊 history 沒有狀態快照，只能還原未被新版操作改動的舊列
-                if (
-                    row_action != "review_unmark"
-                    and prev_manual is not None
-                    and (prev_checker is None or prev_review_status is None)
-                ):
-                    continue  # 不虛構舊 checker／審核狀態，避免改變有效譯文排序
-                if prev_manual is None:
-                    conn.execute(
-                        "DELETE FROM translation WHERE entry_id=? AND source=?",
-                        (eid, rsrc),
-                    )
-                else:
-                    restored_review_status = (
-                        None
-                        if row_action == "review_unmark"
-                        and prev_review_status == "legacy_unknown"
-                        else prev_review_status
-                    )
-                    conn.execute(
-                        "UPDATE translation SET zh_tw=?, checker=?, review_status=?, "
-                        "updated_at=CURRENT_TIMESTAMP "
-                        "WHERE entry_id=? AND source=?",
-                        (
-                            prev_manual,
-                            prev_checker,
-                            restored_review_status,
-                            eid,
-                            rsrc,
-                        ),
-                    )
-                restored = conn.execute(
-                    "SELECT checker, review_status, revision FROM translation "
-                    "WHERE entry_id=? AND source=?",
-                    (eid, rsrc),
-                ).fetchone()
-                conn.execute(
-                    "INSERT INTO history (entry_id, batch, action, old_zh_tw, new_zh_tw, "
-                    "note, prev_checker, prev_review_status, new_checker, new_review_status, "
-                    "prev_revision, new_revision, source_id) "
-                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                    (
-                        eid,
-                        new_batch,
-                        "revert",
-                        new_tw,
-                        prev_manual or "",
-                        f"還原 #{hid}",
-                        cur[1],
-                        cur[2],
-                        restored[0] if restored else None,
-                        restored[1] if restored else None,
-                        cur[3],
-                        restored[2] if restored else None,
-                        rsrc,
-                    ),
-                )
-                self._restore_cleared_reviews(conn, row_batch, eid)
-                reverted.append(eid)
-            self._refresh(conn, reverted)
-        return len(reverted)
 
     # ------------------------------------------------------------ AI 寫回
     def write_back(

@@ -1454,7 +1454,7 @@ def test_entries_revert_restores_previous_translation(entries):
     entries._save()
     entries._page._run_all_tasks()
     history = entries.detail.history[0]
-    entries._revert(history.id)
+    entries._revert(entries.detail.revert_tickets[history.id])
     db = entries.db()
     assert (
         next(r for r in db.list_entries("1.21.1")[0] if r.key == "item.foo.a").zh_tw

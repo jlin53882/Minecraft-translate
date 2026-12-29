@@ -10,6 +10,8 @@ from app.ui.design import C
 from app.views.moddb.history_renderer import _history_event, _translation_row
 from app.views.moddb.suggestions import build_suggestions
 
+PANEL = NS(detail=NS(revert_tickets={}))
+
 
 def _walk(control):
     yield control
@@ -127,7 +129,7 @@ def _event(**kw):
 
 
 def test_history_event_diffs_old_and_new_with_prefix_outside_spans():
-    column = _history_event(NS(), _event(), {})
+    column = _history_event(PANEL, _event(), {})
     spans = _span_texts(column)
     assert len(spans) == 2
     assert all(_has_diff(t) for t in spans)  # 兩邊都標差異
@@ -137,7 +139,7 @@ def test_history_event_diffs_old_and_new_with_prefix_outside_spans():
 
 
 def test_history_event_without_old_text_only_marks_invisible():
-    column = _history_event(NS(), _event(old_zh_tw=None, new_zh_tw=" 新譯"), {})
+    column = _history_event(PANEL, _event(old_zh_tw=None, new_zh_tw=" 新譯"), {})
     (text,) = _span_texts(column)
     assert _plain(text).startswith("·")
     assert not _has_diff(text)

@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
+from typing import Any
 
 import flet as ft
 
@@ -18,6 +20,7 @@ from app.services_impl.moddb_source_service import source_label, source_tone
 from app.services_impl.moddb_variants_service import (
     SRC_MANUAL,
     ExpectedState,
+    VariantHistoryRow,
     VariantTarget,
 )
 from app.ui import design, kit
@@ -51,7 +54,7 @@ class EditorActions:
     review: Callable[[bool], None]
     adopt: Callable[[], None]
     delete: Callable[[], None]
-    revert: Callable[[int], None]
+    revert: Callable[[Any, VariantHistoryRow, tuple[str, str]], None]
     step: Callable[[int], None]
 
 
@@ -353,7 +356,7 @@ class VariantEditor:
             controls = build_history(
                 self._detail,
                 self._catalog,
-                on_revert=self._actions.revert,
+                on_revert=partial(self._actions.revert, self.row),
                 busy=self.busy,
             )
         else:

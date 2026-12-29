@@ -16,6 +16,7 @@ from app.services_impl.moddb_service import (
     CATEGORY_INCONSISTENT,
     MAX_SOURCE_CHARS,
     QueryCancelled,
+    RevertTicket,
     SameTextApplyItem,
     SameTextGroup,
     SameTextMember,
@@ -41,6 +42,7 @@ from app.ui.dialogs import (
 from app.ui.page_post import post_to_ui
 from app.ui.snack import show_snack
 from app.ui.update_scope import isolate, update_regions
+from app.views.moddb import entry_writes
 from app.views.moddb.formatting import format_count, kind_label, shorten
 from app.views.moddb.result_mod_options import ResultModOptions
 from app.views.moddb.same_text_review_text import (
@@ -171,7 +173,7 @@ class SameTextReviewDialog:
         self.expanded: set[str] = set()  # 已展開成員清單的群組（預設全部收合）
         self._cards: dict[str, dict[str, ft.Control]] = {}  # 群組 → 標題列控制項
         self.choice: dict[str, str] = {}  # 群組 → 使用者選的統一譯文
-        self.last_history_id: int | None = None
+        self.last_ticket: RevertTicket | None = None
         self._confirm_overwrite = False
         self._busy = False
         self._closed = False
@@ -895,8 +897,8 @@ class SameTextReviewDialog:
             show_snack(self.page, f"統一失敗：{error}；詳情見後台 log", C.RED)
             return
         if result.applied:
-            self.last_history_id = result.history_id
-        self.revert_btn.visible = self.last_history_id is not None
+            self.last_ticket = result.ticket
+        self.revert_btn.visible = self.last_ticket is not None
         notes = [
             f"、已過期略過 {result.stale} 筆" if result.stale else "",
             f"、已審核未覆蓋 {result.skipped_reviewed} 筆"
@@ -913,18 +915,13 @@ class SameTextReviewDialog:
 
     def _revert(self, _e=None) -> None:
         db = self.get_db()
-        if db is None or self._busy or self.last_history_id is None:
+        if db is None or self._busy or self.last_ticket is None:
             return
-        history_id = self.last_history_id
+        ticket = self.last_ticket
         self._set_busy(True, "復原上一次統一…")
 
         def work() -> None:
-            count = error = None
-            try:
-                count = db.revert(history_id)
-            except Exception as exc:  # noqa: BLE001 - worker boundary
-                error = exc
-                log_exception("同文一致性審核：復原失敗")
+            count, error = entry_writes.try_revert(db, ticket, "同文一致性審核")
             self._post(self._reverted, count, error)
 
         self._launch_write(work, "Mod 資料庫同文一致性審核復原")
@@ -932,9 +929,9 @@ class SameTextReviewDialog:
     def _reverted(self, count, error) -> None:
         self._set_busy(False)
         if error is not None:
-            show_snack(self.page, f"復原失敗：{error}；詳情見後台 log", C.RED)
+            entry_writes.show_revert_problem(self.page, error, "復原")
             return
-        self.last_history_id = None
+        self.last_ticket = None
         self.revert_btn.visible = False
         show_snack(self.page, f"已復原 {format_count(count)} 筆", C.EM)
         self._after_write()

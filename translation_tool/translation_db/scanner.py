@@ -64,7 +64,7 @@ from translation_tool.translation_db.identity import (
     patchouli_dir_names,
 )
 from translation_tool.translation_db.lang_short_text_rescue import rescued_lang_values
-from translation_tool.translation_db.models import IngestStats, ScanItem
+from translation_tool.translation_db.models import IngestStats, RevertTicket, ScanItem
 from translation_tool.translation_db.pack_archive import (
     extract_pack_members,
     is_pack_source_member,
@@ -203,7 +203,7 @@ class ScanReport:
     stats: IngestStats = field(default_factory=IngestStats)
     # 本次匯入交易實際新增的條目與新增譯文的條目（供匯入後的跨版本沿用界定範圍）
     touched_entry_ids: set[int] = field(default_factory=set, repr=False, compare=False)
-    reuse_history_id: int | None = None  # 自動沿用的歷史編號，可整批復原
+    reuse_ticket: RevertTicket | None = None  # 自動沿用的批次，可整批復原
     reuse_applied: int = 0  # 沿用其他版本已審核譯文的筆數
     reuse_conflicts: int = 0  # 各版本已審核譯文不一致、未處理的筆數
     reuse_skipped_reviewed: int = 0  # 目標已審核而保留的筆數
@@ -265,7 +265,7 @@ class ScanReport:
             "added_translations": self.stats.added_translations,
             "en_changed": self.stats.en_changed,
             "adopted": self.stats.adopted,
-            "reuse_history_id": self.reuse_history_id,
+            "reuse_ticket": self.reuse_ticket,
             "reuse_applied": self.reuse_applied,
             "reuse_conflicts": self.reuse_conflicts,
             "reuse_skipped_reviewed": self.reuse_skipped_reviewed,

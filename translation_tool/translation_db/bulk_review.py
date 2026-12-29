@@ -501,9 +501,10 @@ class BulkReviewMixin:
                 synced += sum(1 for change in done if not change.is_self)
                 touched.extend(change.entry_id for change in done)
             self._refresh(conn, touched)
+            ticket = self._batch_ticket(conn, batch)
         if progress_callback is not None:
             progress_callback("批量審核已提交", 1.0)
-        return BulkReviewResult(batch, reviewed, synced, stale)
+        return BulkReviewResult(batch, reviewed, synced, stale, ticket)
 
     def _bulk_review_siblings_unchanged(
         self,
@@ -524,13 +525,3 @@ class BulkReviewMixin:
         }
         previewed = {info[0]: info for info in plan.sibling_info if info[0] in wanted}
         return current == previewed
-
-    def revert_review_batch(self, batch_id: str) -> int:
-        """還原一次批量審核（沿用單筆還原的 CAS 檢查；之後又被改過的條目不覆蓋）。"""
-        row = self._one(
-            "SELECT id FROM history WHERE batch=? AND action='review' LIMIT 1",
-            (batch_id,),
-        )
-        if row is None:
-            return 0
-        return self.revert(int(row[0]), whole_batch=True)

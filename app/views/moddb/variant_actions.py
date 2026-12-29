@@ -68,10 +68,10 @@ def review(panel, reviewed: bool) -> None:
     )
 
 
-def revert(panel, history_id: int) -> None:
-    """還原一筆修改記錄。"""
-    row, db = panel.editor.row, panel.get_db()
-    if row is None or db is None:
+def revert(panel, row, record, stamp: tuple[str, str]) -> None:
+    """還原一筆修改記錄；``row``、``record`` 與 ``stamp`` 都是建立按鈕時畫面上的。"""
+    db = panel.get_db()
+    if db is None:
         return
 
     def done(_count) -> None:
@@ -82,7 +82,7 @@ def revert(panel, history_id: int) -> None:
         panel,
         row,
         "還原",
-        lambda: db.revert_variant_history(target_of(row), history_id, actor=ACTOR),
+        lambda: db.revert_variant_history(target_of(row), record, stamp, actor=ACTOR),
         done,
     )
 

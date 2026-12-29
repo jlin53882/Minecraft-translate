@@ -20,6 +20,7 @@ from app.services_impl.moddb_service import (
     SRC_JAR_TW,
     SRC_MANUAL,
     SRC_SUBTITLE,
+    RevertTicket,
     ScanOptions,
     current_settings,
     pack_format_hint,
@@ -122,7 +123,7 @@ class ScanPanel(ft.Column):
         # 已提示版本不符的（來源、版本）與當時的模組包版本；同一組再按一次「開始掃描」才寫入
         self._mismatch_shown: tuple[tuple[str, str], str] | None = None
         self._started_with = ("", "")
-        self._last_reuse_history_id: int | None = None
+        self._last_reuse_ticket: RevertTicket | None = None
         self.refresh_indicator = ft.Text(
             "背景更新版本清單中…", size=12, color=C.MUTED, visible=False
         )
@@ -776,7 +777,7 @@ class ScanPanel(ft.Column):
     def _apply_reuse_summary(self, s: dict) -> None:
         """顯示匯入後沿用其他版本已審核譯文的結果；有衝突或保留項目時可開啟差異審核。"""
         text = scan_reuse_text(s)
-        self._last_reuse_history_id = s.get("reuse_history_id")
+        self._last_reuse_ticket = s.get("reuse_ticket")
         self.reuse_row_summary.visible = bool(text)
         self.reuse_text.value = text
 
@@ -790,7 +791,7 @@ class ScanPanel(ft.Column):
             self._get_db,
             version,
             lambda _r: self._on_finished and self._on_finished(),
-            last_history_id=self._last_reuse_history_id,
+            last_ticket=self._last_reuse_ticket,
         ).open()
 
     def _reset_stats(self) -> None:

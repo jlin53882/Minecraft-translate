@@ -82,10 +82,10 @@ def test_import_reuses_when_only_the_pack_translation_changed(db):
     row = _entry(db, "1.21.1", PACK_NEW)
     assert (row.zh_tw, row.review_status) == ("合成材料", "reviewed")
     note = db._conn.execute(
-        "SELECT note FROM history WHERE id = ?", (result.history_id,)
+        "SELECT note FROM history WHERE id = ?", (result.ticket.record.id,)
     ).fetchone()[0]
     assert note == "依 jar 英文相同，跨版本沿用自 1.21.1"
-    assert db.revert(result.history_id) == 1
+    assert db.revert_update(result.ticket) == 1
     assert _entry(db, "1.21.1", PACK_NEW).zh_tw == ""
 
 
@@ -287,7 +287,7 @@ def test_dialog_apply_writes_jar_english_rows(db, old_text, locale):
     assert (result.applied, result.stale) == (1, 0)
     assert _entry(db, "1.21.1", PACK_NEW).zh_tw == "合成材料"
     note = db._conn.execute(
-        "SELECT note FROM history WHERE id = ?", (result.history_id,)
+        "SELECT note FROM history WHERE id = ?", (result.ticket.record.id,)
     ).fetchone()[0]
     assert note.startswith("依 jar 英文相同")
 

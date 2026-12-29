@@ -43,6 +43,7 @@ from .content_identity import (
     pack_scope_of,
 )
 from .jar_english import jar_english, same_jar_english
+from .models import RevertTicket
 from .quality import translation_issues
 from .query_interrupt import QueryCancelled
 from .schema import (
@@ -199,7 +200,7 @@ class ReuseResult:
     quality_blocked: int = (
         0  # 參考譯文的特殊字元與目標原文不一致，未寫入（逐筆套用可明確確認）
     )
-    history_id: int | None = None  # 任一筆歷史編號，可傳給 ``TranslationDB.revert``
+    ticket: RevertTicket | None = None  # 整批還原的憑據；沒有寫入時為 None
     entry_ids: list[int] = field(default_factory=list)
 
 
@@ -871,8 +872,8 @@ def _write_reference(
     ref: VersionRef,
     batch: str,
     actor: str,
-) -> int:
-    """把參考譯文以已審核狀態寫入目標條目，回傳歷史編號。
+) -> None:
+    """把參考譯文以已審核狀態寫入目標條目，並記錄歷史。
 
     歷史備註記錄參考版本；依 jar 英文判定相同而沿用的另有前綴，可從歷史分辨。
 
@@ -907,7 +908,7 @@ def _write_reference(
         "SELECT checker, revision FROM translation WHERE entry_id=? AND source=?",
         (row.entry_id, target_source),
     ).fetchone()
-    cur = conn.execute(
+    conn.execute(
         "INSERT INTO history (entry_id, batch, actor, action, old_zh_tw, new_zh_tw, "
         "prev_manual, note, prev_checker, prev_review_status, new_checker, "
         "new_review_status, prev_revision, new_revision, source_id) "
@@ -930,7 +931,6 @@ def _write_reference(
             target_source,
         ),
     )
-    return int(cur.lastrowid or 0)
 
 
 def reuse_reviewed(
@@ -966,6 +966,7 @@ def reuse_reviewed(
             for row in rows:
                 _reuse_one(db, conn, row, batch, actor, result)
         db._refresh(conn, result.entry_ids)
+        result.ticket = db._batch_ticket(conn, batch)
     return result
 
 
@@ -1005,11 +1006,10 @@ def _reuse_one(
     elif reference_issues(row, row.reference):
         result.quality_blocked += 1  # 不自動沿用格式有問題的譯文；留給差異審核逐筆確認
     else:
-        hid = _write_reference(db, conn, row, row.reference, batch, actor)
+        _write_reference(db, conn, row, row.reference, batch, actor)
         result.applied += 1
         result.jar_english += int(row.jar_english_same)
         result.entry_ids.append(row.entry_id)
-        result.history_id = result.history_id or hid
 
 
 def apply_references(
@@ -1034,11 +1034,12 @@ def apply_references(
             if not item.confirmed_quality and reference_issues(row, ref):
                 result.quality_blocked += 1
                 continue
-            hid = _write_reference(db, conn, row, ref, batch, actor)
+            _write_reference(db, conn, row, ref, batch, actor)
             result.applied += 1
             result.entry_ids.append(row.entry_id)
-            result.history_id = result.history_id or hid
+
         db._refresh(conn, result.entry_ids)
+        result.ticket = db._batch_ticket(conn, batch)
     return result
 
 

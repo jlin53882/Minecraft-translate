@@ -8,6 +8,7 @@ import flet as ft
 
 from app.services_impl.moddb_service import format_taipei_time
 from app.services_impl.moddb_source_service import source_label
+from app.services_impl.moddb_variants_service import VariantHistoryRow
 from app.ui import kit
 from app.ui.design import C
 from app.views.moddb.formatting import clip_text
@@ -71,7 +72,11 @@ def build_suggestions(
 
 
 def build_history(
-    detail, catalog, *, on_revert: Callable[[int], None], busy: bool = False
+    detail,
+    catalog,
+    *,
+    on_revert: Callable[[VariantHistoryRow, tuple[str, str]], None],
+    busy: bool = False,
 ) -> list[ft.Control]:
     """修改記錄，新的在前；只有目前仍可還原的記錄有「還原」按鈕。"""
     if not detail.history:
@@ -113,7 +118,7 @@ def build_history(
                     "ghost",
                     size="sm",
                     disabled=busy,
-                    on_click=lambda _e, hid=event.id: on_revert(hid),
+                    on_click=lambda _e, record=event: on_revert(record, detail.stamp),
                 )
             )
         controls.append(ft.Column(lines, spacing=3))

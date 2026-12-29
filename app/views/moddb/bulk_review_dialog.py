@@ -7,7 +7,10 @@ import time
 
 import flet as ft
 
-from app.services_impl.moddb_service import BulkReviewPlan, BulkReviewResult
+from app.services_impl.moddb_service import (
+    BulkReviewPlan,
+    BulkReviewResult,
+)
 from app.services_impl.moddb_source_service import source_catalog_for, source_label
 from app.tasks.operation_registry import (
     CancellationPolicy,
@@ -28,6 +31,7 @@ from app.ui.dialogs import (
 from app.ui.page_post import post_to_ui
 from app.ui.snack import show_snack
 from app.ui.update_scope import isolate, update_regions
+from app.views.moddb import entry_writes
 from app.views.moddb.formatting import clip_text, format_count, kind_label, shorten
 from app.views.moddb.operation_summaries import bulk_review_result_text
 from app.views.moddb.pack_scope_dropdown import PackScopeDropdown
@@ -794,7 +798,7 @@ class BulkReviewDialog:
         self.pager.visible = False
         self.selection_row.visible = False
         self.apply_btn.disabled = True
-        self.revert_btn.visible = result.reviewed + result.synced > 0
+        self.revert_btn.visible = result.ticket is not None
         show_snack(self.page, message, C.EM, text_color=C.ON_EM)
         if self.on_complete:
             self.on_complete(result)
@@ -806,18 +810,14 @@ class BulkReviewDialog:
 
     def _revert(self, _e=None) -> None:
         db, result = self.get_db(), self.result
-        if db is None or result is None or self._busy:
+        if db is None or result is None or result.ticket is None or self._busy:
             return
+        ticket = result.ticket
         generation = self._generation
         self._set_busy(True, REVERT_BUSY_TEXT)
 
         def work() -> None:
-            count = error = None
-            try:
-                count = db.revert_review_batch(result.batch)
-            except sqlite3.Error as exc:
-                error = exc
-                log_exception(f"Mod 資料庫批量審核還原失敗：batch={result.batch}")
+            count, error = entry_writes.try_revert(db, ticket, "批量審核")
             self._post(self._apply_revert, generation, count, error)
 
         self._launch(
@@ -837,9 +837,7 @@ class BulkReviewDialog:
             return
         self._set_busy(False)
         if error is not None:
-            show_snack(
-                self.page, f"還原失敗（資料庫錯誤：{error}）；詳情見後台 log", C.RED
-            )
+            entry_writes.show_revert_problem(self.page, error, "還原")
             self._safe_update()
             return
         self.result = None

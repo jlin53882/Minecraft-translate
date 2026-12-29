@@ -4,11 +4,11 @@
 > 範圍：`app/`、`translation_tool/`、`main.py` 內所有帶 `noqa: BLE001／S110／S112` 的位置。
 > 命令列 QA 工具（`md_extract_qa.py`、`md_inject_qa.py`）的 `print` 為刻意保留，不在此表。
 
-共 **340** 項；其中 **83** 項尚未在程式碼內寫明原因（以「分類」說明處理方式）。
+共 **339** 項；其中 **83** 項尚未在程式碼內寫明原因（以「分類」說明處理方式）。
 
 | 分類 | 數量 | 意義 |
 |---|---|---|
-| 已記錄／回報 | 309 | 例外處理本身有 log、提示、回報錯誤事件或重新丟出；寬鬆捕捉是為了不中斷整批流程 |
+| 已記錄／回報 | 308 | 例外處理本身有 log、提示、回報錯誤事件或重新丟出；寬鬆捕捉是為了不中斷整批流程 |
 | UI／畫面保護 | 16 | UI 層的畫面更新、icon 快取等；失敗只影響顯示，不影響資料 |
 | 盡力而為（靜默） | 15 | 引擎層、只有 `pass`／`continue`／回傳常數；失敗不影響結果（例如進度回報、還原失敗時以原始例外為準） |
 
@@ -172,6 +172,7 @@
 | `app/views/moddb/entry_selection.py:select_entry` | BLE001 | 已記錄／回報 | 無法啟動時恢復編輯區 |
 | `app/views/moddb/entry_writes.py:run_write.call` | BLE001 | UI／畫面保護 | worker 邊界：交給 apply 顯示 |
 | `app/views/moddb/entry_writes.py:run_write` | BLE001 | 已記錄／回報 | 無法啟動：讓呼叫端恢復畫面 |
+| `app/views/moddb/entry_writes.py:try_revert` | BLE001 | 已記錄／回報 | worker 邊界：交給畫面顯示 |
 | `app/views/moddb/lm_db_options.py:LmDbOptions._update` | BLE001 | 已記錄／回報 | control may be temporarily detached |
 | `app/views/moddb/lm_db_options.py:LmDbOptions._refresh_database_state` | BLE001 | 已記錄／回報 | LM still permits a manual new target |
 | `app/views/moddb/lm_db_options.py:LmDbOptions._refresh_database_state` | BLE001 | 已記錄／回報 | keep the page usable and expose warning |
@@ -184,7 +185,6 @@
 | `app/views/moddb/review_scope_dialog.py:ReviewScopeController.request_impact` | BLE001 | 已記錄／回報 | 無法啟動時保留上一份預覽 |
 | `app/views/moddb/same_text_review_dialog.py:SameTextReviewDialog._reload.work` | BLE001 | 已記錄／回報 | worker boundary |
 | `app/views/moddb/same_text_review_dialog.py:SameTextReviewDialog._apply.work` | BLE001 | 已記錄／回報 | worker boundary |
-| `app/views/moddb/same_text_review_dialog.py:SameTextReviewDialog._revert.work` | BLE001 | 已記錄／回報 | worker boundary |
 | `app/views/moddb/same_text_review_dialog.py:SameTextReviewDialog._launch` | BLE001 | 已記錄／回報 | restore the dialog if the worker cannot launch |
 | `app/views/moddb/scan_panel.py:ScanPanel._poll` | BLE001 | 已記錄／回報 | 輪詢失敗不能讓畫面永遠卡在「執行中」 |
 | `app/views/moddb/smart_review_context.py:SmartReviewContext.run_background.target` | BLE001 | 已記錄／回報 | UI reports bounded failure |
@@ -206,7 +206,6 @@
 | `app/views/moddb/version_diff_dialog.py:VersionDiffDialog._reload.work` | BLE001 | 已記錄／回報 | worker boundary |
 | `app/views/moddb/version_diff_dialog.py:VersionDiffDialog._apply.work` | BLE001 | 已記錄／回報 | worker boundary |
 | `app/views/moddb/version_diff_dialog.py:VersionDiffDialog._keep_target.work` | BLE001 | 已記錄／回報 | worker boundary |
-| `app/views/moddb/version_diff_dialog.py:VersionDiffDialog._revert.work` | BLE001 | 已記錄／回報 | worker boundary |
 | `app/views/moddb/version_diff_dialog.py:VersionDiffDialog._launch` | BLE001 | 已記錄／回報 | restore the dialog if the worker cannot launch |
 | `app/views/moddb_view.py:_load_overview_snapshot` | BLE001 | 已記錄／回報 | 顯示載入失敗並恢復頁面 |
 | `app/views/moddb_view.py:ModDbView._request_overview_refresh.load` | BLE001 | 已記錄／回報 | page may detach during load |

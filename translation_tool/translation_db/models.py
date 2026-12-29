@@ -175,6 +175,23 @@ class HistoryRow:
 
 
 @dataclass(frozen=True)
+class RevertTicket:
+    """顯示記錄或寫入批次當時記下的一次更新，還原時逐項核對（見 ``history_revert``）。"""
+
+    database: str
+    entry_id: int
+    identity: tuple[str, ...]
+    en_us: str
+    record: HistoryRow
+    batch_size: int  # 同一批次的記錄筆數
+    scope: str  # 整個批次的記錄、條目身分與原文的摘要
+
+    def __str__(self) -> str:
+        """任務摘要與後台記錄只需要批次，不印出譯文與路徑。"""
+        return self.record.batch or f"#{self.record.id}"
+
+
+@dataclass(frozen=True)
 class QualityFilter:
     """Filter the current effective translation using the shared token analyzer."""
 
@@ -581,6 +598,8 @@ class EntryDetail:
     same_key: list[SameKeyRow] = field(default_factory=list)
     same_text: list[SameTextRow] = field(default_factory=list)
     history: list[HistoryRow] = field(default_factory=list)
+    # 歷史編號 → 還原那次更新的憑據；只有可以還原的操作才有
+    revert_tickets: dict[int, RevertTicket] = field(default_factory=dict)
     src_changes: list[SrcChangeRow] = field(default_factory=list)
     # 條目的其他原文（鍵值相同、原文不同）與目前生效譯文；譯文只供流水線查詢
     variants: list[VariantRow] = field(default_factory=list)
@@ -780,3 +799,4 @@ class BulkReviewResult:
     reviewed: int  # 被審核的所選版本條目數
     synced: int  # 同步審核的其他版本條目數
     stale_skipped: int  # 確認當下已被其他操作改動而略過的條目數
+    ticket: RevertTicket | None = None  # 整批還原的憑據；沒有寫入時為 None
