@@ -213,11 +213,13 @@ class LmDbOptions:
             log_warning(f"LM 資料庫選項畫面更新略過：{exc!r}")
 
     def _refresh_database_state(self, settings: DbSettings) -> None:
+        versions_problem = ""
         try:
             self._versions = database_version_choices(settings)
         except Exception as exc:  # noqa: BLE001 - LM still permits a manual new target
             log_warning(f"讀取 LM 資料庫版本失敗：{exc!r}")
             self._versions = []
+            versions_problem = str(exc)
         if self._existing_versions_only:
             choices = list(self._versions)
             # 來源偵測到、但資料庫還沒有的版本也要能選：同步 ModDB 就是建立這個版本的步驟。
@@ -232,6 +234,8 @@ class LmDbOptions:
         except Exception as exc:  # noqa: BLE001 - keep the page usable and expose warning
             log_warning(f"讀取 LM 資料庫摘要失敗：{exc!r}")
             self._summary = {"problem": f"讀取摘要失敗（{exc}），詳情請看後台 log"}
+        if versions_problem and self._summary and not self._summary.get("problem"):
+            self._summary = {"problem": versions_problem}
 
     def sync_from_global(self, settings: DbSettings | None = None) -> None:
         """Refresh untouched fields; preserve any explicit page-level choice."""

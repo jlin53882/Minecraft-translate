@@ -9,7 +9,7 @@ import json
 import logging
 import sqlite3
 import traceback
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -67,6 +67,7 @@ from translation_tool.translation_db import (
     missing_database_problem,
     open_db,
     open_db_for_output,
+    query_db,
 )
 from translation_tool.translation_db.content_identity import (
     content_mod_value,
@@ -108,6 +109,7 @@ from translation_tool.translation_db.schema import (
     SRC_JAR_TW,
     SRC_MANUAL,
     SRC_SUBTITLE,
+    DatabaseUnavailableError,
 )
 from translation_tool.translation_db.settings import database_problem as _db_problem
 from translation_tool.translation_db.settings import (
@@ -304,37 +306,12 @@ def database_data_generation(db: TranslationDB | None) -> str | None:
     return db._cache_generation() if db is not None else None
 
 
-def _query_readonly[T](
-    settings: DbSettings, read: Callable[[TranslationDB], T]
-) -> T | None:
-    """以唯讀連線查詢；資料庫不存在或不能用時回傳 ``None``。
-
-    頁面建構時在介面執行緒呼叫。可寫開啟會完整核對保護清單，十幾萬筆需要一秒左右，不適合查詢。
-    尚未升級的舊資料庫可能缺少查詢需要的結構，這時才改以可寫方式開啟（會升級）。
-    """
-    db = open_db(settings, create=False, readonly=True)
-    if db is None:
-        return None
-    try:
-        return read(db)
-    except sqlite3.Error as exc:
-        logger.debug("唯讀查詢失敗，改以可寫方式開啟：%s", exc)
-    finally:
-        db.close()
-    db = open_db(settings, create=False)
-    if db is None:
-        return None
-    try:
-        return read(db)
-    finally:
-        db.close()
-
-
 def database_version_choices(settings: DbSettings | None = None) -> list[str]:
-    """讀取指定資料庫中已存在的版本，不建立資料庫。"""
-    versions = _query_readonly(
-        settings or current_settings(), lambda db: list(db.versions())
-    )
+    """讀取指定資料庫中已存在的版本，不建立也不寫入資料庫。
+
+    資料庫不存在時回傳空清單；存在但讀不到時丟出 ``DatabaseUnavailableError``。
+    """
+    versions = query_db(settings or current_settings(), lambda db: list(db.versions()))
     return versions or []
 
 
@@ -403,7 +380,7 @@ def pack_format_hint(label: str) -> str:
 def summarize_database(settings: DbSettings | None = None) -> dict[str, Any] | None:
     """儀表板用的簡要摘要；資料庫不存在時回傳 None（不會建立檔案）。
 
-    檔案存在卻不能用（其他用途的 SQLite、版本太新）時回傳 ``{"problem": 原因}``，
+    檔案存在卻不能用（被占用、損壞、其他用途的 SQLite、版本太新）時回傳 ``{"problem": 原因}``，
     讓畫面說明原因而不是誤顯示「尚未建立」。
     """
     settings = settings or current_settings()
@@ -411,12 +388,12 @@ def summarize_database(settings: DbSettings | None = None) -> dict[str, Any] | N
     def read(db: TranslationDB) -> tuple[str, list[VersionStat]]:
         return quick_write_problem(db._conn, db.path), db.version_stats()
 
-    result = _query_readonly(settings, read)
+    try:
+        result = query_db(settings, read)
+    except DatabaseUnavailableError as exc:
+        return {"problem": str(exc)}
     if result is None:
-        problem = _db_problem(settings)
-        if not problem and settings.resolved_path().is_file():
-            problem = f"資料庫目前無法開啟：{settings.resolved_path()}"
-        return {"problem": problem} if problem else None
+        return None
     problem, stats = result
     if problem:  # 讀得到但不能寫入：任務開始前就要說明
         return {"problem": problem}

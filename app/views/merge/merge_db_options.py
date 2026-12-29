@@ -157,23 +157,28 @@ class MergeDbOptions:
         except Exception as exc:  # noqa: BLE001 - 頁面尚未掛載時只是不即時更新提示
             log_debug(f"語系合併資料庫版本提示更新略過：{exc}")
 
-    def _refresh_database_state(self, settings: DbSettings | None = None) -> None:
+    def _refresh_database_state(self, settings: DbSettings) -> None:
         """Read latest DB candidates without creating a database."""
+        versions_problem = ""
         try:
             self._database_versions = version_picker.merge_target_version_choices(
                 settings
             )
-        except Exception as exc:  # noqa: BLE001 - picker 本身也採 fail-closed
+        except Exception as exc:  # noqa: BLE001 - 原因顯示在提示文字，頁面照常載入
             log_warning(f"讀取語系合併資料庫版本失敗：{exc!r}")
             self._database_versions = []
+            versions_problem = str(exc)
         try:
             self._summary = summarize_database(settings)
         except Exception as exc:  # noqa: BLE001 - 只影響提示文字，不應讓頁面載入失敗
             log_warning(f"讀取 Mod 資料庫摘要失敗：{exc!r}")
             self._summary = {"problem": f"讀取摘要失敗（{exc}），詳情請看後台 log"}
+        if versions_problem and self._summary and not self._summary.get("problem"):
+            # 版本沒讀到不等於資料庫沒有版本：當成沒有的話，合併會略過補譯照常產出
+            self._summary = {"problem": versions_problem}
         self._database_missing = self._summary is None
         if self._version_override:
-            if self._version_override in self._database_versions:
+            if versions_problem or self._version_override in self._database_versions:
                 self._stale_override = None
             else:
                 self._stale_override = self._version_override

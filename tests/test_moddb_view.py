@@ -134,21 +134,6 @@ def test_summary_reports_a_database_that_cannot_be_written(db_path):
     assert "第 1 行" in moddb_service.summarize_database()["problem"]
 
 
-def test_page_queries_upgrade_a_database_that_cannot_be_read_yet(db_path, monkeypatch):
-    seed(db_path)
-    versions, opened = TranslationDB.versions, []
-
-    def read(self):
-        opened.append(self.readonly)
-        if self.readonly:
-            raise sqlite3.OperationalError("no such column")
-        return versions(self)
-
-    monkeypatch.setattr(TranslationDB, "versions", read)
-    assert moddb_service.database_version_choices() == ["1.21.1", "1.20.1"]
-    assert opened == [True, False]
-
-
 def test_scan_service_writes_database_and_reports_summary(db_path, tmp_path):
     make_jar(
         tmp_path / "mods" / "foo.jar",

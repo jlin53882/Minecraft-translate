@@ -105,6 +105,7 @@ flowchart TD
 ## 錯誤處理
 
 - 資料庫不能用：啟用資料庫且有目標版本時，設定的檔案不見、被占用超過 30 秒、損壞、版本太新或讀不到，任務在送出 AI 之前停止並說明原因；從未建立過資料庫時照常翻譯。
+- 版本清單與摘要一律以唯讀方式查詢；讀不到時 `LmDbOptions` 顯示原因，不改用可寫方式重試。
 - 啟動前檢查：輸入為空、已有任務執行中、應用程式正在關閉，都只以狀態列或 snackbar 提示，不會啟動任務。
 - 服務例外（`run_lm_translation_service`）：完整堆疊經 `mirror_session_log` 寫入後台與任務日誌（`level="error"`），呼叫 `session.set_error()`，最後在 `finally` 中清除 `UI_LOG_HANDLER` 並呼叫 `session.finish()`。畫面顯示「任務發生錯誤」。
 - 批次層錯誤：`_classify_batch_error` 依錯誤類型決定換金鑰、換模型、重試或縮小批次；Gemini 503 與 ChatGPT 額度錯誤各有專用處理（`_handle_service_unavailable_error`、`_handle_chatgpt_api_error`）。

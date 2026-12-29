@@ -1,7 +1,8 @@
 """settings.py
 
-讀取 ``translation_db`` 設定並開啟資料庫。介面查詢用 :func:`open_db`，資料庫缺檔或無法開啟時
-回傳 None；會產生成品的流程用 :func:`open_db_for_output`，資料庫不能用時丟出例外，
+讀取 ``translation_db`` 設定並開啟資料庫。介面操作用 :func:`open_db`，資料庫缺檔或無法開啟時
+回傳 None；頁面的一次性查詢用 :func:`query_db`，只讀取，讀不到時丟出原因；
+會產生成品的流程用 :func:`open_db_for_output`，資料庫不能用時丟出例外，
 不讓缺少資料庫譯文的結果被當成正常成品。
 """
 
@@ -11,6 +12,8 @@ import json
 import sqlite3
 import threading
 import time
+from collections.abc import Callable
+from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -630,6 +633,24 @@ def open_db_for_output(
             waiting = True
             log_warning(f"⏳ 資料庫被占用，最多等待 {BUSY_WAIT_SEC:.0f} 秒：{path}")
         time.sleep(BUSY_RETRY_SEC)
+
+
+def query_db[T](settings: DbSettings, read: Callable[[TranslationDB], T]) -> T | None:
+    """以唯讀連線查詢一次；只有資料庫檔案不存在時回傳 ``None``。
+
+    頁面在介面執行緒呼叫：不建立、不升級，也不會改用可寫方式重試。受支援的舊版資料庫可以直接查詢，
+    升級留給真正要寫入的流程。被占用、損壞、結構不完整或查詢失敗時丟出
+    :class:`DatabaseUnavailableError`，讓畫面說明原因，不會誤顯示成「尚未建立」。
+    """
+    path = settings.resolved_path()
+    try:
+        db = _open_db(settings, create=False, readonly=True, sync_priority=None)
+        if db is None:
+            return None
+        with closing(db):
+            return read(db)
+    except (sqlite3.Error, OSError, ValueError) as exc:
+        raise _unavailable_error(path, exc) from exc
 
 
 def _unavailable_error(path: Path, exc: Exception) -> DatabaseUnavailableError:
