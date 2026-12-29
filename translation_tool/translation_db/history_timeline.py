@@ -464,8 +464,7 @@ def _own_number(event: HistoryEvent) -> int:
 def _order(event: HistoryEvent, rank: int) -> tuple:
     """時間只到秒；同一秒內依 ``write_ranks`` 判斷的先後，可能屬於舊條目的排在最舊。
 
-    保留筆數會越過較新的紀錄留下最近一次審核，所以封存與否不代表先後；
-    刪除來源的操作沒有新的修訂序號，也不能用來排序。編號在條目刪除後才會重用。
+    保留筆數會越過較新的紀錄留下最近一次審核，所以封存與否不代表先後。
     """
     settled = event.view_only not in (_EARLIER, _UNPROVEN)
     return event.raw["at"], settled, rank, _own_number(event), event.table
