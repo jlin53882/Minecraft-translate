@@ -642,8 +642,14 @@ def query_db[T](settings: DbSettings, read: Callable[[TranslationDB], T]) -> T |
     升級留給真正要寫入的流程。被占用、損壞、結構不完整或查詢失敗時丟出
     :class:`DatabaseUnavailableError`，讓畫面說明原因，不會誤顯示成「尚未建立」。
     """
-    path = settings.resolved_path()
+    path = Path(settings.path or DEFAULT_DB_FILE)
     try:
+        path = settings.resolved_path()
+        try:
+            path.stat()  # ``is_file()`` 會把權限或磁碟錯誤也當成檔案不存在
+        except (FileNotFoundError, NotADirectoryError):
+            log_info(f"📚 預翻譯資料庫尚未建立（{path}），已略過")
+            return None
         db = _open_db(settings, create=False, readonly=True, sync_priority=None)
         if db is None:
             return None

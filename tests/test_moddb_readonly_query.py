@@ -25,13 +25,14 @@ from translation_tool.translation_db.schema import (
 )
 
 VERSIONS = ["1.21.1", "1.20.1"]
+_connect = sqlite3.connect
 
 
 @pytest.fixture(scope="module")
 def current_db(tmp_path_factory):
     path = tmp_path_factory.mktemp("base") / "current.db"
     seed(path)
-    with closing(sqlite3.connect(path)) as conn:
+    with closing(_connect(path)) as conn:
         conn.execute("PRAGMA journal_mode=DELETE")
     return path
 
@@ -45,17 +46,22 @@ def settings(current_db, tmp_path):
 
 @pytest.fixture(autouse=True)
 def writable_opens(monkeypatch):
+    """查詢期間不是以唯讀模式開啟的 SQLite 連線；測試自己的連線用 ``_connect``，不計入。"""
     opened = []
-    monkeypatch.setattr(
-        TranslationDB, "_prepare_for_writing", lambda db: opened.append(db.path)
-    )
+
+    def connect(database, *args, **kwargs):
+        if not (kwargs.get("uri") and str(database).endswith("?mode=ro")):
+            opened.append(database)
+        return _connect(database, *args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", connect)
     return opened
 
 
 def _downgrade(path, version: int) -> None:
-    """只留下該版本一定有的資料表與欄位。"""
+    """只留下該版本一定有的資料表與欄位；目前版本直接用完整的資料庫測試。"""
     need = required_columns(version)
-    with closing(sqlite3.connect(path)) as conn:
+    with closing(_connect(path)) as conn:
         for kind, name in conn.execute(
             "SELECT type, name FROM sqlite_master "
             "WHERE type='trigger' OR (type='index' AND sql IS NOT NULL)"
@@ -139,7 +145,7 @@ def test_failed_query_is_reported_and_never_retried(
 def test_real_lock_held_by_another_connection(settings, writable_opens, during_read):
     path = settings.resolved_path()
     before = path.read_bytes()
-    with closing(sqlite3.connect(path, isolation_level=None)) as locker:
+    with closing(_connect(path, isolation_level=None)) as locker:
         if not during_read:
             locker.execute("BEGIN EXCLUSIVE")
             problem = moddb_service.summarize_database(settings)["problem"]
@@ -172,7 +178,7 @@ def test_invalid_version_or_missing_structure_is_not_repaired(
     settings, writable_opens, sql, kind
 ):
     path = settings.resolved_path()
-    with closing(sqlite3.connect(path)) as conn:
+    with closing(_connect(path)) as conn:
         if "stat_src" in sql:
             # 沒有觸發器的統計表：標記有效卻讀不到，屬於損壞而不是舊版
             for (name,) in conn.execute(
@@ -214,6 +220,8 @@ def test_merge_stops_when_only_the_version_list_failed(
     assert snapshot.version == (page_version or "1.21.1")
     assert "資料庫不能用" in snapshot.warning and "占用" in snapshot.warning
     assert "占用" in options.info.value
+    assert options.version_warning.visible is bool(page_version)
+    assert (page_version or "") in (options.version_warning.value or "")
 
 
 def test_lm_page_explains_a_failed_version_list(settings, monkeypatch):
@@ -223,3 +231,36 @@ def test_lm_page_explains_a_failed_version_list(settings, monkeypatch):
     monkeypatch.setattr(lm_db_options, "database_version_choices", fail)
     options = lm_db_options.LmDbOptions(lambda: None, settings=settings)
     assert "資料庫無法使用：資料庫正被占用" in options.info.value
+
+
+def test_unreadable_file_state_is_not_reported_as_missing(settings, monkeypatch):
+    path = settings.resolved_path()
+    real_stat = type(path).stat
+
+    def stat(self, **kwargs):
+        if self == path:
+            raise PermissionError(13, "Permission denied")
+        return real_stat(self, **kwargs)
+
+    monkeypatch.setattr(type(path), "stat", stat)
+    monkeypatch.setattr(type(path), "is_file", lambda _self: False)
+    with pytest.raises(DatabaseUnavailableError) as raised:
+        moddb_service.database_version_choices(settings)
+    assert raised.value.kind == DB_UNREADABLE
+    assert str(path) in moddb_service.summarize_database(settings)["problem"]
+
+
+def test_unresolvable_path_is_reported(settings, monkeypatch):
+    def fail(_self):
+        raise OSError("symlink loop")
+
+    monkeypatch.setattr(DbSettings, "resolved_path", fail)
+    with pytest.raises(DatabaseUnavailableError):
+        moddb_service.database_version_choices(settings)
+
+
+def test_missing_file_is_still_just_missing(settings, writable_opens):
+    settings.resolved_path().unlink()
+    assert moddb_service.database_version_choices(settings) == []
+    assert moddb_service.summarize_database(settings) is None
+    assert writable_opens == []

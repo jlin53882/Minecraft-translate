@@ -195,6 +195,9 @@ class MergeDbOptions:
                 "請重新選擇資料庫版本或改為沿用全域設定。"
             )
             self.version_warning.visible = True
+        elif self._version_override and selected is None:
+            self.version_warning.value = f"⚠️ 資料庫的版本清單讀取失敗，仍保留頁面指定的版本 {self._version_override}。"
+            self.version_warning.visible = True
         else:
             self.version_warning.value = ""
             self.version_warning.visible = False
