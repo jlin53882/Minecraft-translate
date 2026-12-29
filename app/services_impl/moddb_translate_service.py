@@ -190,7 +190,7 @@ class TranslateReport:
     metrics: dict[str, Any] = field(default_factory=dict)
 
     def as_dict(self) -> dict[str, Any]:
-        """將目前物件轉成供 UI、log 或測試使用的可序列化字典。"""
+        """轉成供 UI、log 或測試使用的字典；寫進 JSON 前先經過 ``plain_summary``。"""
         return {
             "candidates": self.candidates,
             "ai_items": self.ai_items,
@@ -624,12 +624,13 @@ def _merge_summary_text(report: TranslateReport) -> str:
 
 def _select_rows(
     session, db, options: TranslateOptions, report: TranslateReport
-) -> tuple[MergedSelection, dict[int, str | None]] | None:
+) -> tuple[MergedSelection, dict[int, str | None], str] | None:
     """沿用其他版本譯文後挑出要機翻的條目並合併相同原文。
 
-    回傳（合併結果, 來源語系）；預覽或沒有條目時回傳 None（已寫好摘要）。
+    回傳（合併結果, 來源語系, 讀取前的資料庫身分）；預覽或沒有條目時回傳 None（已寫好摘要）。
     上限套在合併後的組數上（見 ``_load_merged_selection``）。
     """
+    database = db._database_identity()
     mods, kind = list(options.mod_ids), options.kind
     if options.reuse_other_versions and not options.dry_run:
         report.reused = db.reuse_from_other_versions(options.version, mods, kind=kind)
@@ -676,7 +677,7 @@ def _select_rows(
         session.set_progress(1.0)
         session.set_summary(report.as_dict())
         return None
-    return selection, locales
+    return selection, locales, database
 
 
 def _report_preview_plan(
@@ -1039,8 +1040,8 @@ def _translate_rows(
     session, db, options: TranslateOptions, report: TranslateReport, selected, cancelled
 ) -> None:
     """分批機翻並寫回；每批先檢查特殊字元，一致者才寫入（同組條目跟著代表條目寫入）。"""
-    selection, locales = selected
-    origin = DraftOrigin(db._database_identity(), options.version, locales or {})
+    selection, locales, database = selected
+    origin = DraftOrigin(database, options.version, locales or {})
     buffer: list[WriteBackItem] = []
     failures = {"streak": 0, "aborted": False, "db_error": "", "db_stop": False}
     last_batch_counts = dict.fromkeys(_BATCH_COUNT_KEYS, 0)

@@ -491,7 +491,7 @@ class EntriesPanel(ft.Column):
         self.selected = self.detail.entry if self.detail else None
         self._render_list(keep_scroll=bool(snapshot.get("keep_scroll")))
         notice = editor_drafts.stale_draft_notice(self, previous)
-        if not filter_only or self.selected != previous:
+        if not filter_only or machine_drafts.editor_is_outdated(self, previous):
             self._show_editor(
                 self.detail,
                 calculate_impact=False,
@@ -703,9 +703,7 @@ class EntriesPanel(ft.Column):
     def _fill_editor_text(self, entry: EntryRow) -> None:
         """輸入框內容：未儲存草稿 > 本次機翻的預填譯文 > 生效譯文。"""
         editor_draft = self._editor_drafts.get(entry)
-        self._prefill = machine_drafts.fitting_draft(
-            self.drafts.get(entry.id), entry, self.detail.source_locale
-        )
+        machine_drafts.load_prefill(self, entry)
         if editor_draft is not None:
             self.tw_field.value = editor_draft
         else:
@@ -1021,9 +1019,10 @@ class EntriesPanel(ft.Column):
 
         草稿來自另一個資料庫時不套用，回傳 False；機翻頁的結果保留。
         """
-        if not machine_drafts.accept_drafts(self, drafts):
+        identity = self._database_identity(self.db())  # 核對與套用看同一個資料庫
+        if not machine_drafts.accept_drafts(self, drafts, identity):
             return False
-        self._sync_database_identity(self._database_identity(self.db()))
+        self._sync_database_identity(identity)
         self.version = version
         self._clear_pack()
         self.mod_id = None

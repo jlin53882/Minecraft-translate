@@ -2,22 +2,35 @@
 
 from __future__ import annotations
 
+import json
+import sqlite3
 from contextlib import closing
+from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 
-from app.services_impl import moddb_translate_service
+from app.services_impl import (
+    md_pipeline_service,
+    moddb_service,
+    moddb_translate_service,
+    pack_pipeline_service,
+)
 from app.services_impl.moddb_translate_service import (
     TranslateOptions,
     run_moddb_translate_service,
 )
+from app.tasks.operation_registry import OperationRegistry
 from app.tasks.task_session import TaskSession
+from app.views import moddb_view
 from app.views.moddb import entry_writes, translate_panel
 from app.views.moddb.entries_panel import EntriesPanel
+from app.views.moddb.entry_filters import refresh_entry_filter
 from app.views.moddb.machine_drafts import FOREIGN_DRAFTS_NOTICE, PREFILL_NOTICE
-from tests.conftest import mock_page
+from tests.conftest import mock_filepicker, mock_page
 from tests.test_moddb_translate import _skeleton_one_per_batch
-from translation_tool.translation_db import ScanItem, TranslationDB
+from translation_tool.translation_db import DbSettings, ScanItem, TranslationDB
+from translation_tool.translation_db.entry_identity import EntryIdentityChanged
 from translation_tool.translation_db.schema import KIND_LANG
 
 VERSION = "1.21.1"
@@ -329,3 +342,190 @@ def test_result_from_an_older_list_does_not_resolve_a_newer_run(screen, monkeypa
     assert number in panel.result_inspector.normal_entries
     panel.resolve_flagged(number, newer["flagged_entries"][number])
     assert number not in panel.result_inspector.normal_entries
+
+
+def test_database_switching_during_show_cannot_mix_the_two(
+    screen, monkeypatch, tmp_path
+):
+    """核對與套用必須看同一個資料庫：第一次取得 A、之後都取得 B。"""
+    summary = _translate(screen.db, monkeypatch)
+    _seed(tmp_path / "b.db")
+    with closing(TranslationDB(tmp_path / "b.db")) as second:
+        answers = [screen.db]
+        screen.panel._get_db = lambda: answers.pop() if answers else second
+        drafts = summary["flagged_entries"]
+        screen.panel.show_flagged(list(drafts), drafts, VERSION)
+        screen.refresh()
+        screen.select(TARGET)
+        assert screen.text == ""
+        screen.save()
+        assert second._one("SELECT COUNT(*) FROM translation")[0] == 0
+
+
+def test_draft_from_another_database_is_neither_prefilled_nor_saved(
+    screen, monkeypatch
+):
+    drafts = _translate(screen.db, monkeypatch)["flagged_entries"]
+    screen.refresh()
+    foreign = {n: replace(d, database="別的檔案|1|2") for n, d in drafts.items()}
+    screen.panel.drafts = foreign
+    screen.select(TARGET)
+    assert screen.text == "" and "不適用" in screen.notice
+
+    screen.panel._prefill = foreign[screen.panel.selected.id]
+    screen.type("注入合金")
+    screen.save()
+    assert screen.written(TARGET) == ""
+    assert "另一個檔案" in screen.notice
+
+
+def test_locale_is_checked_inside_the_write_transaction(screen, monkeypatch):
+    """核對之後、取得寫入鎖之前，另一條連線改了來源語系。"""
+    screen.show(_translate(screen.db, monkeypatch))
+    screen.select(TARGET)
+    screen.type("注入合金")
+    original = TranslationDB._tx
+
+    def racing(self, *args, **kwargs):
+        monkeypatch.setattr(TranslationDB, "_tx", original)
+        with sqlite3.connect(self.path) as other:
+            other.execute(
+                "UPDATE entry_origin SET source_locale='de_de' WHERE entry_id=?",
+                (screen.panel.selected.id,),
+            )
+        other.close()
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(TranslationDB, "_tx", racing)
+    screen.save()
+    assert screen.db._one("SELECT COUNT(*) FROM translation")[0] == 0
+    assert screen.text == "注入合金"
+
+
+def test_unknown_locale_is_a_value_to_check(screen):
+    number = screen.db._one("SELECT id FROM entry WHERE key=?", (TARGET,))[0]
+    with pytest.raises(EntryIdentityChanged, match="來源語系"):
+        screen.db.save_manual(number, "合金", source_locale=None)
+    assert screen.db.save_manual(number, "合金", source_locale="en_us")
+    assert screen.db.save_manual(number, "合金二")  # 沒有指定就不核對
+
+
+@pytest.mark.parametrize("runner", ["pack", "md"])
+def test_pipeline_report_with_rejected_drafts_is_json(screen, monkeypatch, runner):
+    """流水線把機翻摘要寫進 JSON 報告：保留編號與譯文，不含資料庫路徑。"""
+    monkeypatch.setattr(
+        moddb_translate_service,
+        "translate_batch_smart",
+        lambda batch, total=None, dry_run=False: (
+            [{**item, "text": DRAFT} for item in batch],
+            "DONE",
+        ),
+    )
+    options = SimpleNamespace(dry_run=False)
+    if runner == "pack":
+        run = pack_pipeline_service._pack_translation_runner(VERSION, True)
+        scan = SimpleNamespace(items=[SimpleNamespace(mod_id="foo")])
+    else:
+        monkeypatch.setattr(md_pipeline_service, "KIND_GUIDE", KIND_LANG)
+        run = md_pipeline_service._translation_runner(VERSION, True)
+        scan = SimpleNamespace(mod_ids=("foo",))
+    summary = run(screen.db, scan, options, TaskSession())
+    assert list(summary["flagged_entries"].values()) == [DRAFT, DRAFT]
+    text = json.dumps(summary, ensure_ascii=False)
+    assert screen.db.path.name not in text
+
+
+@pytest.fixture
+def view(tmp_path, monkeypatch):
+    """有背景排程的完整頁面：篩選改變後以背景快照更新，同一筆保持選取。"""
+    path = tmp_path / "view.db"
+    _seed(path)
+    monkeypatch.setattr(
+        moddb_service,
+        "load_db_settings",
+        lambda: DbSettings(path=str(path), version=VERSION),
+    )
+    page = mock_page()
+    page.operation_registry = OperationRegistry()
+    page.run_thread = lambda _target: None
+    view = moddb_view.ModDbView(page, mock_filepicker())
+    view.path = path
+    view.show_tab("entries")
+    _settle(view)
+    yield view
+    page.operation_registry.begin_shutdown()
+    page.operation_registry.wait_for_idle(timeout=5)
+    view.reload_db()  # 關閉連線
+
+
+def _settle(view) -> None:
+    for _ in range(5):
+        assert view._page.operation_registry.wait_for_idle(timeout=5)
+        view._page._run_all_tasks()
+
+
+def _open_draft(view, monkeypatch):
+    with closing(TranslationDB(view.path)) as db:
+        drafts = _translate(db, monkeypatch)["flagged_entries"]
+    view.open_flagged(list(drafts), drafts, VERSION)
+    _settle(view)
+    entries = view.entries
+    entries.select(next(r.id for r in entries.rows if r.key == TARGET))
+    _settle(view)
+    assert entries.tw_field.value == DRAFT
+    return entries
+
+
+@pytest.mark.parametrize("typed", [None, "注入合金"])
+def test_background_reload_of_the_same_entry_drops_a_cleared_prefill(
+    view, monkeypatch, typed
+):
+    entries = _open_draft(view, monkeypatch)
+    if typed:
+        entries._apply_suggestion(typed)
+    number = entries.selected.id
+    entries.clear_flagged()
+    _settle(view)
+    assert entries.selected.id == number
+    assert entries._prefill is None
+    assert entries.tw_field.value == (typed or "")
+    entries._reset_input()
+    assert entries.tw_field.value == ""
+
+
+def test_background_reload_notices_a_changed_locale(view, monkeypatch):
+    entries = _open_draft(view, monkeypatch)
+    with closing(sqlite3.connect(view.path)) as other, other:
+        other.execute("UPDATE entry_origin SET source_locale='de_de'")
+    refresh_entry_filter(entries)
+    _settle(view)
+    assert entries._prefill is None and entries.tw_field.value == ""
+    assert "不適用" in entries.saved_text.value
+
+
+@pytest.mark.parametrize("typed", [DRAFT, ""])
+def test_manual_text_equal_to_a_fallback_value_is_still_manual(
+    screen, monkeypatch, typed
+):
+    """先有人工草稿、後來的機翻剛好相同；或刻意清空後機翻草稿失效：都不能丟掉。"""
+    if typed:
+        screen.refresh()
+        screen.select(TARGET)
+        screen.type(typed)
+    summary = _translate(screen.db, monkeypatch)
+    screen.show(summary)
+    screen.select(TARGET)
+    if not typed:
+        screen.type("")
+    for _ in range(2):
+        screen.select(KEPT)
+        screen.select(TARGET)
+    screen.panel.clear_flagged()
+    screen.run()
+    for _ in range(2):
+        screen.select(KEPT)
+        screen.select(TARGET)
+    assert screen.text == typed
+    assert screen.panel._editor_drafts.get(screen.panel.selected) == typed
+    screen.panel._reset_input()
+    assert screen.panel._editor_drafts.get(screen.panel.selected) is None

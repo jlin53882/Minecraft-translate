@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 from app.services_impl.moddb_service import EntryRow
-from app.services_impl.moddb_translate_drafts import MachineDraft, from_database
+from app.services_impl.moddb_translate_drafts import MachineDraft, is_from
 from app.ui.design import C
 from app.ui.snack import show_snack
 from app.views.moddb.formatting import clip_text
@@ -19,10 +19,15 @@ PREFILL_NOTICE = "已預填本次機翻的 AI 譯文（特殊字元與原文不�
 
 
 def fitting_draft(
-    draft: MachineDraft | None, entry: EntryRow, source_locale: str | None
+    draft: MachineDraft | None,
+    entry: EntryRow,
+    source_locale: str | None,
+    identity: tuple | None,
 ) -> MachineDraft | None:
-    """可以預填給 ``entry`` 的草稿；條目、原文或來源語系和機翻當時不同時回傳 None。"""
+    """可以預填給 ``entry`` 的草稿；資料庫（``identity``）、條目、原文或來源語系和機翻當時不同時回傳 None。"""
     if draft is None or entry.zh_tw or not draft.fits(entry):
+        return None
+    if not is_from(draft, identity):
         return None
     return draft if draft.source_locale == source_locale else None
 
@@ -40,9 +45,30 @@ def prefill_notice(panel, entry: EntryRow) -> str:
     )
 
 
-def accept_drafts(panel, drafts: dict[int, MachineDraft]) -> bool:
-    """草稿是否來自目前的資料庫；來自別的資料庫時提示使用者，機翻頁的結果保留。"""
-    if from_database(panel.db(), drafts):
+def editor_basis(panel) -> tuple[MachineDraft | None, str | None]:
+    """決定目前條目預填內容的草稿與來源語系。"""
+    detail = panel.detail
+    return panel.drafts.get(detail.entry.id), detail.source_locale
+
+
+def load_prefill(panel, entry: EntryRow) -> None:
+    """換成 ``entry`` 適用的預填草稿，並記下依據，供背景快照判斷要不要重填。"""
+    panel._editor_basis = draft, source_locale = editor_basis(panel)
+    panel._prefill = fitting_draft(draft, entry, source_locale, panel._db_identity)
+
+
+def editor_is_outdated(panel, previous: EntryRow | None) -> bool:
+    """快照帶來別的條目，或同一筆的內容、草稿清單、來源語系在填入編輯區之後改變。"""
+    if panel.selected != previous:
+        return True
+    return panel.detail is not None and editor_basis(panel) != panel._editor_basis
+
+
+def accept_drafts(
+    panel, drafts: dict[int, MachineDraft], identity: tuple | None
+) -> bool:
+    """草稿是否來自 ``identity`` 這個資料庫；來自別的資料庫時提示使用者，機翻頁的結果保留。"""
+    if all(is_from(draft, identity) for draft in drafts.values()):
         return True
     show_snack(panel._page, FOREIGN_DRAFTS_NOTICE, C.GOLD)
     return False

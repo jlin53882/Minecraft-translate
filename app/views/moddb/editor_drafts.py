@@ -53,10 +53,17 @@ class EditorDraftStore:
             return
         # 編輯框已不是「剛寫入但未生效」的狀態，標記到此失效
         self._saved.pop(key, None)
-        if current == untouched:
+        if current == untouched and not self._typed(entry, current, prefill):
             self._values.pop(key, None)
         elif self.get(entry) != current:  # 內容沒變就保留輸入當時的原文
             self._values[key] = (current, entry.en_us)
+
+    def _typed(self, entry: EntryRow, current: str, prefill: str | None) -> bool:
+        """已有人工草稿時，內容剛好和機翻預填相同、或刻意清空，仍是使用者自己的內容。"""
+        typed = self.get(entry)
+        return typed is not None and (
+            (prefill is not None and current == prefill) or current == typed == ""
+        )
 
     def get(self, entry: EntryRow) -> str | None:
         """取得這個條目的未儲存內容。"""

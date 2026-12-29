@@ -84,6 +84,7 @@ from translation_tool.translation_db.cross_version_review import (
     target_issues,
 )
 from translation_tool.translation_db.db_status import quick_write_problem
+from translation_tool.translation_db.entry_identity import ANY_LOCALE
 from translation_tool.translation_db.history_revert import RevertChanged
 from translation_tool.translation_db.models import QUALITY_TOKEN_CATEGORIES
 from translation_tool.translation_db.quality import token_issues, whitespace_note
@@ -132,6 +133,7 @@ from translation_tool.utils.worker_count import resolve_worker_count
 
 # View 經由本模組取用資料庫型別與常數（View 不直接 import translation_tool 引擎）
 __all__ = [
+    "ANY_LOCALE",
     "CATEGORY_FILL",
     "CATEGORY_INCONSISTENT",
     "MAX_SOURCE_CHARS",

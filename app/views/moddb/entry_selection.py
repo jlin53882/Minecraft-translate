@@ -41,14 +41,14 @@ def select_entry(panel, entry_id: int | None) -> None:
     panel.editor_card.disabled = True
     update_regions(*panel.tiles.set_selected(entry_id), panel.editor_card)
     manual, machine = panel._editor_drafts.get(row), panel.drafts.get(entry_id)
-    propagate = bool(panel.sync_row.value)
+    propagate, identity = bool(panel.sync_row.value), panel._db_identity
 
     def load() -> None:
         detail = impact = error = None
         try:
             detail = db.entry_detail(entry_id)
             if detail is not None:
-                text = text_to_show(manual, machine, detail)
+                text = text_to_show(manual, machine, detail, identity)
                 impact = compute_impact(db, detail.entry, text, propagate)
         except Exception as exc:  # noqa: BLE001 - worker 邊界：回報錯誤並恢復編輯區
             error = exc
@@ -84,11 +84,13 @@ def select_entry(panel, entry_id: int | None) -> None:
         update_regions(panel.editor_card)
 
 
-def text_to_show(manual: str | None, machine: MachineDraft | None, detail) -> str:
+def text_to_show(
+    manual: str | None, machine: MachineDraft | None, detail, identity: tuple | None
+) -> str:
     """選取後編輯框會顯示的內容（人工草稿 > 適用的機翻草稿 > 生效譯文）。"""
     text = manual
     if text is None:
-        prefill = fitting_draft(machine, detail.entry, detail.source_locale)
+        prefill = fitting_draft(machine, detail.entry, detail.source_locale, identity)
         text = prefill.text if prefill else detail.entry.zh_tw
     return text if text.strip() else ""
 

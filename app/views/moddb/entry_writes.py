@@ -13,7 +13,8 @@ from app.services_impl.moddb_format_diff_service import (
     analyze_format_diagnostics,
     compare_source_pair,
 )
-from app.services_impl.moddb_service import RevertChanged, RevertTicket
+from app.services_impl.moddb_service import ANY_LOCALE, RevertChanged, RevertTicket
+from app.services_impl.moddb_translate_drafts import is_from
 from app.tasks.operation_registry import (
     CancellationPolicy,
     CommitPolicy,
@@ -32,10 +33,6 @@ ACTOR = "使用者"
 
 DATABASE_CHANGED_MESSAGE = (
     "資料庫已經換成另一個檔案，沒有儲存；輸入內容仍保留在這裡，請重新整理後再確認。"
-)
-LOCALE_CHANGED_MESSAGE = (
-    "這個條目的來源語系在機翻之後已經改變，沒有儲存；"
-    "請重新整理並對照目前的原文，再決定要不要採用這段譯文。"
 )
 
 
@@ -184,7 +181,10 @@ def save_entry(panel) -> None:
     text = panel.pending_text()
     if entry is None or db is None or not text or panel._save_running:
         return
-    if panel._db_identity not in (None, panel._database_identity(db)):
+    identity, machine = panel._database_identity(db), panel._prefill
+    if panel._db_identity not in (None, identity) or (
+        machine is not None and not is_from(machine, identity)
+    ):
         # 內容相同的另一份資料庫有一樣的編號與原文，條目身分看不出差別
         panel.saved_text.value = DATABASE_CHANGED_MESSAGE
         update_regions(panel.saved_text)
@@ -198,17 +198,12 @@ def save_entry(panel) -> None:
         return
     flagged_batch = panel._flagged_batch
     propagate = bool(panel.sync_row.value)
-    machine = panel._prefill
     panel._save_running = True
     panel.save_btn.disabled = True
     panel.saved_text.value = "正在儲存並同步其他版本…" if propagate else "正在儲存…"
     update_regions(panel.save_btn, panel.saved_text)
 
     def work():
-        if machine is not None:
-            locale = db.source_locales_for_entries([entry.id]).get(entry.id)
-            if locale != machine.source_locale:
-                raise ValueError(LOCALE_CHANGED_MESSAGE)
         done = db.save_manual(
             entry.id,
             text,
@@ -216,6 +211,7 @@ def save_entry(panel) -> None:
             propagate=propagate,
             identity=identity_of(entry),
             en_us=entry.en_us,
+            source_locale=ANY_LOCALE if machine is None else machine.source_locale,
         )
         # 來源優先序檢查也要讀資料庫，一併在背景做完
         shadow = shadowing_source(db, entry.id, text)

@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-import sqlite3
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
@@ -34,8 +33,12 @@ class MachineDraft:
         )
 
     def same_entry(self, other: MachineDraft) -> bool:
-        """兩筆草稿是否屬於同一個資料庫的同一個條目。"""
-        return self.database == other.database and self.belongs_to(other)
+        """兩筆草稿是否屬於同一個資料庫的同一個條目，而且原文與來源語系相同。"""
+        return (
+            self.database == other.database
+            and self.source_locale == other.source_locale
+            and self.fits(other)
+        )
 
     def fits(self, entry) -> bool:
         """條目與原文都和機翻當時相同。"""
@@ -65,15 +68,21 @@ class DraftOrigin:
         )
 
 
-def from_database(db, drafts: Mapping[int, MachineDraft]) -> bool:
-    """這些草稿是否都產生自 ``db`` 這個資料庫；內容相同的另一份資料庫不算。"""
-    if db is None:
-        return False
-    try:
-        database = db._database_identity()
-    except (OSError, sqlite3.Error):
-        return False
-    return all(draft.database == database for draft in drafts.values())
+def is_from(draft: MachineDraft, identity: tuple | None) -> bool:
+    """草稿是否產生自 ``identity``（路徑、裝置、檔案編號）這個資料庫。
+
+    內容相同的另一份資料庫不算。格式與 ``TranslationDB._database_identity`` 相同。
+    """
+    return identity is not None and draft.database == "|".join(map(str, identity))
 
 
-__all__ = ["DraftOrigin", "MachineDraft", "from_database"]
+def plain_summary(summary: dict | None) -> dict | None:
+    """機翻摘要裡的草稿換成「編號 → 譯文」，供流水線寫進 JSON 報告（不含資料庫路徑）。"""
+    if summary is None:
+        return None
+    drafts = summary.get("flagged_entries") or {}
+    texts = {entry_id: draft.text for entry_id, draft in drafts.items()}
+    return {**summary, "flagged_entries": texts}
+
+
+__all__ = ["DraftOrigin", "MachineDraft", "is_from", "plain_summary"]
