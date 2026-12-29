@@ -20,6 +20,7 @@ from translation_tool.translation_db import history_archive as archive
 
 LICENSE = "Permission is hereby granted, free of charge, to any person."
 SECOND = "2026-01-01 00:00:00"
+LATER = "2099-01-01 00:00:00"  # 晚於條目建立：不會被當成舊條目的紀錄
 OLD, NEW = "lang/foo/_en_us/a.txt#0", "lang/foo/a.txt#0"
 
 
@@ -204,7 +205,7 @@ def _forget_bounds(db):
     for batch, text in db._q("SELECT id, payload FROM duplicate_merge_batch"):
         payload = json.loads(text)
         for group in payload["groups"]:
-            group.pop("archive_bounds")
+            group.pop("archive_bounds", None)
         db._conn.execute(
             "UPDATE duplicate_merge_batch SET payload=? WHERE id=?",
             (json.dumps(payload, ensure_ascii=False), batch),
@@ -341,3 +342,104 @@ def test_partly_reverted_merge_keeps_the_remaining_group(archived):
 
     assert absorbed_keys(gear) == set()
     assert absorbed_keys(rod) == set(second) - {rod}
+
+
+def test_three_aliases_in_one_second_are_ordered_together(db):
+    """三個別名在同一秒交錯寫入：整組一次排序，移出的是真正最舊的。"""
+    keys = (OLD, NEW, "lang/foo/en_us/a.txt#0")
+    ids = [guide(db, key, "Iron Gear") for key in keys]
+    texts = [(ids[1], "乙1"), (ids[2], "丙1"), (ids[1], "鐵"), (ids[2], "鐵")]
+    for entry_id, text in (*texts, (ids[0], "甲1"), (ids[0], "鐵")):
+        save(db, entry_id, text)
+    _sql(db, "UPDATE history SET at=?", SECOND)
+    _merge(db)
+    ((survivor,),) = db._q("SELECT id FROM entry")
+    assert _live(db, survivor) == ["丙1", "鐵", "鐵", "甲1", "鐵"]
+
+
+def test_kept_review_stays_before_archived_later_records(archived):
+    """保留的審核換了編號、之後的紀錄卻已封存：完整歷史仍依原本的先後。"""
+    db = archived
+    first, second = (guide(db, key, "Iron Gear") for key in (OLD, NEW))
+    save(db, second, "鐵齒輪")
+    save(db, first, "一")
+    db.review_manual(first, expected_zh_tw="一", actor="甲", propagate=False)
+    save(db, first, "二", "三", "四", "五", "六", "鐵齒輪")
+    _sql(db, "UPDATE history SET at=?", LATER)
+    _sql(db, "UPDATE history_archive SET at=?", LATER)
+
+    def actions(entry_id):
+        found = reversed(events(db, entry_id))
+        return [(e.raw["action"], e.raw["new_zh_tw"]) for e in found]
+
+    before = actions(first)
+    _merge(db)
+    ((survivor,),) = db._q("SELECT id FROM entry")
+    assert survivor == first
+    assert actions(first) == [("manual", "鐵齒輪"), *before]
+
+
+def test_revert_note_does_not_point_at_another_record(db, tmp_path):
+    """被還原的那一筆已移出：換編號後，它的舊編號不能變成指向別筆。"""
+    entry_id = guide(db, "g/b.md#0", LICENSE)
+    save(db, entry_id, "甲")
+    db.review_manual(entry_id, expected_zh_tw="甲", actor="甲", propagate=False)
+    save(db, entry_id, "乙")
+    undone = _live(db, entry_id, "id")[-1]
+    db.revert(undone)
+    save(db, entry_id, "丙", "丁", "戊", "己")
+    assert undone not in _live(db, entry_id, "id")
+    batch = clean(db, tmp_path / "r.json")
+    save(db, guide(db, "other.md#0", "Else"), "占用", "占用二")
+    db.revert_cleanup(batch)
+    restored = _id_of(db, "g/b.md#0")
+    rows = _live(db, restored, "id, note")
+    assert undone in [number for number, _note in rows]  # 編號真的被別筆用掉
+    (note,) = [note for _number, note in rows if note]
+    assert note == f"還原 #（原編號 {undone}，記錄已移出）"
+    reverts = [e for e in events(db, restored) if e.raw["action"] == "revert"]
+    assert len(reverts) == 1  # 封存的副本備註不同，仍認得是同一筆
+
+
+def test_unrelated_later_merge_does_not_settle_an_old_one(archived):
+    """重建的條目後來併入別的條目：那次合併的快照不能當成舊合併的歸屬依據。"""
+    db = archived
+    survivor, absorbed, _batch = _pair(db)
+    entry_id = _id_of(db, survivor)
+    rebuilt = _rebuild(db, absorbed)
+    unrelated = "lang/foo/en_us/a.txt#0"
+    snapshot = {
+        table: {"columns": columns, "rows": rows}
+        for table, (columns, rows) in {
+            "entry": _table(db, "entry", "id", rebuilt),
+            "history": _table(db, "history", "entry_id", rebuilt),
+        }.items()
+    }
+    archived_rows = _table(db, "history_archive", "key", absorbed)
+    names = snapshot["history"]["columns"]
+    for row in archived_rows[1]:
+        values = dict(zip(archived_rows[0], row, strict=True))
+        if values["new_zh_tw"].startswith("馬達"):
+            values |= {"id": values["history_id"], "entry_id": rebuilt}
+            snapshot["history"]["rows"].append([values.get(n) for n in names])
+    group = {
+        "id": "後來",
+        "survivor_id": 1,
+        "entry_ids": [1, rebuilt],
+        "identities": [["guide", VERSION, "foo", k] for k in (unrelated, absorbed)],
+    }
+    payload = {"groups": [group], "snapshots": {"後來": snapshot}}
+    db._conn.execute(
+        "INSERT INTO duplicate_merge_batch VALUES ('後來',?,?,1,1,?,NULL)",
+        (VERSION, SECOND, json.dumps(payload, ensure_ascii=False)),
+    )
+    _forget_bounds(db)
+    _same_second(db)
+    shown = events(db, entry_id, merge_copies=False)
+    unknown = {e.raw["new_zh_tw"] for e in shown if "無法判定" in e.view_only}
+    assert unknown == {"馬達0", "馬達1"}
+
+
+def _table(db, table, column, value):
+    cursor = db._conn.execute(f"SELECT * FROM {table} WHERE {column}=?", (value,))
+    return [c[0] for c in cursor.description], [list(row) for row in cursor]

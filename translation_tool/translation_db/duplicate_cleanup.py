@@ -333,6 +333,7 @@ class DuplicateCleanupMixin:
                     for entry in group.entries
                     if entry.entry_id != survivor.entry_id
                 ]
+                self._merge_history_rows(survivor.entry_id, duplicate_ids)
                 for duplicate_id in duplicate_ids:
                     self._merge_duplicate_entry(survivor.entry_id, duplicate_id)
                     tracker.tick()
@@ -611,7 +612,6 @@ class DuplicateCleanupMixin:
 
     def _merge_duplicate_entry(self, survivor_id: int, duplicate_id: int) -> None:
         self._merge_translation_rows(survivor_id, duplicate_id)
-        self._merge_history_rows(survivor_id, duplicate_id)
         self._copy_source_changes(survivor_id, duplicate_id)
         merge_variants(self._conn, survivor_id, duplicate_id)
         self._delete_entry_with_source_changes(duplicate_id)
@@ -676,22 +676,20 @@ class DuplicateCleanupMixin:
                 (row["revision"], cursor.lastrowid),
             )
 
-    def _merge_history_rows(self, survivor_id: int, duplicate_id: int) -> None:
-        """把被合併條目的歷史依時間併入保留的條目。
+    def _merge_history_rows(self, survivor_id: int, duplicate_ids: list[int]) -> None:
+        """把一組被合併條目的歷史依時間併入保留的條目。
 
         歷史的先後與保留筆數都依編號判斷：保留的條目在併入的紀錄之後還有紀錄時，那些紀錄要一起
-        換成更大的編號，否則較新的紀錄會被當成最舊的移出。
+        換成更大的編號，否則較新的紀錄會被當成最舊的移出。整組一次排好，才能都用原編號比較。
         """
-        mine, theirs = map(self._history_rows, (survivor_id, duplicate_id))
-        if not theirs:
+        parts = [self._history_rows(i) for i in (survivor_id, *duplicate_ids)]
+        if not any(parts[1:]):
             return
         # merge 保持各自原本的順序；同一秒的依全庫遞增的原編號
-        ordered = list(
-            heapq.merge(mine, theirs, key=lambda row: (row["at"], row["id"]))
-        )
-        first = next(i for i, r in enumerate(ordered) if r["entry_id"] == duplicate_id)
+        ordered = list(heapq.merge(*parts, key=lambda row: (row["at"], row["id"])))
+        first = next(i for i, r in enumerate(ordered) if r["entry_id"] != survivor_id)
         last = self._conn.execute("SELECT MAX(id) FROM history").fetchone()[0]
-        numbers: dict[int, int] = {}
+        numbers = {row["id"]: row["id"] for row in ordered[:first]}
         for number, row in enumerate(ordered[first:], last + 1):
             old = row["id"]
             note = renumber_note(row["note"], numbers)

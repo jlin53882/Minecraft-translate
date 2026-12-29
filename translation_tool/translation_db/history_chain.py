@@ -13,20 +13,30 @@ from collections.abc import Mapping
 
 _REVERT_NOTE = re.compile(r"(?:批次)?還原(?:審核標記)? #(\d+)")
 _NUMBERED_NOTE = re.compile(r"((?:批次)?還原(?:審核標記)? #|回到歷史 #)(\d+)(.*)")
+_LOST_NOTE = re.compile(r"(.*#)（原編號 \d+，記錄已移出）(.*)")
 
 
 def renumber_note(note: str | None, numbers: Mapping[int, int]) -> str | None:
-    """歷史換編號（``numbers``：原編號 → 新編號）後，備註要指向同一筆的新編號。"""
+    """歷史換編號（``numbers``：條目每一筆的原編號 → 目前編號）後，備註要指向同一筆。
+
+    指向的記錄已經不在現行歷史時，那個編號之後可能屬於別筆，所以寫明是原編號，
+    也不再當成還原鏈的一步（見 ``is_state_after``）。
+    """
     match = _NUMBERED_NOTE.fullmatch(note or "")
-    if match is None or int(match[2]) not in numbers:
+    if match is None:
         return note
-    return f"{match[1]}{numbers[int(match[2])]}{match[3]}"
+    number = numbers.get(int(match[2]))
+    target = f"（原編號 {match[2]}，記錄已移出）" if number is None else str(number)
+    return f"{match[1]}{target}{match[3]}"
 
 
 def unnumbered_note(note: str | None) -> str | None:
     """去掉備註指向的編號：同一筆紀錄放回或合併後可能換編號，比對內容時不能算不同。"""
     match = _NUMBERED_NOTE.fullmatch(note or "")
-    return f"{match[1]}{match[3]}" if match else note
+    if match is not None:
+        return f"{match[1]}{match[3]}"
+    match = _LOST_NOTE.fullmatch(note or "")
+    return f"{match[1]}{match[2]}" if match else note
 
 
 def is_state_after(

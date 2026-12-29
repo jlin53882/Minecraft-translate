@@ -154,6 +154,7 @@ class _Merge:
     order: int  # 合併紀錄的先後
     merged_at: str
     bounds: dict[str, int] | None  # 合併當時各封存表的最大編號；舊的合併紀錄沒有
+    known: frozenset[tuple]  # 這次合併的快照裡，被併入的條目與其他原文的紀錄內容
 
 
 @dataclass(frozen=True)
@@ -164,7 +165,7 @@ class _Merged:
         tuple[str, ...], _Merge
     ]  # 目前仍併入這個條目的其他身分 -> 最後一次合併
     foreign: dict[tuple, tuple[str, ...]]  # 其他條目在合併前就有的紀錄 -> 原條目身分
-    variants: set[tuple]  # 合併快照裡其他原文的紀錄
+    numbers: dict[tuple, int]  # 合併快照裡的紀錄 -> 最早的歷史編號
 
     def undecided(
         self, table: str, row: dict[str, Any], owner: tuple[str, ...]
@@ -177,9 +178,8 @@ class _Merged:
             or row["archived_at"] != merge.merged_at
         ):
             return False
-        if table == "history_archive":
-            return _content(row) not in self.foreign
-        return _variant_content(row) not in self.variants
+        content = _content if table == "history_archive" else _variant_content
+        return content(row) not in merge.known
 
 
 def _rows(conn: sqlite3.Connection, sql: str, params: Iterable) -> list[dict[str, Any]]:
@@ -219,7 +219,7 @@ def _has_revision(raw: dict[str, Any]) -> bool:
 
 def _merges(conn: sqlite3.Connection, identity: tuple[str, ...]) -> _Merged:
     """找出曾和這個條目合併的條目；一次合併之後再被合併的也要往回追。"""
-    merged = _Merged({}, {}, set())
+    merged = _Merged({}, {}, {})
     if not _exists(conn, "duplicate_merge_batch"):
         return merged
     limits: dict[tuple[str, ...], float] = {identity: math.inf}
@@ -227,7 +227,8 @@ def _merges(conn: sqlite3.Connection, identity: tuple[str, ...]) -> _Merged:
     while pending:
         current = pending.pop()
         for order, group, payload, merged_at in _merge_groups(conn, current):
-            _collect_foreign(payload["snapshots"][group["id"]], identity, merged)
+            snapshot = payload["snapshots"][group["id"]]
+            _collect_history(snapshot, identity, merged)
             # 自己被併走之後，用同一個鍵重建的條目再併入的紀錄和這裡無關
             if order > limits[current] or group["id"] in payload.get(
                 "restored_groups", ()
@@ -242,7 +243,10 @@ def _merges(conn: sqlite3.Connection, identity: tuple[str, ...]) -> _Merged:
                 limits[other] = order
                 pending.append(other)
                 merged.absorbed[other] = _Merge(
-                    order, merged_at, group.get("archive_bounds")
+                    order,
+                    merged_at,
+                    group.get("archive_bounds"),
+                    _known_history(snapshot, other),
                 )
     return merged
 
@@ -264,17 +268,37 @@ def _merge_groups(
     ]
 
 
-def _collect_foreign(snapshot: dict, identity: tuple, merged: _Merged) -> None:
-    def rows(table: str) -> list[dict[str, Any]]:
-        data = snapshot.get(table) or {"columns": [], "rows": []}
-        return [dict(zip(data["columns"], row, strict=True)) for row in data["rows"]]
+def _snapshot_rows(snapshot: dict, table: str) -> list[dict[str, Any]]:
+    data = snapshot.get(table) or {"columns": [], "rows": []}
+    return [dict(zip(data["columns"], row, strict=True)) for row in data["rows"]]
 
-    owners = {row["id"]: tuple(row[name] for name in IDENTITY) for row in rows("entry")}
-    for row in rows("history"):
-        owner = owners.get(row["entry_id"])
-        if owner is not None and owner != identity:
-            merged.foreign.setdefault(_content(row), owner)
-    merged.variants.update(map(_variant_content, rows("variant_history")))
+
+def _snapshot_history(snapshot: dict) -> list[tuple[tuple[str, ...], dict[str, Any]]]:
+    """合併快照裡的歷史：（原條目身分, 紀錄）。"""
+    owners = {
+        row["id"]: tuple(row[name] for name in IDENTITY)
+        for row in _snapshot_rows(snapshot, "entry")
+    }
+    return [
+        (owners[row["entry_id"]], row)
+        for row in _snapshot_rows(snapshot, "history")
+        if row["entry_id"] in owners
+    ]
+
+
+def _collect_history(snapshot: dict, identity: tuple, merged: _Merged) -> None:
+    for owner, row in _snapshot_history(snapshot):
+        content = _content(row)
+        if owner != identity:
+            merged.foreign.setdefault(content, owner)
+        merged.numbers[content] = min(row["id"], merged.numbers.get(content, _MAX_ID))
+
+
+def _known_history(snapshot: dict, owner: tuple[str, ...]) -> frozenset[tuple]:
+    """這次合併時確定屬於 ``owner`` 的紀錄；其他原文的紀錄以整組為準。"""
+    known = {_content(row) for who, row in _snapshot_history(snapshot) if who == owner}
+    known.update(map(_variant_content, _snapshot_rows(snapshot, "variant_history")))
+    return frozenset(known)
 
 
 def _belongs_to_current(
@@ -436,13 +460,34 @@ def _fold(events: list[HistoryEvent]) -> list[HistoryEvent]:
     return [kept[item] if isinstance(item, tuple) else item for item in result]
 
 
-def _order(event: HistoryEvent) -> tuple:
+def _own_number(event: HistoryEvent) -> int:
+    return event.raw["history_id"] if event.archived_at else event.row_id
+
+
+def _first_numbers(
+    events: list[HistoryEvent], snapshots: dict[tuple, int]
+) -> dict[tuple, int]:
+    """每一次操作最早的歷史編號。
+
+    合併或放回條目時現行紀錄可能換編號，封存的紀錄沒有跟著換；兩邊要用換編號之前的比較。
+    """
+    numbers = dict(snapshots)
+    for event in events:
+        if not event.is_variant:
+            key = _content(event.raw)
+            numbers[key] = min(_own_number(event), numbers.get(key, _MAX_ID))
+    return numbers
+
+
+def _order(event: HistoryEvent, numbers: dict[tuple, int]) -> tuple:
     """時間只到秒；同一秒內依寫入當時的歷史編號，可能屬於舊條目的排在最舊。
 
     保留筆數會越過較新的紀錄留下最近一次審核，所以封存與否不代表先後；
     刪除來源的操作沒有新的修訂序號，也不能用來排序。編號在條目刪除後才會重用。
     """
-    number = event.raw["history_id"] if event.archived_at else event.row_id
+    number = _own_number(event)
+    if not event.is_variant and (event.raw["batch"] or _has_revision(event.raw)):
+        number = numbers[_content(event.raw)]  # 沒有批次與序號的舊紀錄認不出是同一筆
     settled = event.view_only not in (_EARLIER, _UNPROVEN)
     return event.raw["at"], settled, number, event.table
 
@@ -458,10 +503,11 @@ def read_events(
     ref = EntryRef(entry_id, *(entry[name] for name in IDENTITY), entry["en_us"])
     merged = _merges(conn, ref.identity)
     events = _entry_events(conn, entry, ref, merged)
+    numbers = _first_numbers(events, merged.numbers)
     if merge_copies:
         events = _fold(events)
     events += _variant_events(conn, ref, merged)
-    return sorted(events, key=_order, reverse=True)
+    return sorted(events, key=lambda e: _order(e, numbers), reverse=True)
 
 
 def read_page(
