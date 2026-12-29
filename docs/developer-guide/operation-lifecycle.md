@@ -192,7 +192,7 @@ promise.
 | ZIP creation (`zipfile.write` / `writestr`) | Bundler writes to a temporary archive and publishes by replace after successful close/validation. Bundler is explicitly non-cancellable and drain-only. | A single write/compression call is not interruptible. Existing output remains until atomic publication; temporary output is removed on failure/close. |
 | Filesystem read/write/copy and JSON parse | Checkpoints surround files; some paths still use `read_bytes`, `write_text`, `shutil.copy2`, or a single parser call. | No hard per-call latency bound; current worker ownership/drain policy remains the safety boundary. |
 | Gemini provider request | Explicit Requests timeout tuple: connect is capped at 30 seconds (or the lower configured timeout), read uses the existing configured timeout (default 600 seconds); connection failures retry up to three attempts with interruptible backoff. Inside a cancel scope each `requests.post` runs through `run_cancellable_blocking`. | The worker stops waiting within about 0.1 seconds of cancellation and raises `TaskCancelled`; the abandoned request keeps running on a daemon helper thread until Requests returns, and a late response is closed unread (the provider may still bill it). Without a cancel scope (non-cancellable operations) the call is unchanged. |
-| ChatGPT Responses stream | `_stream_request` waits for response headers through `run_cancellable_blocking`; `_consume_stream_cancellable` reads the event stream on a helper thread. | Cancellation abandons the header wait (late responses are closed) or aborts the stream: `_abort_stream` shuts down the underlying socket so the blocked read fails at once, then closes the response on a background thread (closing it directly would wait for the reader's lock). The worker raises `TaskCancelled` without waiting for the next output chunk or the read timeout. If the socket cannot be reached, the helper thread can stay blocked until the read timeout, but the worker is still released. |
+| ChatGPT Responses stream | `_stream_request` waits for response headers through `run_cancellable_blocking`; `_consume_stream_cancellable` reads the event stream on a helper thread. | Cancellation abandons the header wait (late responses are closed) or aborts the stream: `_abort_stream` takes the connection handle away from the reader and shuts it down, then a background thread wakes the reader, waits for it to end and closes the response and the handle (closing the response directly would wait for the reader's lock). The worker raises `TaskCancelled` without waiting for the next output chunk or the read timeout. If the socket cannot be reached, the helper thread can stay blocked until the read timeout, but the worker is still released. |
 | SQLite | Connections use `PRAGMA busy_timeout = 5000`; translation queries/transactions are serialized by their connection lock. ModDB old-AI preview additionally installs a 60-second SQLite progress-handler deadline across its read-only SQL and checks the same deadline between Python processing stages. | The preview deadline interrupts SQLite VM execution and becomes a failed/timeout result, not user cancellation. It is not a hard bound on OS/filesystem stalls, connection setup, or arbitrary Python/native work. Other in-flight queries/transactions are not forcibly interrupted; registry ownership/drain timeout remains authoritative. |
 | PIL image decode/resize | Runs in a background operation with cancellation checks between prepared rows/items. | A native decode/resize call is not interruptible mid-call and has no hard time bound. |
 | Cache-history JSON mirror | A process-global single-worker executor remains outside individual operation membership; the authoritative event is synchronously committed to JSONL first, and app close waits through `history_flush(timeout=10)`. | The pretty JSON file is a tested, derived, eventually-consistent projection, not an authoritative cache-history write. If close flush times out it can remain stale; JSONL remains readable and is the source of truth. |
@@ -205,8 +205,10 @@ terminal must preserve the no-writer-after-terminal rule.
 ### Stream abort and the urllib3 private attribute
 
 `_abort_stream` (`translation_tool/core/openai_codex_client.py`) reads the
-underlying socket through `response.raw._connection.sock`. `response.raw` is
-urllib3's `HTTPResponse`; `_connection` is a private urllib3 attribute and is not
+underlying socket through `response.raw._connection.sock`, or through
+`response.raw._fp.fp.raw._sock` when the server closes the connection after the
+response (`_stream_socket`). `response.raw` is
+urllib3's `HTTPResponse`; these are private attributes and are not
 covered by its compatibility promise. There is no public requests or urllib3 API
 for the socket of an in-progress stream.
 
@@ -217,7 +219,14 @@ for the socket of an in-progress stream.
 - **Why the socket is needed.** The thread reading the stream holds the reader's
   lock while blocked in `recv`, so `response.close()` from another thread waits
   until the read returns (up to the read timeout). `shutdown(SHUT_RDWR)` on the
-  socket does not need that lock and makes the blocked read fail at once.
+  socket does not need that lock; on Linux it also wakes the blocked read.
+- **Windows.** `shutdown` does not wake a read that is already waiting for data, so
+  `_wake_reader` cancels the wait with `CancelIoEx` on this connection's handle and
+  repeats until the reader has ended.
+- **Handle ownership.** `_take_connection` detaches the handle from the original
+  socket object, so every later read on that object fails. The handle is closed only
+  after the reader has ended: closing it earlier would let Windows give the same
+  handle value to another connection while the reader could still use it.
 - **Fallback.** If the attribute is missing or the socket is already closed
   (`AttributeError` / `OSError`), `_abort_stream` logs a warning and only closes
   the response on a background thread. The worker still raises `TaskCancelled`
@@ -225,4 +234,6 @@ for the socket of an in-progress stream.
 - **Detecting breakage.** `test_consume_stream_cancellable_aborts_stalled_real_stream_on_cancel`
   (`tests/test_openai_codex_client.py`) uses a real local socket and asserts that
   the helper thread ends after cancellation, so it fails if the shutdown path
-  stops working after an upgrade.
+  stops working after an upgrade. `tests/test_stream_cancel.py` covers local HTTP and
+  HTTPS servers: stalled streams, partial chunks, repeated cancellation, completion
+  racing with cancellation, closed connections and other connections in use.

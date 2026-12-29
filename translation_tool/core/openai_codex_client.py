@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
+import ctypes
 import json
 import socket
+import sys
 import threading
 from collections import OrderedDict
 from typing import Any
@@ -33,6 +36,7 @@ _CODEX_ORIGINATOR = "minecraft-translate"
 _CODEX_USER_AGENT = "minecraft-translate"
 # 這些錯誤代表 OAuth 路線的第三方分享額度受限，才改走 Codex 登入備援。
 _SHARING_LIMIT_CODES = frozenset({"subscription_sharing_usage_limit_exceeded"})
+_WAKE_INTERVAL_SECONDS = 0.05  # 取消串流時，重複叫醒讀取執行緒的間隔
 
 
 class ChatGPTAPIError(RuntimeError):
@@ -417,29 +421,89 @@ def _consume_stream_cancellable(
     output_guard_tokens: int | None,
 ) -> str:
     """讀取串流；任務取消時中斷連線並立即拋出取消，不等下一段輸出或 read timeout。"""
+    finished = threading.Event()
+
+    def consume() -> str:
+        try:
+            return _consume_stream(response, meta_out, output_guard_tokens)
+        finally:
+            finished.set()
+
     return run_cancellable_blocking(
-        lambda: _consume_stream(response, meta_out, output_guard_tokens),
-        on_abandon=lambda: _abort_stream(response),
+        consume, on_abandon=lambda: _abort_stream(response, finished)
     )
 
 
-def _abort_stream(response: requests.Response) -> None:
+def _abort_stream(
+    response: requests.Response, finished: threading.Event | None = None
+) -> None:
     """中斷正被另一個執行緒讀取的串流，且不等那個讀取返回。
 
     讀取中的執行緒持有串流 reader 的內部鎖，直接 ``response.close()`` 會等到讀取返回
-    （最久一個 read timeout）。所以先 shutdown 底層 socket 讓阻塞的讀取立刻失敗，
-    再把 ``close()`` 交給背景執行緒。
+    （最久一個 read timeout）。所以先把連線的 handle 從 socket 物件取出來並 shutdown，
+    之後的讀取都會立刻失敗；叫醒讀取、等它結束（``finished``）與關閉都交給背景執行緒。
     """
     try:
-        sock = response.raw._connection.sock  # type: ignore[union-attr]
-        sock.shutdown(socket.SHUT_RDWR)
+        connection = _take_connection(_stream_socket(response))
     except (AttributeError, OSError):
+        connection = None
         log_warning("無法中斷串流 socket；讀取會一直等到 read timeout")
+
+    def close() -> None:
+        try:
+            if connection is not None and finished is not None:
+                _wake_reader(connection, finished)
+            response.close()
+        finally:
+            if connection is not None:
+                connection.close()
+
     threading.Thread(
-        target=run_in_context(response.close),
-        name="abort-stream-close",
-        daemon=True,
+        target=run_in_context(close), name="abort-stream-close", daemon=True
     ).start()
+
+
+def _stream_socket(response: requests.Response) -> socket.socket:
+    """串流正在使用的 socket；拿不到時拋出 ``AttributeError``。
+
+    伺服器要求用完就關閉（``Connection: close``）時，連線物件不再持有 socket，只剩回應本身的 reader。
+    """
+    raw = response.raw
+    connection = getattr(raw, "_connection", None)
+    return getattr(connection, "sock", None) or raw._fp.fp.raw._sock  # type: ignore[union-attr]
+
+
+def _take_connection(sock: socket.socket) -> socket.socket:
+    """接手 ``sock`` 的 handle 並 shutdown；原本的 socket 物件從此視為已關閉。
+
+    handle 在讀取執行緒結束後才真正關閉：提早關閉的話，同一個 handle 值可能立刻給別的
+    連線使用，讀取執行緒就會讀到別人的資料。
+    """
+    handle = sock.detach()
+    if handle == -1:
+        raise OSError("連線已經關閉")
+    try:
+        connection = socket.socket(sock.family, sock.type, sock.proto, fileno=handle)
+    except OSError:
+        socket.close(handle)
+        raise
+    with contextlib.suppress(OSError):  # 對方已經中斷連線
+        connection.shutdown(socket.SHUT_RDWR)
+    return connection
+
+
+def _wake_reader(connection: socket.socket, finished: threading.Event) -> None:
+    """等讀取執行緒結束；Windows 的 shutdown 不會叫醒正在等資料的讀取，要另外取消等待。
+
+    取消只作用在這個連線的 handle。讀取執行緒可能剛好在兩次等待之間，所以重複到它結束。
+    """
+    if sys.platform == "win32":
+        kernel32 = ctypes.WinDLL("kernel32")
+        kernel32.CancelIoEx.argtypes = (ctypes.c_void_p, ctypes.c_void_p)
+        while not finished.is_set():
+            kernel32.CancelIoEx(connection.fileno(), None)
+            finished.wait(_WAKE_INTERVAL_SECONDS)
+    finished.wait()
 
 
 def _call_oauth_route(
