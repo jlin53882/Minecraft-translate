@@ -49,6 +49,7 @@ from translation_tool.core.text_sniffer import (
     value_shape_reason,
 )
 from translation_tool.translation_db.history_chain import renumber_note
+from translation_tool.translation_db.identity import canonical_entry_key
 from translation_tool.translation_db.operation_progress import (
     OperationProgress,
     ProgressCallback,
@@ -1156,6 +1157,21 @@ class CleanupMixin:
             )
         return set(ids) - used
 
+    def _with_aliases(self, chosen: set[int], candidates: set[int]) -> set[int]:
+        """``chosen`` 加上 ``candidates`` 之中和它們是同一個鍵的不同寫法的條目。"""
+        if not chosen:
+            return set()
+        groups: dict[tuple[str, ...], set[int]] = defaultdict(set)
+        for chunk in _chunks(sorted(candidates)):
+            for entry_id, kind, version, mod_id, key in self._conn.execute(
+                "SELECT id, kind, mc_version, mod_id, key FROM entry "
+                f"WHERE id IN ({_marks(len(chunk))})",
+                tuple(chunk),
+            ):
+                name = canonical_entry_key(kind, key)
+                groups[kind, version, mod_id, name].add(entry_id)
+        return chosen.union(*(ids for ids in groups.values() if ids & chosen))
+
     def _insert_rows(
         self,
         table: str,
@@ -1165,8 +1181,8 @@ class CleanupMixin:
     ) -> dict[int, int]:
         """寫入列；原編號沒被用掉就沿用，被用掉就換新編號。回傳 原編號 → 實際編號。
 
-        歷史的先後與保留筆數都依編號判斷，所以同一批只要有一筆要換編號，就整批依原順序換新編號：
-        條目之間的先後也要保留，之後合併同一秒的記錄時才分得出來。
+        歷史的先後與保留筆數都依編號判斷，所以條目只要有一筆要換編號，就和同一批裡可能與它合併的
+        別名一起依原順序換新編號，之後合併同一秒的記錄時才分得出先後。其他條目沿用原編號。
         """
         id_index = list(columns).index("id")
         free = self._free_ids(table, [int(r[id_index]) for r in rows])
@@ -1174,8 +1190,9 @@ class CleanupMixin:
         if is_history:
             rows = sorted(rows, key=lambda r: int(r[id_index]))
             owner, note = columns.index("entry_id"), columns.index("note")
-            if len(free) < len(rows):
-                free = set()
+            clashed = {r[owner] for r in rows if int(r[id_index]) not in free}
+            moving = self._with_aliases(clashed, {r[owner] for r in rows})
+            free = {int(r[id_index]) for r in rows if r[owner] not in moving}
         kept = [r for r in rows if int(r[id_index]) in free]
         moved = [r for r in rows if int(r[id_index]) not in free]
         mapping: dict[int, int] = {}

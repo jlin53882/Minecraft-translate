@@ -10,6 +10,7 @@ import pytest
 from tests.history_restore_support import (
     VERSION,
     clean,
+    clean_all_but,
     events,
     guide,
     restore,
@@ -509,6 +510,26 @@ def test_merge_after_a_renumbering_restore_uses_the_real_order(db, tmp_path):
     _merge(db)
     survivor = db._one("SELECT id FROM entry WHERE key<>'other.md#0'")[0]
     assert _live(db, survivor) == ["乙1", "甲2", "乙2", "鐵", "鐵"]
+
+
+def test_unrelated_entries_keep_numbers_and_their_merge_can_be_undone(db, tmp_path):
+    """同一批清理的其他條目編號衝突：沒衝突的條目不換編號，先前的合併仍能復原。"""
+    clashing = guide(db, "g/b.md#0", LICENSE)
+    save(db, clashing, "占用前")
+    for key in (OLD, NEW):
+        save(db, guide(db, key, LICENSE), "鐵")
+    merged = _merge(db)
+    (survivor,) = {key for (key,) in db._q("SELECT key FROM entry")} & {OLD, NEW}
+    empty = guide(db, "other.md#0", "Else")
+    before = _live(db, _id_of(db, survivor), "id")
+    batch = clean_all_but(db, tmp_path / "r.json", empty)
+    save(db, empty, "占用")
+    assert _live(db, empty, "id") == [1]
+    db.revert_cleanup(batch)
+    assert _live(db, _id_of(db, "g/b.md#0"), "id") != [1]
+    assert _live(db, _id_of(db, survivor), "id") == before
+    result = db.revert_duplicate_cleanup(merged)
+    assert result.complete and not result.conflicts
 
 
 def test_cleared_text_keeps_its_place_after_a_renumbering_restore(db, tmp_path):

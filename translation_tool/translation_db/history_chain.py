@@ -56,7 +56,7 @@ def write_ranks(rows: Sequence[Mapping[str, Any]], numbers: Sequence[int]) -> li
         indexes.sort(key=lambda index: numbers[index])
         order = [_revision_rank(rows[index]) for index in indexes]
         latest = [0, *accumulate(order, max)]
-        # 寫入一定晚於序號比它小的寫入，以及清掉那些寫入的記錄
+        # 寫入的序號一定大於先前所有的寫入，以及先前清除所清掉的寫入
         if any(
             rows[index]["new_revision"] is not None and rank < before
             for index, rank, before in zip(indexes, order, latest, strict=False)
