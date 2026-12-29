@@ -109,6 +109,10 @@ def _default_model_quota_snapshot() -> list[ModelQuotaHealth]:
     return get_model_quota_snapshot()
 
 
+def _warning_text(text: str) -> ft.Text:
+    return ft.Text(text, size=12.5, color=C.RED, selectable=True)
+
+
 class DashboardView(ft.Column):
     """工作台。``set_shell`` 由外殼在頁面建立後呼叫，提供導覽與任務事件。"""
 
@@ -277,14 +281,8 @@ class DashboardView(ft.Column):
     def _render_moddb(self) -> None:
         info = self._moddb
         if info and info.get("problem"):
-            self.moddb_column.controls = [
-                ft.Text(
-                    f"⚠ 資料庫無法使用：{info['problem']}",
-                    size=12.5,
-                    color=C.RED,
-                    selectable=True,
-                )
-            ]
+            warning = f"⚠ 資料庫無法使用：{info['problem']}"
+            self.moddb_column.controls = [_warning_text(warning)]
             return
         if not info:
             self.moddb_column.controls = [
@@ -320,6 +318,9 @@ class DashboardView(ft.Column):
             ),
             ft.Text(f"翻譯時的目標版本：{target}", size=11.5, color=C.DIM),
         ]
+        if info.get("write_problem"):
+            warning = f"⚠ 可以查詢，但不能寫入：{info['write_problem']}"
+            self.moddb_column.controls.append(_warning_text(warning))
 
     def _build_dashboard_keys_card(self):
         """API 金鑰卡片。"""

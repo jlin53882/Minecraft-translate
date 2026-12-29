@@ -177,12 +177,12 @@ register_cache("translation_db.settings.registry", clear_registry_cache)
 
 
 def _file_signature(path: Path) -> tuple:
-    """資料庫檔（含 WAL）的修改時間與大小；登錄表只在寫入時才會變。"""
+    """資料庫檔（含 WAL）的修改時間、大小與檔案編號；登錄表只在寫入或換檔時才會變。"""
     sig = []
     for candidate in (path, path.with_name(path.name + "-wal")):
         try:
             st = candidate.stat()
-            sig.append((st.st_mtime_ns, st.st_size))
+            sig.append((st.st_mtime_ns, st.st_size, st.st_dev, st.st_ino))
         except OSError:
             sig.append(None)
     return tuple(sig)

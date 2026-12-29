@@ -82,6 +82,14 @@ def read(conn: sqlite3.Connection) -> StoredPriority:
     return stored
 
 
+def refusal(stored: StoredPriority) -> str:
+    """這份優先序不能用來寫入的原因；可以寫入時是空字串。
+
+    全新資料庫還沒有紀錄，可以初始化；沒有登錄名稱的自訂代碼照樣有效。
+    """
+    return stored.problem if stored.exists and not stored.codes else ""
+
+
 def unknown_codes(codes: Iterable[int], registered: Iterable[int]) -> tuple[int, ...]:
     """既不是內建、也沒有登錄名稱的來源代碼。"""
     known = {*SOURCE_NAMES, *registered}
@@ -237,6 +245,7 @@ __all__ = [
     "parse",
     "read",
     "read_log",
+    "refusal",
     "swaps",
     "to_text",
     "token",

@@ -433,9 +433,9 @@ def _content_problem(conn: sqlite3.Connection, record: dict) -> str:
     different = _changed_entries(conn, limit=1)
     if different:
         return f"條目 {different[0]} 的身分或生效內容和清單記錄的不同"
-    row = conn.execute("SELECT value FROM main.meta WHERE key='priority'").fetchone()
-    if row is None or not _valid_priority(row[0]):
-        return "來源優先序的紀錄遺失或無法解讀"
+    problem = _priority_problem(conn)
+    if problem:
+        return problem
     names = conn.execute(
         "SELECT value FROM main.meta WHERE key='custom_sources'"
     ).fetchone()
@@ -446,6 +446,12 @@ def _content_problem(conn: sqlite3.Connection, record: dict) -> str:
     except sqlite3.OperationalError:  # 登錄不是合法的 JSON
         renamed = (1,)
     return "自訂來源的名稱與代碼和清單記錄的不同" if renamed else ""
+
+
+def _priority_problem(conn: sqlite3.Connection) -> str:
+    row = conn.execute("SELECT value FROM main.meta WHERE key='priority'").fetchone()
+    valid = row is not None and _valid_priority(row[0])
+    return "" if valid else "來源優先序的紀錄遺失或無法解讀"
 
 
 def _valid_priority(value: str) -> bool:
@@ -482,7 +488,18 @@ def status(conn: sqlite3.Connection, *, contents: bool = True) -> ProtectionStat
 
 def refusal(conn: sqlite3.Connection, *, contents: bool = True) -> str:
     """不能寫入的原因；可以寫入時回傳空字串。"""
-    problem = status(conn, contents=contents).problem
+    return _refusal_text(status(conn, contents=contents).problem)
+
+
+def quick_refusal(conn: sqlite3.Connection) -> str:
+    """不核對清單內容就能知道的拒絕原因：結構，以及啟用保護後必須有效的來源優先序。"""
+    problem = status(conn, contents=False).problem
+    if not problem and is_enabled(conn):
+        problem = _priority_problem(conn)
+    return _refusal_text(problem)
+
+
+def _refusal_text(problem: str) -> str:
     if not problem:
         return ""
     return (

@@ -39,3 +39,20 @@ def dump(path: Path) -> dict[str, list[tuple]]:
             name: sorted(conn.execute(f"SELECT * FROM {name}"), key=repr)
             for name in names
         }
+
+
+def without_triggers(sql):
+    """先移除所有保護觸發器再破壞內容，最後原樣裝回，只留下內容不符。"""
+
+    def damage(conn):
+        saved = conn.execute(
+            "SELECT name, sql FROM sqlite_schema WHERE type='trigger' "
+            "AND name LIKE 'protected%'"
+        ).fetchall()
+        for name, _ in saved:
+            conn.execute(f"DROP TRIGGER {name}")
+        conn.execute(sql)
+        for _, statement in saved:
+            conn.execute(statement)
+
+    return damage
