@@ -24,7 +24,11 @@ from translation_tool.core.codex_oauth import (
 from translation_tool.core.lm_api_client import _build_translation_response_schema
 from translation_tool.core.lm_batch_budget import estimate_text_tokens
 from translation_tool.core.retry_after import parse_retry_after_header_value
-from translation_tool.utils.cancellation import run_cancellable_blocking
+from translation_tool.utils.cancellation import (
+    TaskCancelled,
+    raise_if_cancelled,
+    run_cancellable_blocking,
+)
 from translation_tool.utils.log_unit import log_info, log_warning
 from translation_tool.utils.redaction import redact_text
 from translation_tool.utils.ui_mirror import current_task, run_in_context
@@ -421,6 +425,11 @@ def _consume_stream_cancellable(
     output_guard_tokens: int | None,
 ) -> str:
     """讀取串流；任務取消時中斷連線並立即拋出取消，不等下一段輸出或 read timeout。"""
+    try:
+        raise_if_cancelled()
+    except TaskCancelled:  # 還沒開始讀取：沒有別人會關閉這個回應
+        response.close()
+        raise
     finished = threading.Event()
 
     def consume() -> str:
@@ -434,33 +443,42 @@ def _consume_stream_cancellable(
     )
 
 
-def _abort_stream(
-    response: requests.Response, finished: threading.Event | None = None
-) -> None:
-    """中斷正被另一個執行緒讀取的串流，且不等那個讀取返回。
+def _abort_stream(response: requests.Response, finished: threading.Event) -> None:
+    """中斷正被另一個執行緒讀取的串流；全程在背景進行，呼叫端不等。
 
     讀取中的執行緒持有串流 reader 的內部鎖，直接 ``response.close()`` 會等到讀取返回
-    （最久一個 read timeout）。所以先把連線的 handle 從 socket 物件取出來並 shutdown，
-    之後的讀取都會立刻失敗；叫醒讀取、等它結束（``finished``）與關閉都交給背景執行緒。
+    （最久一個 read timeout），所以先中斷連線。執行緒無法啟動時不碰連線：
+    讀取執行緒會在 read timeout 後自己關閉。
+    """
+    threading.Thread(
+        target=run_in_context(lambda: _close_stream(response, finished)),
+        name="abort-stream-close",
+        daemon=True,
+    ).start()
+
+
+def _close_stream(response: requests.Response, finished: threading.Event) -> None:
+    """接手連線的 handle、叫醒讀取並等它結束（``finished``），最後才關閉 handle。
+
+    接手之後不論發生什麼都要等讀取結束：提早關閉的話，同一個 handle 值可能立刻給別的
+    連線使用，讀取執行緒就會讀到別人的資料。
     """
     try:
-        connection = _take_connection(_stream_socket(response))
+        handle = _take_handle(_stream_socket(response))
     except (AttributeError, OSError):
-        connection = None
-        log_warning("無法中斷串流 socket；讀取會一直等到 read timeout")
-
-    def close() -> None:
-        try:
-            if connection is not None and finished is not None:
-                _wake_reader(connection, finished)
-            response.close()
-        finally:
-            if connection is not None:
-                connection.close()
-
-    threading.Thread(
-        target=run_in_context(close), name="abort-stream-close", daemon=True
-    ).start()
+        if not finished.is_set():
+            log_warning("無法中斷串流 socket；讀取會一直等到 read timeout")
+        response.close()
+        return
+    try:
+        _wake_reader(handle, finished)
+    except Exception as exc:  # noqa: BLE001 - 叫不醒時改等讀取自己結束，不能提早關閉
+        log_warning(f"無法叫醒串流讀取；會等到 read timeout：{exc!r}")
+    finished.wait()
+    try:
+        socket.close(handle)
+    finally:
+        response.close()
 
 
 def _stream_socket(response: requests.Response) -> socket.socket:
@@ -473,37 +491,28 @@ def _stream_socket(response: requests.Response) -> socket.socket:
     return getattr(connection, "sock", None) or raw._fp.fp.raw._sock  # type: ignore[union-attr]
 
 
-def _take_connection(sock: socket.socket) -> socket.socket:
-    """接手 ``sock`` 的 handle 並 shutdown；原本的 socket 物件從此視為已關閉。
-
-    handle 在讀取執行緒結束後才真正關閉：提早關閉的話，同一個 handle 值可能立刻給別的
-    連線使用，讀取執行緒就會讀到別人的資料。
-    """
+def _take_handle(sock: socket.socket) -> int:
+    """shutdown 連線並取走 handle；原本的 socket 物件從此視為已關閉，之後的讀取立刻失敗。"""
+    with contextlib.suppress(OSError):  # 對方已經中斷連線
+        # 直接用底層 socket 的 shutdown：SSLSocket 的版本會先丟掉 TLS 狀態
+        socket.socket.shutdown(sock, socket.SHUT_RDWR)
     handle = sock.detach()
     if handle == -1:
         raise OSError("連線已經關閉")
-    try:
-        connection = socket.socket(sock.family, sock.type, sock.proto, fileno=handle)
-    except OSError:
-        socket.close(handle)
-        raise
-    with contextlib.suppress(OSError):  # 對方已經中斷連線
-        connection.shutdown(socket.SHUT_RDWR)
-    return connection
+    return handle
 
 
-def _wake_reader(connection: socket.socket, finished: threading.Event) -> None:
-    """等讀取執行緒結束；Windows 的 shutdown 不會叫醒正在等資料的讀取，要另外取消等待。
+def _wake_reader(handle: int, finished: threading.Event) -> None:
+    """Windows 的 shutdown 不會叫醒正在等資料的讀取，要另外取消等待；其他平台不必。
 
     取消只作用在這個連線的 handle。讀取執行緒可能剛好在兩次等待之間，所以重複到它結束。
     """
-    if sys.platform == "win32":
-        kernel32 = ctypes.WinDLL("kernel32")
-        kernel32.CancelIoEx.argtypes = (ctypes.c_void_p, ctypes.c_void_p)
-        while not finished.is_set():
-            kernel32.CancelIoEx(connection.fileno(), None)
-            finished.wait(_WAKE_INTERVAL_SECONDS)
-    finished.wait()
+    if sys.platform != "win32":
+        return
+    kernel32 = ctypes.WinDLL("kernel32")
+    kernel32.CancelIoEx.argtypes = (ctypes.c_void_p, ctypes.c_void_p)
+    while not finished.wait(_WAKE_INTERVAL_SECONDS):
+        kernel32.CancelIoEx(handle, None)
 
 
 def _call_oauth_route(

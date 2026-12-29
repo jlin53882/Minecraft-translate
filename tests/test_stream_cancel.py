@@ -138,6 +138,20 @@ def started(monkeypatch):
     return threads
 
 
+@pytest.fixture
+def closed_handles(monkeypatch):
+    """取消程式關閉過的 handle。"""
+    handles = []
+    original = socket.close
+
+    def close(handle):
+        handles.append(handle)
+        original(handle)
+
+    monkeypatch.setattr(client.socket, "close", close)
+    return handles
+
+
 def _assert_all_end(threads, *, within=5.0):
     deadline = time.monotonic() + within
     for thread in threads:
@@ -184,13 +198,24 @@ def test_other_connections_keep_working(server, started):
         target=lambda: results.append(client._consume_stream(healthy, None))
     )
     reader.start()
+    opened, stop = [], threading.Event()
+
+    def keep_opening():
+        while not stop.is_set() and len(opened) < 40:
+            opened.append(server.open())
+
+    opener = threading.Thread(target=keep_opening)
+    opener.start()  # 清理進行中建立的連線最容易拿到同一個 handle
     _cancel_while_reading(stalled)
     _assert_all_end(started)
-    late = server.open()
+    stop.set()
+    opener.join(10)
+    late = server.open()  # 取消清理期間已經有別的連線，之後也能再開
     for connection in server.connections[1:]:
         connection.sendall(_chunk(DONE_EVENT) + b"0\r\n\r\n")
     reader.join(5)
     assert results == ["ok"]
+    assert [client._consume_stream(r, None) for r in opened] == ["ok"] * len(opened)
     assert client._consume_stream(late, None) == "ok"
 
 
@@ -238,14 +263,19 @@ def test_completion_racing_with_cancel(server, started, delay):
     response = server.open()
     cancel = threading.Event()
     threading.Timer(0.1, cancel.set).start()
-    threading.Timer(
-        delay, server.connections[0].sendall, (_chunk(DONE_EVENT) + b"0\r\n\r\n",)
-    ).start()
+
+    def finish():
+        with contextlib.suppress(OSError):  # 取消先發生時對方已經斷線
+            server.connections[0].sendall(_chunk(DONE_EVENT) + b"0\r\n\r\n")
+
+    sender = threading.Timer(delay, finish)
+    sender.start()
     try:
         with cancel_scope(cancel.is_set):
             assert client._consume_stream_cancellable(response, None, None) == "ok"
     except TaskCancelled:
         pass
+    sender.join(5)
     _assert_all_end(started)
 
 
@@ -259,16 +289,57 @@ def test_socket_unavailable_does_not_block_the_caller(started):
     _assert_all_end(started)
 
 
-def test_handle_stays_open_until_the_reader_ends(server, started):
+def test_handle_stays_open_until_the_reader_ends(server, started, closed_handles):
     """讀取執行緒結束前不能關閉 handle，否則同一個值可能給別的連線使用。"""
     response = server.open()
-    connection = client._take_connection(client._stream_socket(response))
     finished = threading.Event()
-    waiter = threading.Thread(target=client._wake_reader, args=(connection, finished))
-    waiter.start()
-    waiter.join(0.3)
-    assert waiter.is_alive() and connection.fileno() != -1
+    client._abort_stream(response, finished)
+    started[-1].join(0.3)
+    assert started[-1].is_alive() and closed_handles == []
     finished.set()
-    waiter.join(2)
-    assert not waiter.is_alive()
-    connection.close()
+    _assert_all_end(started)
+    assert len(closed_handles) == 1
+
+
+def test_wake_failure_still_waits_for_the_reader(
+    server, started, closed_handles, monkeypatch
+):
+    """叫不醒讀取時也不能提早關閉 handle，回應最後仍要關閉。"""
+
+    def broken(_handle, _finished):
+        raise OSError("CancelIoEx 無法使用")
+
+    monkeypatch.setattr(client, "_wake_reader", broken)
+    response, finished = server.open(), threading.Event()
+    closed = []
+    monkeypatch.setattr(response, "close", lambda: closed.append(True))
+    client._abort_stream(response, finished)
+    started[-1].join(0.3)
+    assert started[-1].is_alive() and closed_handles == [] and closed == []
+    finished.set()
+    _assert_all_end(started)
+    assert len(closed_handles) == 1 and closed == [True]
+
+
+def test_thread_start_failure_leaves_the_connection_with_the_reader(
+    server, monkeypatch
+):
+    """背景執行緒無法啟動時不能先把 handle 拿走：讀取執行緒仍持有連線，讀完照常關閉。"""
+    response = server.open()
+
+    def refuse(_thread):
+        raise RuntimeError("can't start new thread")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(threading.Thread, "start", refuse)
+        with pytest.raises(RuntimeError):
+            client._abort_stream(response, threading.Event())
+    server.connections[0].sendall(_chunk(DONE_EVENT) + b"0\r\n\r\n")
+    assert client._consume_stream(response, None) == "ok"
+
+
+def test_cancelled_before_reading_closes_the_response(server, started):
+    response = server.open()
+    with cancel_scope(lambda: True), pytest.raises(TaskCancelled):
+        client._consume_stream_cancellable(response, None, None)
+    assert response.raw.closed and started == []
