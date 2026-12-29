@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import sqlite3
 import uuid
 from collections.abc import Sequence
@@ -35,6 +36,9 @@ _ACTION_GROUPS = {
     for group in (REPAIR_ACTIONS, UPDATE_ACTIONS, REPLACE_ACTIONS)
     for action in group
 }
+# 畫面上每筆記錄都要算摘要；超過這個筆數的批次改記資料世代，之後有任何寫入就要重新整理
+_DIGEST_LIMIT = 2000
+_GENERATION = "generation:"
 _SINGLE_ENTRY_HINT = "要還原單一條目，請到該條目按「查看完整歷史」"
 _HISTORY_ROW_SQL = (
     "id, batch, at, actor, action, old_zh_tw, new_zh_tw, note, prev_manual, "
@@ -225,21 +229,37 @@ def _write_target(
     )
 
 
-def _batch_size(
-    conn: sqlite3.Connection, history_id: int, batch: str
-) -> tuple[int, int]:
-    """只讀批次索引；同一批次可有數十萬列。沒有批次編號的舊記錄自成一批。"""
-    if not batch:
-        return 1, history_id
+def _batch_where(history_id: int, batch: str) -> tuple[str, str | int]:
+    """同一次更新的篩選條件；沒有批次編號的舊記錄自成一批。"""
+    return ("batch", batch) if batch else ("id", history_id)
+
+
+def _batch_size(conn: sqlite3.Connection, history_id: int, batch: str) -> int:
+    where, value = _batch_where(history_id, batch)
     return conn.execute(
-        "SELECT COUNT(*), SUM(id) FROM history WHERE batch=?", (batch,)
-    ).fetchone()
+        f"SELECT COUNT(*) FROM history WHERE {where}=?", (value,)
+    ).fetchone()[0]
+
+
+def _batch_digest(conn: sqlite3.Connection, history_id: int, batch: str) -> str:
+    """整個批次每一筆記錄與所屬條目身分、原文的摘要。"""
+    where, value = _batch_where(history_id, batch)
+    digest = hashlib.sha256()
+    for row in conn.execute(
+        f"SELECT h.*, {', '.join(f'e.{name}' for name in IDENTITY)}, e.en_us "
+        f"FROM history h LEFT JOIN entry e ON e.id=h.entry_id WHERE h.{where}=? "
+        "ORDER BY h.id",
+        (value,),
+    ):
+        digest.update(repr(row).encode("utf-8", "surrogatepass"))
+    return digest.hexdigest()
 
 
 def _archived_part(conn: sqlite3.Connection, batch: str) -> bool:
-    """這個批次是否有記錄已經移到封存。
+    """這個批次是否有記錄已經移到封存，而且沒有放回來。
 
-    清理後還原的條目在現行與封存各有一份，所以比對全庫唯一的修訂序號，不能只看封存有沒有這個批次。
+    清理後還原的條目在現行與封存各有一份。有修訂序號（全庫唯一）時比對序號；沒有序號的舊記錄
+    比對條目身分與內容，對不上就當作不完整。
     """
     if (
         not batch
@@ -249,23 +269,31 @@ def _archived_part(conn: sqlite3.Connection, batch: str) -> bool:
         is None
     ):
         return False
-    archived, live = (
-        {
-            row[0]
-            for row in conn.execute(
-                f"SELECT new_revision FROM {table} "
-                "WHERE batch=? AND new_revision IS NOT NULL",
-                (batch,),
-            )
-        }
-        for table in ("history_archive", "history")
+    old = (
+        "action, at, old_zh_tw, new_zh_tw, prev_manual, source_id FROM {} "
+        "WHERE batch=? AND new_revision IS NULL"
     )
-    return not archived <= live
+    identity = ", ".join(IDENTITY)
+    joined = "history JOIN entry ON entry.id=history.entry_id"
+    return any(
+        not set(conn.execute(archived, (batch,))) <= set(conn.execute(live, (batch,)))
+        for archived, live in (
+            tuple(
+                f"SELECT new_revision FROM {table} "
+                "WHERE batch=? AND new_revision IS NOT NULL"
+                for table in ("history_archive", "history")
+            ),
+            tuple(
+                f"SELECT {identity}, {old.format(table)}"
+                for table in ("history_archive", joined)
+            ),
+        )
+    )
 
 
 class HistoryRevertMixin:
-    """需要主類別提供 ``_tx``、``_conn``、``_refresh``、``_restore_cleared_reviews``
-    與 ``_database_identity``。"""
+    """需要主類別提供 ``_tx``、``_conn``、``_refresh``、``_restore_cleared_reviews``、
+    ``_cache_generation`` 與 ``_database_identity``。"""
 
     def _batch_ticket(
         self, conn: sqlite3.Connection, batch: str
@@ -288,6 +316,7 @@ class HistoryRevertMixin:
             entry[-1],
             HistoryRow(*row[:-1]),
             _batch_size(conn, row[0], batch),
+            _batch_digest(conn, row[0], batch),
         )
 
     def _entry_tickets(
@@ -299,17 +328,18 @@ class HistoryRevertMixin:
             return {}
         database = self._database_identity()
         identity = (entry.kind, entry.mc_version, entry.mod_id, entry.key)
-        return {
-            row.id: RevertTicket(
-                database,
-                entry.id,
-                identity,
-                entry.en_us,
-                row,
-                _batch_size(conn, row.id, row.batch),
+        tickets = {}
+        for row in records:
+            size = _batch_size(conn, row.id, row.batch)
+            scope = (
+                _GENERATION + self._cache_generation()
+                if size > _DIGEST_LIMIT
+                else _batch_digest(conn, row.id, row.batch)
             )
-            for row in records
-        }
+            tickets[row.id] = RevertTicket(
+                database, entry.id, identity, entry.en_us, row, size, scope
+            )
+        return tickets
 
     def revert_update(self, ticket: RevertTicket) -> int:
         """還原畫面上的那一次更新（含同一批次的其他條目），回傳還原的條目數。
@@ -320,9 +350,7 @@ class HistoryRevertMixin:
         record = ticket.record
         with self._tx(bump_generation_on_noop=False, keep_review=True) as conn:
             self._check_ticket(conn, ticket)
-            where, value = (
-                ("batch", record.batch) if record.batch else ("id", record.id)
-            )
+            where, value = _batch_where(record.id, record.batch)
             wanted = dict(
                 conn.execute(
                     f"SELECT action, COUNT(*) FROM history WHERE {where}=? GROUP BY action",
@@ -360,9 +388,18 @@ class HistoryRevertMixin:
             raise RevertChanged(
                 "這筆記錄已經移到封存、改變或不存在，沒有還原。請重新整理後再操作"
             )
-        if _batch_size(
-            conn, record.id, record.batch
-        ) != ticket.batch_size or _archived_part(conn, record.batch):
+        if ticket.scope.startswith(_GENERATION):
+            if ticket.scope != _GENERATION + self._cache_generation():
+                raise RevertChanged(
+                    f"這次更新共 {ticket.batch_size} 筆，顯示之後資料庫又有寫入，沒有還原。"
+                    "請重新整理後再操作"
+                )
+        elif ticket.scope != _batch_digest(conn, record.id, record.batch):
+            raise RevertChanged(
+                "同一次更新的其他記錄或條目原文已經改變，所以整批都沒有還原。"
+                f"{_SINGLE_ENTRY_HINT}"
+            )
+        if _archived_part(conn, record.batch):
             raise RevertChanged(
                 "同一次更新的部分記錄已經移到封存或不存在，所以整批都沒有還原。"
                 f"{_SINGLE_ENTRY_HINT}"
@@ -386,6 +423,8 @@ class HistoryRevertMixin:
 
     def revert_batch_replace(self, batch_id: str) -> BatchRevertResult:
         """還原一次批次取代中仍維持當時結果的條目，保留較新的編輯。"""
+        if not batch_id:
+            raise ValueError("沒有批次編號的舊記錄彼此無關，不能整批還原")
         with self._tx(bump_generation_on_noop=False, keep_review=True) as conn:
             total = conn.execute(
                 "SELECT COUNT(*) FROM history WHERE batch=? AND action='batch_replace'",

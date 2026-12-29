@@ -75,7 +75,7 @@ def build_history(
     detail,
     catalog,
     *,
-    on_revert: Callable[[VariantHistoryRow, str], None],
+    on_revert: Callable[[VariantHistoryRow, tuple[str, str]], None],
     busy: bool = False,
 ) -> list[ft.Control]:
     """修改記錄，新的在前；只有目前仍可還原的記錄有「還原」按鈕。"""
@@ -118,9 +118,7 @@ def build_history(
                     "ghost",
                     size="sm",
                     disabled=busy,
-                    on_click=lambda _e, record=event: on_revert(
-                        record, detail.database
-                    ),
+                    on_click=lambda _e, record=event: on_revert(record, detail.stamp),
                 )
             )
         controls.append(ft.Column(lines, spacing=3))

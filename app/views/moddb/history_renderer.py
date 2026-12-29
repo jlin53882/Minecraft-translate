@@ -125,7 +125,7 @@ def _append_history_details(controls, panel, event) -> None:
     ticket = panel.detail.revert_tickets.get(event.id)
     if label is None or ticket is None:
         return
-    records = ticket.batch_size[0]
+    records = ticket.batch_size
     controls.append(
         kit.button(
             label,

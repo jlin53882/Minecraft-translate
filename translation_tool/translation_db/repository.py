@@ -4655,6 +4655,8 @@ class TranslationDB(
         """還原人工寫入時，把同一個 batch 退回的審核標記復原（列沒被動過才復原），回傳復原數。"""
         # 不寫 ORDER BY id：有排序時規劃器會改走 idx_history_batch（同一批次可有數十萬列，
         # 每個條目都讀完整批），沒有排序才用 (entry_id, action) 索引；每個條目最多數列，在 Python 排序。
+        if not batch:  # 沒有批次編號的舊記錄彼此無關
+            return 0
         cleared = conn.execute(
             "SELECT id, source_id, new_zh_tw, prev_review_status, new_revision "
             "FROM history WHERE entry_id=? AND action='review_clear' AND batch=?",

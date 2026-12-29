@@ -13,7 +13,13 @@ from app.views.moddb import entry_writes
 from tests.conftest import mock_page
 from tests.entry_protection_support import dump
 from tests.history_restore_support import VERSION, save, scan, state
-from translation_tool.translation_db import EntryFilter, ScanItem, TranslationDB
+from translation_tool.translation_db import (
+    EntryFilter,
+    ScanItem,
+    TranslationDB,
+    history_revert,
+    variant_edits,
+)
 from translation_tool.translation_db import history_archive as archive
 from translation_tool.translation_db.history_evidence import ABSENT, SourceState
 from translation_tool.translation_db.history_revert import RevertChanged
@@ -21,7 +27,7 @@ from translation_tool.translation_db.protected_entries import (
     PROTECTED_LIST_NAME,
     ProtectedEntryError,
 )
-from translation_tool.translation_db.schema import SRC_JAR_TW, SRC_MANUAL
+from translation_tool.translation_db.schema import SRC_AI, SRC_JAR_TW, SRC_MANUAL
 from translation_tool.translation_db.variant_edits import ExpectedState, VariantTarget
 
 
@@ -127,7 +133,7 @@ def _propagated(db):
 def test_whole_batch_is_reverted_together(db):
     entry_id, sibling = _propagated(db)
     ticket = ticket_of(db, sibling)
-    assert ticket.batch_size[0] == 2
+    assert ticket.batch_size == 2
     assert db.revert_update(ticket) == 2
     assert state(db, entry_id) == state(db, sibling) == ABSENT
 
@@ -154,7 +160,7 @@ def test_incomplete_batch_is_refused(db, archived, shown_first):
         conn.execute("DELETE FROM history WHERE entry_id=?", (sibling,))
     ticket = ticket or ticket_of(db, entry_id)
     if archived or shown_first:
-        refused(db, ticket, "部分記錄已經移到封存或不存在")
+        refused(db, ticket, "其他記錄或條目原文已經改變|已經移到封存或不存在")
     else:  # 沒有任何紀錄能指出原本有兩筆
         assert db.revert_update(ticket) == 1
 
@@ -173,7 +179,7 @@ def _reviewed_jar(db):
 def test_linked_review_record_is_restored_with_the_text(db):
     entry_id, before = _reviewed_jar(db)
     ticket = ticket_of(db, entry_id, "人工")
-    assert ticket.batch_size[0] == 2
+    assert ticket.batch_size == 2
     assert db.revert_update(ticket) == 1
     assert state(db, entry_id) == ABSENT
     assert state(db, entry_id, SRC_JAR_TW) == before
@@ -285,14 +291,122 @@ def test_variant_record_must_be_the_one_on_screen(db):
     target = _variant(db)
     db.save_variant_translation(target, "鋼齒輪", ExpectedState())
     detail = db.variant_detail(target.variant_id)
-    record = detail.history[0]
+    record, stamp = detail.history[0], detail.stamp
     before = dump(db.path)
-    with pytest.raises(ValueError, match="和畫面上的不同"):
-        db.revert_variant_history(target, replace(record, batch="x"), detail.database)
-    with pytest.raises(ValueError, match="資料庫已經切換"):
-        db.revert_variant_history(target, record, "別的資料庫")
+    for changed, seen, match in (
+        (replace(record, batch="x"), stamp, "和畫面上的不同"),
+        (record, ("別的資料庫", stamp[1]), "資料庫已經切換"),
+        (record, (stamp[0], "舊狀態"), "和畫面上的不同"),
+    ):
+        with pytest.raises(ValueError, match=match):
+            db.revert_variant_history(target, changed, seen)
     assert dump(db.path) == before
-    assert db.revert_variant_history(target, record, detail.database) == 1
+    assert db.revert_variant_history(target, record, stamp) == 1
+
+
+def _variant_with_cleared_review(db):
+    """其他原文的 AI 譯文已審核，再存人工譯文：同一批次退回了 AI 譯文的審核標記。"""
+    target = _variant(db)
+    vid = target.variant_id
+    with db._tx() as conn:
+        conn.execute(
+            "INSERT INTO variant_translation (variant_id, source, zh_tw, checker, "
+            "review_status) VALUES (?,?,'鋼製齒輪','','unreviewed')",
+            (vid, SRC_AI),
+        )
+    db.review_variant_translation(
+        target, ExpectedState(SRC_AI, "鋼製齒輪", "unreviewed"), reviewed=True
+    )
+    db.save_variant_translation(
+        target, "鋼齒輪", ExpectedState(SRC_AI, "鋼製齒輪", "reviewed")
+    )
+    detail = db.variant_detail(vid)
+    record = next(r for r in detail.history if r.action == "manual")
+    assert record.id in detail.revertible
+    return target, record, detail.stamp
+
+
+def _refused_variant(db, target, record, stamp, match):
+    before = dump(db.path)
+    with pytest.raises(ValueError, match=match):
+        db.revert_variant_history(target, record, stamp)
+    assert dump(db.path) == before
+
+
+def test_variant_mate_changed_and_changed_back_blocks_the_revert(db):
+    """連帶退回審核的來源之後又審核、解除審核：內容相同，但不能再標成已審核。"""
+    target, record, stamp = _variant_with_cleared_review(db)
+    vid = target.variant_id
+    with db._tx() as conn:
+        for action in (variant_edits.ACTION_REVIEW, variant_edits.ACTION_UNREVIEW):
+            row = variant_edits._rows(conn, vid)[SRC_AI]
+            status = (
+                "reviewed" if action == variant_edits.ACTION_REVIEW else "unreviewed"
+            )
+            variant_edits._write_row(
+                conn,
+                vid,
+                row,
+                replace(row, review_status=status),
+                action=action,
+                batch=action,
+                actor="",
+            )
+    _refused_variant(db, target, record, stamp, "和畫面上的不同")
+    fresh = db.variant_detail(vid)
+    assert record.id not in fresh.revertible
+    _refused_variant(db, target, record, fresh.stamp, "之後又有變更")
+    # 由新到舊還原後來的操作，就能再還原這一次
+    for _ in range(2):
+        fresh = db.variant_detail(vid)
+        newer = next(r for r in fresh.history if r.id in fresh.revertible)
+        db.revert_variant_history(target, newer, fresh.stamp)
+    fresh = db.variant_detail(vid)
+    assert db.revert_variant_history(target, record, fresh.stamp) == 2
+
+
+def test_variant_mate_record_gone_blocks_the_revert(db):
+    target, record, stamp = _variant_with_cleared_review(db)
+    with db._tx() as conn:
+        conn.execute("DELETE FROM variant_history WHERE action='review_clear'")
+    _refused_variant(db, target, record, stamp, "和畫面上的不同")
+
+
+def test_original_of_another_entry_in_the_batch_blocks_the_revert(db):
+    """只有批次裡的其他條目補了原文：譯文與記錄都沒變，仍整批不還原。"""
+    entry_id, sibling = _propagated(db)
+    ticket = ticket_of(db, entry_id)
+    with db._tx() as conn:
+        conn.execute("UPDATE entry SET en_us='Iron Gear ' WHERE id=?", (sibling,))
+    refused(db, ticket, "條目原文已經改變")
+
+
+def test_large_batch_needs_an_untouched_database(db, monkeypatch):
+    """大批次不逐筆算摘要：顯示之後有任何寫入就要重新整理。"""
+    monkeypatch.setattr(history_revert, "_DIGEST_LIMIT", 1)
+    entry_id, _sibling = _propagated(db)
+    ticket = ticket_of(db, entry_id)
+    save(db, scan(db, "b", en="Iron Rod", tw="鐵棒"), "無關的修改")
+    refused(db, ticket, "顯示之後資料庫又有寫入")
+    assert db.revert_update(ticket_of(db, entry_id)) == 2
+
+
+def test_old_batch_without_revisions_is_checked_against_the_archive(db):
+    """沒有修訂序號的舊批次：部分記錄先封存、之後才開啟畫面，也看得出不完整。"""
+    entry_id, sibling = _propagated(db)
+    with db._tx() as conn:
+        conn.execute("UPDATE history SET prev_revision=NULL, new_revision=NULL")
+        conn.execute("DELETE FROM history WHERE entry_id=?", (sibling,))
+    refused(db, ticket_of(db, entry_id), "已經移到封存或不存在")
+
+
+def test_bulk_review_is_refused_as_a_whole(db):
+    first = scan(db)
+    scan(db, "b", en="Iron Rod", tw="鐵棒")
+    result = db.execute_bulk_review(db.preview_bulk_review(VERSION, SRC_JAR_TW))
+    assert result.ticket.batch_size == 2
+    assert db.clear_manual_review(first, expected_zh_tw="鐵齒輪", actor="甲")
+    refused(db, result.ticket, "其中 1 筆")
 
 
 def test_low_level_revert_still_skips_changed_entries(db):

@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import sqlite3
 import uuid
 from dataclasses import dataclass
@@ -325,19 +326,23 @@ def revert(
     conn: sqlite3.Connection,
     target: VariantTarget,
     seen: VariantHistoryRow,
+    state: str,
     *,
     actor: str = "",
 ) -> int:
     """還原一次操作（同一批次的列一起還原），回傳還原的列數。
 
-    ``seen`` 是畫面上的那筆記錄；編號會被重複使用，所以內容也要相同。只接受目前可還原的記錄
-    （見 ``revertible_ids``）；連帶退回審核標記的列之後被改過時整批不還原。
+    ``seen`` 是畫面上的那筆記錄，``state`` 是當時的 ``state_digest``；編號會被重複使用，
+    內容也可能改過又改回來，所以兩者都要相同。只接受目前可還原的記錄（見 ``revertible_ids``）；
+    連帶退回審核標記的列之後被改過時整批不還原。
     """
     _require_target(conn, target)
     vid = target.variant_id
     records = history(conn, vid)
     if seen not in records or seen.action not in REVERTIBLE_ACTIONS:
         raise ValueError("這筆記錄無法還原，或已經和畫面上的不同")
+    if state_digest(conn, vid) != state:
+        raise ValueError("這份原文的譯文或記錄已經和畫面上的不同，沒有還原。請重新整理")
     batch = seen.batch
     if seen.id not in revertible_ids(conn, vid, records):
         raise ValueError("這份譯文之後又有變更，無法還原這筆記錄")
@@ -452,22 +457,44 @@ def suggestions(
     return found
 
 
+def state_digest(conn: sqlite3.Connection, vid: int) -> str:
+    """這份原文所有譯文（含修訂序號）與記錄的摘要；任何一列寫入過就會不同。"""
+    digest = hashlib.sha256()
+    for table in ("variant_translation", "variant_history"):
+        for row in conn.execute(
+            f"SELECT * FROM {table} WHERE variant_id=? ORDER BY id", (vid,)
+        ):
+            digest.update(repr((table, row)).encode("utf-8", "surrogatepass"))
+    return digest.hexdigest()
+
+
 def revertible_ids(
     conn: sqlite3.Connection, vid: int, rows: list[VariantHistoryRow]
 ) -> set[int]:
     """目前可以還原的記錄編號；``rows`` 是 ``history`` 的結果（新的在前）。
 
-    每個來源取最新一筆尚未還原的操作，且該來源的內容仍是它寫入的結果才算。
+    同一批次的每一列（含連帶退回的審核標記）都要是該來源最新一筆尚未還原的操作，
+    而且該來源的內容仍是它寫入的結果才算。
     """
     reverted = {
         r.batch.removeprefix(_REVERT_BATCH_PREFIX)
         for r in rows
         if r.action == ACTION_REVERT
     }
-    latest: dict[int, int] = {}
+    newest: dict[int, int] = {}
+    superseded: set[str] = set()
     for r in rows:
-        if r.action in REVERTIBLE_ACTIONS and r.batch not in reverted:
-            latest.setdefault(r.source, r.id)
+        if r.action == ACTION_REVERT or r.batch in reverted:
+            continue
+        if newest.setdefault(r.source, r.id) != r.id:
+            superseded.add(r.batch)
+    latest = [
+        r.id
+        for r in rows
+        if r.id == newest.get(r.source)
+        and r.action in REVERTIBLE_ACTIONS
+        and r.batch not in superseded
+    ]
     if not latest:
         return set()
     current = _rows(conn, vid)
@@ -477,7 +504,7 @@ def revertible_ids(
         for r in conn.execute(
             "SELECT id, source, new_zh_tw, new_checker, new_review_status "
             f"FROM variant_history WHERE id IN ({marks})",
-            tuple(latest.values()),
+            latest,
         )
         if current.get(int(r[1])) == _Row(int(r[1]), r[2], r[3], r[4])
     }
@@ -498,5 +525,6 @@ __all__ = [
     "revertible_ids",
     "save",
     "set_review",
+    "state_digest",
     "suggestions",
 ]

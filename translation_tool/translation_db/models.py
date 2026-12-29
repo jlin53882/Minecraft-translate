@@ -183,8 +183,8 @@ class RevertTicket:
     identity: tuple[str, ...]
     en_us: str
     record: HistoryRow
-    # 同一批次的記錄筆數與編號總和：少了、多了或重新編號都會不同
-    batch_size: tuple[int, int]
+    batch_size: int  # 同一批次的記錄筆數
+    scope: str  # 整個批次的記錄、條目身分與原文的摘要
 
     def __str__(self) -> str:
         """任務摘要與後台記錄只需要批次，不印出譯文與路徑。"""

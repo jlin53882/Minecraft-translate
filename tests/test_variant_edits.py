@@ -49,8 +49,8 @@ def _target(db, row=None) -> VariantTarget:
 
 def _revert(db, record, target=None):
     target = target or _target(db)
-    database = db.variant_detail(target.variant_id).database
-    return db.revert_variant_history(target, record, database)
+    stamp = db.variant_detail(target.variant_id).stamp
+    return db.revert_variant_history(target, record, stamp)
 
 
 def _state(db) -> ExpectedState:

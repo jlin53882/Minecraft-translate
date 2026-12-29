@@ -17,6 +17,7 @@ from translation_tool.translation_db.variant_edits import (
     revertible_ids,
     save,
     set_review,
+    state_digest,
     suggestions,
 )
 
@@ -28,7 +29,7 @@ class VariantDetail:
     history: list[VariantHistoryRow]
     revertible: set[int]
     suggestions: list[VariantSuggestion]
-    database: str  # 讀取時的資料庫，還原記錄時核對
+    stamp: tuple[str, str]  # 讀取時的資料庫與這份原文的狀態摘要，還原記錄時核對
 
 
 class VariantEditsMixin:
@@ -44,7 +45,10 @@ class VariantEditsMixin:
                 records,
                 revertible_ids(self._conn, variant_id, records),
                 suggestions(self._conn, variant_id, group, rank),
-                self._database_identity(),
+                (
+                    self._database_identity(),
+                    state_digest(self._conn, variant_id) if records else "",
+                ),
             )
 
     def save_variant_translation(
@@ -84,15 +88,16 @@ class VariantEditsMixin:
         self,
         target: VariantTarget,
         record: VariantHistoryRow,
-        database: str,
+        stamp: tuple[str, str],
         *,
         actor: str = "",
     ) -> int:
-        """還原其他原文的一次操作，回傳還原的列數；``record`` 與 ``database`` 取自 ``VariantDetail``。"""
+        """還原其他原文的一次操作，回傳還原的列數；``record`` 與 ``stamp`` 取自 ``VariantDetail``。"""
+        database, state = stamp
         with self._tx(bump_generation_on_noop=False) as conn:
             if self._database_identity() != database:
                 raise ValueError("資料庫已經切換或更換，沒有還原。請重新整理後再操作")
-            return revert(conn, target, record, actor=actor)
+            return revert(conn, target, record, state, actor=actor)
 
     def delete_variant(self, target: VariantTarget) -> None:
         """刪除一份其他原文（含譯文與記錄；之後掃描到同一段原文會重新登記）。"""
