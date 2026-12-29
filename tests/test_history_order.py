@@ -487,6 +487,24 @@ def test_merge_after_a_renumbering_restore_uses_the_real_order(db, tmp_path):
     assert _live(db, survivor) == ["乙1", "甲2", "乙2", "鐵", "鐵"]
 
 
+def test_cleared_text_keeps_its_place_after_a_renumbering_restore(db, tmp_path):
+    """清掉譯文的記錄沒有新序號：靠整批一起換編號保留和另一個別名之間的先後。"""
+    first, second = (guide(db, key, LICENSE) for key in (OLD, NEW))
+    save(db, first, "甲1")
+    db.revert(_live(db, first, "id")[-1])
+    save(db, second, "乙1", "鐵")
+    for number, second_of in enumerate((0, 1, 1, 2), 1):
+        at = f"2026-01-01 10:00:0{second_of}"
+        _sql(db, "UPDATE history SET at=? WHERE id=?", at, number)
+    batch = clean(db, tmp_path / "r.json")
+    save(db, guide(db, "other.md#0", "Else"), "占用", "占用二")
+    db.revert_cleanup(batch)
+    save(db, _id_of(db, OLD), "甲2", "甲3", "鐵")
+    _merge(db)
+    survivor = db._one("SELECT id FROM entry WHERE key<>'other.md#0'")[0]
+    assert _live(db, survivor) == ["乙1", "鐵", "甲2", "甲3", "鐵"]
+
+
 def test_full_history_order_survives_reused_numbers(archived, tmp_path):
     """兩個別名先後清理、重用同一組編號，還原再合併：完整歷史仍依真正的先後。"""
     db = archived

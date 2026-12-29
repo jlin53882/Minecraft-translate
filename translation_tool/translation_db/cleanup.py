@@ -1165,7 +1165,8 @@ class CleanupMixin:
     ) -> dict[int, int]:
         """寫入列；原編號沒被用掉就沿用，被用掉就換新編號。回傳 原編號 → 實際編號。
 
-        歷史的先後與保留筆數都依編號判斷，所以同一個條目只要有一筆要換編號，就全部依原順序換新編號。
+        歷史的先後與保留筆數都依編號判斷，所以同一批只要有一筆要換編號，就整批依原順序換新編號：
+        條目之間的先後也要保留，之後合併同一秒的記錄時才分得出來。
         """
         id_index = list(columns).index("id")
         free = self._free_ids(table, [int(r[id_index]) for r in rows])
@@ -1173,8 +1174,8 @@ class CleanupMixin:
         if is_history:
             rows = sorted(rows, key=lambda r: int(r[id_index]))
             owner, note = columns.index("entry_id"), columns.index("note")
-            taken = {r[owner] for r in rows if int(r[id_index]) not in free}
-            free = {int(r[id_index]) for r in rows if r[owner] not in taken}
+            if len(free) < len(rows):
+                free = set()
         kept = [r for r in rows if int(r[id_index]) in free]
         moved = [r for r in rows if int(r[id_index]) not in free]
         mapping: dict[int, int] = {}
