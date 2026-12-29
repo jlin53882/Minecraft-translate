@@ -101,6 +101,10 @@ class DbSettings:
         # 所以讀不到檔案狀態時（``Path.is_dir()`` 會丟例外）照原路徑回傳，由開啟時說明原因
         return path / DEFAULT_DB_FILE if os.path.isdir(path) else path
 
+    def real_path(self) -> Path:
+        """任務快照固定的實際檔案位置（解析符號連結）；循環連結也不丟例外，由開啟時說明原因。"""
+        return Path(os.path.realpath(self.resolved_path()))
+
 
 # 路徑文字整理共用 utils.path_text（資料庫路徑、各頁路徑欄位、路徑解析同一套規則）
 normalize_db_path = normalize_path_text
@@ -541,7 +545,7 @@ def missing_database_problem(settings: DbSettings) -> str:
     if path.is_file() or not settings.path.strip():
         return ""
     # 工作快照會把空白路徑換成預設位置，要看設定檔才知道有沒有建立過
-    at_default = path.resolve() == DbSettings().resolved_path().resolve()
+    at_default = settings.real_path() == DbSettings().real_path()
     if at_default and not load_db_settings().path.strip():
         return ""
     return (
@@ -622,9 +626,15 @@ def open_db_for_output(
     while True:
         raise_if_cancelled()
         try:
-            return _open_db(
+            db = _open_db(
                 settings, create=create, readonly=readonly, sync_priority=sync_priority
             )
+            if db is None:
+                _require_absent(path)
+                problem = missing_database_problem(settings)
+                if problem:  # 開始檢查之後才被移走
+                    raise DatabaseUnavailableError(problem, DB_MISSING)
+            return db
         except _InvalidOpenRequest:
             raise
         except (sqlite3.Error, OSError, ValueError) as exc:
@@ -654,9 +664,8 @@ def query_db[T](settings: DbSettings, read: Callable[[TranslationDB], T]) -> T |
         if db is not None:
             with closing(db):
                 return read(db)
-        if _is_absent(path):  # 確認存在之後才被移走
-            return None
-        raise OSError("檔案存在，但讀不到它的狀態或不是一般檔案")
+        _require_absent(path)  # 確認存在之後才被移走
+        return None
     except (sqlite3.Error, OSError, ValueError) as exc:
         raise _unavailable_error(path, exc) from exc
 
@@ -668,6 +677,12 @@ def _is_absent(path: Path) -> bool:
     except (FileNotFoundError, NotADirectoryError):
         return True
     return False
+
+
+def _require_absent(path: Path) -> None:
+    """``_open_db`` 沒有開啟檔案時，確認是真的不存在；否則丟出例外。"""
+    if not _is_absent(path):
+        raise OSError("檔案存在，但讀不到它的狀態或不是一般檔案")
 
 
 def _unavailable_error(path: Path, exc: Exception) -> DatabaseUnavailableError:

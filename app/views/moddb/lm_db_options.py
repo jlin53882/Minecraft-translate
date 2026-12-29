@@ -296,7 +296,7 @@ class LmDbOptions:
             )
             source = "global" if inherited else "page"
             inherited_warning = ""
-        path = str(settings.resolved_path().resolve())
+        path = str(settings.real_path())
         if not enabled:
             frozen = replace(settings, enabled=False, path=path, version=target)
             return LmDbRunSnapshot(

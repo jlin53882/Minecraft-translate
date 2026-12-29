@@ -254,7 +254,7 @@ class MergeDbOptions:
         target, _source, warning = self._resolved_choice()
         frozen_settings = replace(
             settings,
-            path=str(settings.resolved_path().resolve()),
+            path=str(settings.real_path()),
             merge_enabled=self.use_db,
             version=target,
         )

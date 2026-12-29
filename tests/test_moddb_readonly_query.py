@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import shutil
 import sqlite3
+import sys
 from contextlib import closing
+from dataclasses import replace
 
 import pytest
 
@@ -287,6 +289,57 @@ def test_pages_open_when_the_configured_path_cannot_be_inspected(settings, monke
     assert lm.snapshot_for_run() is not None
     merge = merge_db_options.MergeDbOptions(lambda: None)
     assert "資料庫不能用" in merge.snapshot_for_run().warning
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_task_snapshots_survive_a_symlink_loop(settings, monkeypatch, enabled):
+    settings = replace(settings, enabled=enabled, merge_enabled=enabled)
+    path = settings.resolved_path()
+    real_resolve = type(path).resolve
+
+    def loop(self, strict=False):
+        # 測試用的資料庫路徑檢查（mt_sqlite_guard）也會解析路徑，不受影響
+        if sys._getframe(1).f_code.co_filename.endswith("mt_sqlite_guard.py"):
+            return real_resolve(self, strict)
+        raise RuntimeError("Symlink loop")
+
+    monkeypatch.setattr(type(path), "resolve", loop)
+    _break_stat(monkeypatch, path)
+    lm = lm_db_options.LmDbOptions(lambda: None, settings=settings)
+    assert lm.snapshot_for_run(settings).use_db is enabled
+    merge = merge_db_options.MergeDbOptions(lambda: None, settings=settings)
+    assert merge.snapshot_for_run(settings).use_db is enabled
+
+
+@pytest.mark.parametrize("at_default", [True, False])
+def test_output_does_not_continue_without_an_unreadable_database(
+    settings, monkeypatch, at_default
+):
+    """預設位置（設定留空）與指定位置：狀態讀不到時都停止，不能當成沒有資料庫照常產出。"""
+    path = settings.resolved_path()
+    if at_default:
+        settings = DbSettings(version="1.21.1")
+        monkeypatch.setattr(settings_module, "DEFAULT_DB_FILE", str(path))
+        monkeypatch.setattr(settings_module, "load_db_settings", lambda: settings)
+    seen = []
+
+    def is_file(self):
+        seen.append(self)
+        return not at_default and len(seen) == 1  # 指定位置：第一次確認時還正常
+
+    monkeypatch.setattr(type(path), "is_file", is_file)
+    _break_stat(monkeypatch, path)
+    with pytest.raises(DatabaseUnavailableError):
+        settings_module.open_db_for_output(settings, readonly=True)
+
+
+def test_output_continues_when_the_default_database_was_never_created(
+    tmp_path, monkeypatch
+):
+    settings = DbSettings()
+    monkeypatch.setattr(settings_module, "DEFAULT_DB_FILE", str(tmp_path / "none.db"))
+    monkeypatch.setattr(settings_module, "load_db_settings", lambda: settings)
+    assert settings_module.open_db_for_output(settings) is None
 
 
 def test_unresolvable_path_is_reported(settings, monkeypatch):
