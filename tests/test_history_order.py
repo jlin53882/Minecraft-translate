@@ -12,11 +12,13 @@ from tests.history_restore_support import (
     clean,
     events,
     guide,
+    restore,
     save,
     state,
 )
 from translation_tool.translation_db import TranslationDB
 from translation_tool.translation_db import history_archive as archive
+from translation_tool.translation_db.history_evidence import ABSENT
 
 LICENSE = "Permission is hereby granted, free of charge, to any person."
 SECOND = "2026-01-01 00:00:00"
@@ -379,6 +381,28 @@ def test_kept_review_stays_before_archived_later_records(archived):
     assert actions(first) == [("manual", "鐵齒輪"), *before]
 
 
+def test_archived_clear_stays_after_the_kept_review(archived):
+    """保留的審核換了編號，同一秒清掉它的記錄已封存：完整歷史仍是先審核再清掉。"""
+    db = archived
+    first, second = (guide(db, key, "Iron Gear") for key in (OLD, NEW))
+    save(db, second, "鐵")
+    save(db, first, "甲1")
+    db.review_manual(first, expected_zh_tw="甲1", actor="甲", propagate=False)
+    written = next(e for e in events(db, first) if e.raw["action"] == "manual")
+    restore(db, first, written, "before")
+    assert state(db, first) == ABSENT
+    save(db, first, "二", "三", "四", "五", "鐵")
+    for table in ("history", "history_archive"):
+        _sql(db, f"UPDATE {table} SET at='2099-01-02' WHERE new_revision > 3")
+        _sql(db, f"UPDATE {table} SET at=? WHERE at<'2099'", LATER)
+        _sql(db, f"UPDATE {table} SET at='2026-01-01' WHERE new_revision < 3")
+    before = [e.raw["action"] for e in events(db, first)]
+    _merge(db)
+    assert db._q("SELECT id FROM entry") == [(first,)]
+    shown = [e.raw["action"] for e in events(db, first) if not e.origin]
+    assert shown == before
+
+
 def test_revert_note_does_not_point_at_another_record(db, tmp_path):
     """被還原的那一筆已移出：換編號後，它的舊編號不能變成指向別筆。"""
     entry_id = guide(db, "g/b.md#0", LICENSE)
@@ -471,7 +495,7 @@ def test_note_stays_within_its_own_entry_when_merging(db):
 
 
 def test_merge_after_a_renumbering_restore_uses_the_real_order(db, tmp_path):
-    """兩個別名同一秒交錯寫入，清理還原後只有一個換了編號：合併仍移出真正最舊的。"""
+    """兩個別名同一秒交錯寫入，清理還原後換了編號：合併仍移出真正最舊的。"""
     first, second = (guide(db, key, LICENSE) for key in (OLD, NEW))
     for entry_id, text in (
         *((first, "甲1"), (second, "乙1"), (first, "甲2"), (second, "乙2")),

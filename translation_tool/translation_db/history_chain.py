@@ -11,6 +11,7 @@ import re
 import sqlite3
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
+from itertools import accumulate
 from typing import Any
 
 _REVERT_NOTE = re.compile(r"(?:批次)?還原(?:審核標記)? #(\d+)")
@@ -45,7 +46,7 @@ def write_ranks(rows: Sequence[Mapping[str, Any]], numbers: Sequence[int]) -> li
     """同一秒的歷史記錄用來比較先後的數值；``numbers`` 是各筆的歷史編號，不同秒的不可互比。
 
     平常編號就是寫入的先後。清理還原或合併換過編號、編號被重用之後，會和全庫遞增、不會更改的
-    修訂序號矛盾，那一秒就改用修訂序號；清掉譯文的記錄沒有新序號，排在它清掉的那次寫入之後。
+    修訂序號矛盾，那一秒就改用修訂序號。
     """
     seconds: dict[str, list[int]] = defaultdict(list)
     for index, row in enumerate(rows):
@@ -53,17 +54,23 @@ def write_ranks(rows: Sequence[Mapping[str, Any]], numbers: Sequence[int]) -> li
     ranks = list(numbers)
     for indexes in seconds.values():
         indexes.sort(key=lambda index: numbers[index])
-        written = [
-            revision
-            for index in indexes
-            if (revision := rows[index]["new_revision"]) is not None
-        ]
-        if written == sorted(written):
-            continue
-        for index in indexes:
-            new, previous = rows[index]["new_revision"], rows[index]["prev_revision"]
-            ranks[index] = 2 * (previous or 0) + 1 if new is None else 2 * new
+        order = [_revision_rank(rows[index]) for index in indexes]
+        latest = [0, *accumulate(order, max)]
+        # 寫入一定晚於序號比它小的寫入，以及清掉那些寫入的記錄
+        if any(
+            rows[index]["new_revision"] is not None and rank < before
+            for index, rank, before in zip(indexes, order, latest, strict=False)
+        ):
+            for index, rank in zip(indexes, order, strict=True):
+                ranks[index] = rank
     return ranks
+
+
+def _revision_rank(row: Mapping[str, Any]) -> int:
+    """修訂序號換成可比較的數值；清掉譯文的記錄緊接在它清掉的那次寫入之後。"""
+    if row["new_revision"] is not None:
+        return 2 * row["new_revision"]
+    return 2 * (row["prev_revision"] or 0) + 1
 
 
 def is_state_after(
