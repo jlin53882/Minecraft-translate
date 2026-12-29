@@ -73,6 +73,7 @@ from translation_tool.translation_db.settings import (
     missing_database_problem,
     open_db,
     open_db_for_output,
+    query_db,
 )
 from translation_tool.translation_db.source_catalog import SourceCatalog
 
@@ -139,5 +140,6 @@ __all__ = [
     "missing_database_problem",
     "open_db",
     "open_db_for_output",
+    "query_db",
     "split_items_by_db",
 ]

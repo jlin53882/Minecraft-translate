@@ -86,7 +86,7 @@ flowchart TD
 ## 錯誤處理
 
 - 快取概覽或規則數讀取失敗：以 `logger.warning(..., exc_info=True)` 寫入後台 log，該值以 `None` 套用，卡片顯示「—」。
-- Mod 資料庫摘要讀取失敗：寫入 warning，並以 `{"problem": ...}` 呈現於「Mod 資料庫」卡片（「資料庫無法使用」）。`summarize_database()` 回傳 `None` 時則顯示「尚未建立資料庫」。
+- Mod 資料庫摘要一律以唯讀方式查詢（`query_db`，`translation_db/settings.py`），失敗時不改用可寫方式重試，並以 `{"problem": ...}` 呈現於「Mod 資料庫」卡片（「資料庫無法使用」）。`summarize_database()` 回傳 `None` 時則顯示「尚未建立資料庫」。
 - Key 或模型配額快照失敗：以 `logger.debug` 記錄，畫面以空清單顯示，不跳出警告。
 - 畫面尚未加入頁面時，`_safe_update` 會忽略 `AssertionError` 與 `RuntimeError`。
 - `_apply_on_ui` 若 `page.run_task` 拋出例外，會退回同步套用畫面。

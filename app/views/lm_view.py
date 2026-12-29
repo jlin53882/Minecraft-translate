@@ -381,6 +381,7 @@ class LMView(ft.Column):
             load_ui_logging_config(load_config).get("tail_lines", 250)
         )
 
+        db_snapshot = self._db_snapshot_for_run()  # 失敗時頁面還沒進入執行中
         self._set_status("執行中", "dia")
         self._started_at = time.monotonic()
         self._set_running(True)
@@ -396,7 +397,6 @@ class LMView(ft.Column):
         self.session.preview = bool(dry_run)
         export_lang = self.export_lang_checkbox.value
         write_new_cache = self.write_new_cache_switch.value
-        db_snapshot = self._db_snapshot_for_run()
 
         log_debug(
             "LM UI options: dry_run=%s export_lang=%s write_new_cache=%s",

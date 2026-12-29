@@ -823,7 +823,7 @@ def _resolve_directory_db_settings(
         source_settings,
         enabled=db_choice[0],
         version=db_choice[1],
-        path=str(source_settings.resolved_path().resolve()),
+        path=str(source_settings.real_path()),
     )
     return db_choice, frozen_settings
 

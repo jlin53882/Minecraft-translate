@@ -142,7 +142,7 @@
 | `app/views/merge/merge_db_options.py:MergeDbOptions._on_version_focus` | BLE001 | 已記錄／回報 | 頁面尚未掛載時略過即時更新 |
 | `app/views/merge/merge_db_options.py:MergeDbOptions._on_changed` | BLE001 | 已記錄／回報 | 頁面尚未掛載時只是不即時更新提示 |
 | `app/views/merge/merge_db_options.py:MergeDbOptions._on_version_changed` | BLE001 | 已記錄／回報 | 頁面尚未掛載時只是不即時更新提示 |
-| `app/views/merge/merge_db_options.py:MergeDbOptions._refresh_database_state` | BLE001 | 已記錄／回報 | picker 本身也採 fail-closed |
+| `app/views/merge/merge_db_options.py:MergeDbOptions._refresh_database_state` | BLE001 | 已記錄／回報 | 原因顯示在提示文字，頁面照常載入 |
 | `app/views/merge/merge_db_options.py:MergeDbOptions._refresh_database_state` | BLE001 | 已記錄／回報 | 只影響提示文字，不應讓頁面載入失敗 |
 | `app/views/merge_view.py:MergeView._broadcast_config_change_to_config_view` | BLE001 | 已記錄／回報 | 通知失敗不影響合併頁，但要留下紀錄 |
 | `app/views/merge_view.py:MergeView._on_merge_field_changed` | BLE001 | 已記錄／回報 | 欄位寫入失敗不可中斷 UI，但設定沒存成功必須留下紀錄 |

@@ -37,13 +37,13 @@ def target_version_choices() -> list[str]:
 
 
 def merge_target_version_choices(settings: DbSettings | None = None) -> list[str]:
-    """Return only versions present in the existing database; never create/fallback."""
+    """Return only versions present in the existing database; never create/fallback.
+
+    With ``settings`` a failed read is raised, so the caller can tell it apart from
+    a database that has no versions.
+    """
     if settings is not None:
-        try:
-            return database_version_choices(settings)
-        except Exception:
-            logger.warning("讀取語系合併資料庫版本失敗", exc_info=True)
-            return []
+        return database_version_choices(settings)
     db = None
     try:
         db = open_database(create=False, readonly=True)

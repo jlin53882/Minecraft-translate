@@ -1,16 +1,20 @@
 """settings.py
 
-讀取 ``translation_db`` 設定並開啟資料庫。介面查詢用 :func:`open_db`，資料庫缺檔或無法開啟時
-回傳 None；會產生成品的流程用 :func:`open_db_for_output`，資料庫不能用時丟出例外，
+讀取 ``translation_db`` 設定並開啟資料庫。介面操作用 :func:`open_db`，資料庫缺檔或無法開啟時
+回傳 None；頁面的一次性查詢用 :func:`query_db`，只讀取，讀不到時丟出原因；
+會產生成品的流程用 :func:`open_db_for_output`，資料庫不能用時丟出例外，
 不讓缺少資料庫譯文的結果被當成正常成品。
 """
 
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import threading
 import time
+from collections.abc import Callable
+from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -93,8 +97,13 @@ class DbSettings:
         from translation_tool.utils.config_manager import resolve_project_path
 
         path = resolve_project_path(self.path or DEFAULT_DB_FILE)
-        # 填的是資料夾：使用該資料夾內的預設檔名
-        return path / DEFAULT_DB_FILE if path.is_dir() else path
+        # 填的是資料夾：使用該資料夾內的預設檔名。頁面建構與開始任務都會呼叫，
+        # 所以讀不到檔案狀態時（``Path.is_dir()`` 會丟例外）照原路徑回傳，由開啟時說明原因
+        return path / DEFAULT_DB_FILE if os.path.isdir(path) else path
+
+    def real_path(self) -> Path:
+        """任務快照固定的實際檔案位置（解析符號連結）；循環連結也不丟例外，由開啟時說明原因。"""
+        return Path(os.path.realpath(self.resolved_path()))
 
 
 # 路徑文字整理共用 utils.path_text（資料庫路徑、各頁路徑欄位、路徑解析同一套規則）
@@ -192,7 +201,7 @@ def read_stored_priority(path: Path) -> source_priority.StoredPriority:
 def _read_source_state(
     path: Path,
 ) -> tuple[dict[str, int], source_priority.StoredPriority]:
-    if not path.is_file():
+    if not os.path.isfile(path):  # 讀不到狀態時不丟例外
         return {}, source_priority.parse(None)
     sig = _file_signature(path)
     cached = _registry_cache.get(path)
@@ -536,7 +545,7 @@ def missing_database_problem(settings: DbSettings) -> str:
     if path.is_file() or not settings.path.strip():
         return ""
     # 工作快照會把空白路徑換成預設位置，要看設定檔才知道有沒有建立過
-    at_default = path.resolve() == DbSettings().resolved_path().resolve()
+    at_default = settings.real_path() == DbSettings().real_path()
     if at_default and not load_db_settings().path.strip():
         return ""
     return (
@@ -617,9 +626,15 @@ def open_db_for_output(
     while True:
         raise_if_cancelled()
         try:
-            return _open_db(
+            db = _open_db(
                 settings, create=create, readonly=readonly, sync_priority=sync_priority
             )
+            if db is None:
+                _require_absent(path)
+                problem = missing_database_problem(settings)
+                if problem:  # 開始檢查之後才被移走
+                    raise DatabaseUnavailableError(problem, DB_MISSING)
+            return db
         except _InvalidOpenRequest:
             raise
         except (sqlite3.Error, OSError, ValueError) as exc:
@@ -630,6 +645,44 @@ def open_db_for_output(
             waiting = True
             log_warning(f"⏳ 資料庫被占用，最多等待 {BUSY_WAIT_SEC:.0f} 秒：{path}")
         time.sleep(BUSY_RETRY_SEC)
+
+
+def query_db[T](settings: DbSettings, read: Callable[[TranslationDB], T]) -> T | None:
+    """以唯讀連線查詢一次；只有資料庫檔案不存在時回傳 ``None``。
+
+    頁面在介面執行緒呼叫：不建立、不升級，也不會改用可寫方式重試。受支援的舊版資料庫可以直接查詢，
+    升級留給真正要寫入的流程。被占用、損壞、結構不完整或查詢失敗時丟出
+    :class:`DatabaseUnavailableError`，讓畫面說明原因，不會誤顯示成「尚未建立」。
+    """
+    path = Path(settings.path or DEFAULT_DB_FILE)
+    try:
+        path = settings.resolved_path()
+        if _is_absent(path):
+            log_info(f"📚 預翻譯資料庫尚未建立（{path}），已略過")
+            return None
+        db = _open_db(settings, create=False, readonly=True, sync_priority=None)
+        if db is not None:
+            with closing(db):
+                return read(db)
+        _require_absent(path)  # 確認存在之後才被移走
+        return None
+    except (sqlite3.Error, OSError, ValueError) as exc:
+        raise _unavailable_error(path, exc) from exc
+
+
+def _is_absent(path: Path) -> bool:
+    """檔案是否確實不存在；``is_file()`` 會把部分權限或磁碟錯誤也當成不存在，這裡原樣丟出。"""
+    try:
+        path.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    return False
+
+
+def _require_absent(path: Path) -> None:
+    """``_open_db`` 沒有開啟檔案時，確認是真的不存在；否則丟出例外。"""
+    if not _is_absent(path):
+        raise OSError("檔案存在，但讀不到它的狀態或不是一般檔案")
 
 
 def _unavailable_error(path: Path, exc: Exception) -> DatabaseUnavailableError:
