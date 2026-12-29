@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from contextlib import closing
 
 import pytest
@@ -10,8 +9,10 @@ import pytest
 from tests.entry_protection_support import dump
 from tests.history_restore_support import (
     VERSION,
+    clean,
     event_of,
     events,
+    guide,
     restore,
     save,
     scan,
@@ -44,19 +45,7 @@ def _generation(db, tmp_path, english, text, reviewer):
     entry_id = db._one("SELECT id FROM entry")[0]
     save(db, entry_id, text)
     db.review_manual(entry_id, expected_zh_tw=text, actor=reviewer, propagate=False)
-    return _clean(db, tmp_path / f"{text}.json")
-
-
-def _clean(db, report):
-    """在檢查檔把所有項目標成刪除，再預覽與確認。"""
-    db.export_protected_report(VERSION, report)
-    data = json.loads(report.read_text(encoding="utf-8"))
-    for item in data["items"]:
-        item["delete"] = True
-    report.write_text(json.dumps(data), encoding="utf-8")
-    batch = db.apply_cleanup(report, db.preview_cleanup(report).token).batch_id
-    assert db._q("SELECT id FROM entry") == []
-    return batch
+    return clean(db, tmp_path / f"{text}.json")
 
 
 def test_restored_generation_cannot_use_a_later_generation(db, tmp_path):
@@ -83,7 +72,7 @@ def test_cleaned_and_restored_entry_keeps_its_own_history(db, tmp_path):
     entry_id = db._one("SELECT id FROM entry")[0]
     save(db, entry_id, *(f"譯{n}" for n in range(7)))
     assert not event_of(db, entry_id, "譯0").restore_problem(AFTER)
-    assert db.revert_cleanup(_clean(db, tmp_path / "r.json")).complete
+    assert db.revert_cleanup(clean(db, tmp_path / "r.json")).complete
     problems = {
         e.raw["new_zh_tw"]: e.restore_problem(AFTER) for e in events(db, entry_id)
     }
@@ -96,7 +85,7 @@ def test_cleaned_and_restored_after_preview_is_noticed(db, tmp_path):
     entry_id = db._one("SELECT id FROM entry")[0]
     save(db, entry_id, "A", "B")
     preview = db.preview_history_restore(event_of(db, entry_id, "B"), BEFORE)
-    db.revert_cleanup(_clean(db, tmp_path / "r.json"))
+    db.revert_cleanup(clean(db, tmp_path / "r.json"))
     with pytest.raises(HistoryRestoreChanged):
         db.apply_history_restore(preview)
     assert state(db, entry_id).zh_tw == "B"
@@ -172,22 +161,11 @@ def test_preview_belongs_to_one_database(db, tmp_path):
         assert state(copy, entry_id).zh_tw == "B"
 
 
-def _guide(db, key, english):
-    """直接建立條目：掃描會把新舊路徑整理成同一個鍵。"""
-    db._conn.execute(
-        "INSERT INTO entry (kind, mc_version, mod_id, key, en_us) "
-        "VALUES ('guide', ?, 'foo', ?, ?)",
-        (VERSION, key, english),
-    )
-    db._conn.commit()
-    return db._one("SELECT id FROM entry WHERE key=?", (key,))[0]
-
-
 def test_entry_recreated_after_merge_does_not_leak_into_the_survivor(db):
     """被併掉的鍵之後又建成別的條目：它封存的紀錄不屬於保留的條目。"""
     keys = ("lang/foo/_en_us/a.txt#0", "lang/foo/a.txt#0")
     for key in keys:
-        save(db, _guide(db, key, "Iron Gear"), "鐵齒輪")
+        save(db, guide(db, key, "Iron Gear"), "鐵齒輪")
     db.apply_duplicate_cleanup(VERSION, db.preview_duplicate_cleanup(VERSION).token)
     ((survivor_id, survivor),) = db._q("SELECT id, key FROM entry")
     # 把合併時間往前移，讓之後的紀錄不落在同一秒
@@ -198,7 +176,7 @@ def test_entry_recreated_after_merge_does_not_leak_into_the_survivor(db):
     db._conn.commit()
     merged = len(events(db, survivor_id, merge_copies=False))
     (absorbed,) = set(keys) - {survivor}
-    other_id = _guide(db, absorbed, "Spare Motor")
+    other_id = guide(db, absorbed, "Spare Motor")
     save(db, other_id, *(f"馬達{n}" for n in range(7)))
     assert len(events(db, survivor_id, merge_copies=False)) == merged
     assert len(events(db, other_id)) >= 7

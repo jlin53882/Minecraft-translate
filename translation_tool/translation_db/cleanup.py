@@ -48,6 +48,7 @@ from translation_tool.core.text_sniffer import (
     lang_non_text_reason,
     value_shape_reason,
 )
+from translation_tool.translation_db.history_chain import renumber_note
 from translation_tool.translation_db.operation_progress import (
     OperationProgress,
     ProgressCallback,
@@ -1162,9 +1163,18 @@ class CleanupMixin:
         rows: Sequence[Sequence],
         progress: OperationProgress | None = None,
     ) -> dict[int, int]:
-        """寫入列；原編號沒被用掉就沿用，被用掉就換新編號。回傳 原編號 → 實際編號。"""
+        """寫入列；原編號沒被用掉就沿用，被用掉就換新編號。回傳 原編號 → 實際編號。
+
+        歷史的先後與保留筆數都依編號判斷，所以同一個條目只要有一筆要換編號，就全部依原順序換新編號。
+        """
         id_index = list(columns).index("id")
         free = self._free_ids(table, [int(r[id_index]) for r in rows])
+        is_history = table == "history"
+        if is_history:
+            rows = sorted(rows, key=lambda r: int(r[id_index]))
+            owner, note = columns.index("entry_id"), columns.index("note")
+            taken = {r[owner] for r in rows if int(r[id_index]) not in free}
+            free = {int(r[id_index]) for r in rows if r[owner] not in taken}
         kept = [r for r in rows if int(r[id_index]) in free]
         moved = [r for r in rows if int(r[id_index]) not in free]
         mapping: dict[int, int] = {}
@@ -1177,6 +1187,9 @@ class CleanupMixin:
                 progress.tick()
         names = [c for c in columns if c != "id"]
         for values in moved:
+            if is_history:
+                values = list(values)
+                values[note] = renumber_note(values[note], mapping)
             rest = [v for c, v in zip(columns, values, strict=True) if c != "id"]
             cursor = self._conn.execute(
                 f"INSERT INTO {table} ({','.join(names)}) VALUES ({_marks(len(names))})",

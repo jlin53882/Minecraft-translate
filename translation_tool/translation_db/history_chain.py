@@ -9,8 +9,24 @@ from __future__ import annotations
 
 import re
 import sqlite3
+from collections.abc import Mapping
 
 _REVERT_NOTE = re.compile(r"(?:批次)?還原(?:審核標記)? #(\d+)")
+_NUMBERED_NOTE = re.compile(r"((?:批次)?還原(?:審核標記)? #|回到歷史 #)(\d+)(.*)")
+
+
+def renumber_note(note: str | None, numbers: Mapping[int, int]) -> str | None:
+    """歷史換編號（``numbers``：原編號 → 新編號）後，備註要指向同一筆的新編號。"""
+    match = _NUMBERED_NOTE.fullmatch(note or "")
+    if match is None or int(match[2]) not in numbers:
+        return note
+    return f"{match[1]}{numbers[int(match[2])]}{match[3]}"
+
+
+def unnumbered_note(note: str | None) -> str | None:
+    """去掉備註指向的編號：同一筆紀錄放回或合併後可能換編號，比對內容時不能算不同。"""
+    match = _NUMBERED_NOTE.fullmatch(note or "")
+    return f"{match[1]}{match[3]}" if match else note
 
 
 def is_state_after(

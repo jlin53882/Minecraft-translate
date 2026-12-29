@@ -1,0 +1,343 @@
+"""歷史的先後與合併歸屬：清理還原、合併重複條目後仍依原順序，重建的條目不混入舊條目。"""
+
+from __future__ import annotations
+
+import json
+from contextlib import closing
+
+import pytest
+
+from tests.history_restore_support import (
+    VERSION,
+    clean,
+    events,
+    guide,
+    save,
+    state,
+)
+from translation_tool.translation_db import TranslationDB
+from translation_tool.translation_db import history_archive as archive
+
+LICENSE = "Permission is hereby granted, free of charge, to any person."
+SECOND = "2026-01-01 00:00:00"
+OLD, NEW = "lang/foo/_en_us/a.txt#0", "lang/foo/a.txt#0"
+
+
+@pytest.fixture(params=[True, False], ids=["archive", "no-archive"])
+def db(request, tmp_path):
+    with closing(TranslationDB(tmp_path / "a.db")) as database:
+        if not request.param:
+            _switch_archive(database, archive.disable)
+        yield database
+
+
+@pytest.fixture
+def archived(tmp_path):
+    with closing(TranslationDB(tmp_path / "a.db")) as database:
+        yield database
+
+
+def _switch_archive(db, action):
+    with db._tx() as conn:
+        action(conn)
+
+
+def _sql(db, sql, *params):
+    db._conn.execute(sql, params)
+    db._conn.commit()
+
+
+def _live(db, entry_id, columns="new_zh_tw"):
+    rows = db._q(
+        f"SELECT {columns} FROM history WHERE entry_id=? ORDER BY id", (entry_id,)
+    )
+    return [row[0] if len(row) == 1 else row for row in rows]
+
+
+def _id_of(db, key):
+    return db._one("SELECT id FROM entry WHERE key=?", (key,))[0]
+
+
+def _shown(db, entry_id):
+    return [e.raw["new_zh_tw"] for e in events(db, entry_id, merge_copies=False)]
+
+
+# ------------------------------------------------------------------ 清理還原
+
+
+def _clash(db, tmp_path, *texts):
+    """清理條目後讓別的條目用掉一個編號，再還原；所有紀錄都在同一秒。"""
+    entry_id = guide(db, "g/b.md#0", LICENSE)
+    save(db, entry_id, *texts)
+    _sql(db, "UPDATE history SET at=?", SECOND)
+    batch = clean(db, tmp_path / "r.json")
+    save(db, guide(db, "other.md#0", "Else"), "占用")
+    return entry_id, batch
+
+
+def test_restored_history_keeps_its_order_when_numbers_are_taken(db, tmp_path):
+    columns = "at, action, old_zh_tw, new_zh_tw, prev_revision, new_revision, source_id"
+    entry_id = guide(db, "g/b.md#0", LICENSE)
+    save(db, entry_id, "甲", "乙", "丙", "丁", "戊")
+    _sql(db, "UPDATE history SET at=?", SECOND)
+    before = _live(db, entry_id, columns)
+    batch = clean(db, tmp_path / "r.json")
+    other = guide(db, "other.md#0", "Else")
+    save(db, other, "占用")
+    db.revert_cleanup(batch)
+    restored = _id_of(db, "g/b.md#0")
+    assert _live(db, restored, columns) == before
+    assert [e.raw["new_zh_tw"] for e in events(db, restored)][:5] == list("戊丁丙乙甲")
+    save(db, restored, "己")
+    assert _live(db, restored) == list("乙丙丁戊己")  # 移出的是真正最舊的
+    assert _live(db, other) == ["占用"]
+
+
+def test_untaken_numbers_are_kept(db, tmp_path):
+    entry_id = guide(db, "g/b.md#0", LICENSE)
+    save(db, entry_id, "甲", "乙")
+    numbers = _live(db, entry_id, "id")
+    db.revert_cleanup(clean(db, tmp_path / "r.json"))
+    assert _live(db, _id_of(db, "g/b.md#0"), "id") == numbers
+
+
+def test_step_by_step_revert_still_works_after_renumbering(db, tmp_path):
+    """還原紀錄的備註指向被還原的那一筆；換編號後要一起改，否則無法再往回退。"""
+    entry_id = guide(db, "g/b.md#0", LICENSE)
+    save(db, entry_id, "甲", "乙", "丙")
+    db.revert(_live(db, entry_id, "id")[-1])
+    assert state(db, entry_id).zh_tw == "乙"
+    batch = clean(db, tmp_path / "r.json")
+    save(db, guide(db, "other.md#0", "Else"), "占用")
+    db.revert_cleanup(batch)
+    restored = _id_of(db, "g/b.md#0")
+    rows = _live(db, restored, "id, new_zh_tw, note")
+    undone = next(number for number, text, _note in rows if text == "丙")
+    assert rows[-1][2] == f"還原 #{undone}"
+    folded = [e for e in events(db, restored) if e.raw["action"] == "revert"]
+    assert len(folded) == 1  # 備註的編號不同，仍認得是同一筆
+    second = next(number for number, text, _note in rows if text == "乙")
+    assert db.revert(second) == 1
+    assert state(db, restored).zh_tw == "甲"
+
+
+# ------------------------------------------------------------------ 合併
+
+
+def _merge(db):
+    plan = db.apply_duplicate_cleanup(
+        VERSION, db.preview_duplicate_cleanup(VERSION).token
+    )
+    assert plan.batch_id
+    return plan.batch_id
+
+
+def _pair(db):
+    """兩個別名各有一筆相同的譯文；回傳（保留的鍵, 被併的鍵, 合併批次）。"""
+    for key in (OLD, NEW):
+        save(db, guide(db, key, "Iron Gear"), "鐵齒輪")
+    batch = _merge(db)
+    ((survivor,),) = db._q("SELECT key FROM entry")
+    (absorbed,) = {OLD, NEW} - {survivor}
+    return survivor, absorbed, batch
+
+
+def _survivor_key(tmp_path):
+    with closing(TranslationDB(tmp_path / "probe.db")) as probe:
+        return _pair(probe)[0]
+
+
+@pytest.mark.parametrize("survivor_is_newer", [True, False])
+def test_merged_history_is_ordered_by_time(db, tmp_path, survivor_is_newer):
+    keep = _survivor_key(tmp_path)
+    drop = OLD if keep == NEW else NEW
+    texts = {"新": ["新1", "新2", "鐵"], "舊": ["舊1", "舊2", "鐵"]}
+    ids = {key: guide(db, key, "Iron Gear") for key in (keep, drop)}
+    # 較新的那個先寫入，編號比較小，時間比較大
+    newer = keep if survivor_is_newer else drop
+    older = drop if survivor_is_newer else keep
+    save(db, ids[newer], *texts["新"])
+    save(db, ids[older], *texts["舊"])
+    for key, day in ((newer, "2026-02-01"), (older, "2026-01-01")):
+        _sql(db, "UPDATE history SET at=? WHERE entry_id=?", day, ids[key])
+    batch = _merge(db)
+    survivor = _id_of(db, keep)
+    everything = ["舊1", "舊2", "鐵", "新1", "新2", "鐵"]
+    assert _live(db, survivor) == everything[-5:]
+    save(db, survivor, "再新")
+    assert _live(db, survivor) == [*everything[-4:], "再新"]
+    assert db.revert(_live(db, survivor, "id")[-1]) == 1
+    result = db.revert_duplicate_cleanup(batch)
+    assert result.conflicts  # 合併後改過，不還原
+
+
+def test_merge_and_revert_give_back_every_record(db):
+    columns = (
+        "at, batch, action, old_zh_tw, new_zh_tw, prev_revision, new_revision, note"
+    )
+    for key in (OLD, NEW):
+        save(db, guide(db, key, "Iron Gear"), "甲", "鐵齒輪")
+    before = {key: _live(db, _id_of(db, key), columns) for key in (OLD, NEW)}
+    assert db.revert_duplicate_cleanup(_merge(db)).complete
+    assert {key: _live(db, _id_of(db, key), columns) for key in (OLD, NEW)} == before
+
+
+def _rebuild(db, key):
+    """用被併掉的鍵重建另一個條目，歷史多到會封存。"""
+    entry_id = guide(db, key, "Spare Motor")
+    save(db, entry_id, *(f"馬達{n}" for n in range(7)))
+    return entry_id
+
+
+def _same_second(db):
+    for table in ("history_archive", "variant_history_archive"):
+        if db._one("SELECT 1 FROM sqlite_master WHERE name=?", (table,)):
+            db._conn.execute(f"UPDATE {table} SET archived_at=?", (SECOND,))
+    db._conn.execute(
+        "UPDATE duplicate_merge_batch SET created_at='2026-01-01T00:00:00+00:00'"
+    )
+    db._conn.commit()
+
+
+def _forget_bounds(db):
+    """舊版本寫的合併紀錄沒有封存編號。"""
+    for batch, text in db._q("SELECT id, payload FROM duplicate_merge_batch"):
+        payload = json.loads(text)
+        for group in payload["groups"]:
+            group.pop("archive_bounds")
+        db._conn.execute(
+            "UPDATE duplicate_merge_batch SET payload=? WHERE id=?",
+            (json.dumps(payload, ensure_ascii=False), batch),
+        )
+    db._conn.commit()
+
+
+def test_entry_rebuilt_in_the_same_second_is_not_mixed_in(db):
+    survivor, absorbed, _batch = _pair(db)
+    entry_id = _id_of(db, survivor)
+    merged = _shown(db, entry_id)
+    other = _rebuild(db, absorbed)
+    _same_second(db)
+    assert _shown(db, entry_id) == merged
+    assert not any(e.restore_problem("after") for e in events(db, other)[:5])
+
+
+def test_old_merge_records_say_when_ownership_is_unknown(archived):
+    db = archived
+    survivor, absorbed, _batch = _pair(db)
+    entry_id = _id_of(db, survivor)
+    merged = _shown(db, entry_id)
+    _rebuild(db, absorbed)
+    _forget_bounds(db)
+    # 時間不同：可以分辨
+    _sql(
+        db,
+        "UPDATE history_archive SET archived_at='2026-01-02' WHERE new_zh_tw LIKE '馬達%'",
+    )
+    _sql(db, "UPDATE duplicate_merge_batch SET created_at='2026-01-01T00:00:00+00:00'")
+    _sql(
+        db, "UPDATE history_archive SET archived_at=? WHERE new_zh_tw='鐵齒輪'", SECOND
+    )
+    assert _shown(db, entry_id) == merged
+    # 同一秒：合併快照裡有的照舊，其他的標示無法判定而且不能回復
+    _same_second(db)
+    shown = events(db, entry_id, merge_copies=False)
+    unknown = [e for e in shown if "無法判定" in e.view_only]
+    assert {e.raw["new_zh_tw"] for e in unknown} == {"馬達0", "馬達1"}
+    assert sorted(e.raw["new_zh_tw"] for e in shown if e not in unknown) == merged
+    assert all(e.restore_problem("before") for e in unknown)
+
+
+def test_archive_enabled_after_the_merge(archived):
+    """合併時沒有封存：上界是零，之後封存的都屬於重建的條目。"""
+    db = archived
+    _switch_archive(db, archive.disable)
+    for table in ("history_archive", "variant_history_archive"):
+        _sql(db, f"DROP TABLE {table}")
+    _sql(db, "DELETE FROM meta WHERE key=?", archive.META_KEY)
+    survivor, absorbed, _batch = _pair(db)
+    (payload,) = db._one("SELECT payload FROM duplicate_merge_batch")
+    assert json.loads(payload)["groups"][0]["archive_bounds"] == {
+        "history_archive": 0,
+        "variant_history_archive": 0,
+    }
+    entry_id = _id_of(db, survivor)
+    merged = _shown(db, entry_id)
+    _switch_archive(db, archive.enable)
+    _rebuild(db, absorbed)
+    _same_second(db)
+    assert _shown(db, entry_id) == merged
+
+
+def _record_merge(db, survivor, absorbed, marker):
+    """直接寫入合併紀錄，組出連續合併；``marker`` 是被併條目封存的內容。"""
+    kind, mod = "guide", "foo"
+    db._conn.execute(
+        "INSERT INTO history_archive (archived_at, reason, history_id, kind, mc_version, "
+        "mod_id, key, entry_id, batch, at, action, old_zh_tw, new_zh_tw) "
+        "VALUES (?, 'entry_deleted', 1, ?, ?, ?, ?, 99, ?, ?, 'manual', '', ?)",
+        (SECOND, kind, VERSION, mod, absorbed, marker, SECOND, marker),
+    )
+    bound = db._conn.execute("SELECT MAX(archive_id) FROM history_archive").fetchone()[
+        0
+    ]
+    group = {
+        "id": marker,
+        "survivor_id": 1,
+        "entry_ids": [1, 2],
+        "identities": [[kind, VERSION, mod, key] for key in (survivor, absorbed)],
+        "archive_bounds": {"history_archive": bound, "variant_history_archive": 0},
+    }
+    empty = {"columns": [], "rows": []}
+    payload = {
+        "groups": [group],
+        "snapshots": {marker: {"entry": empty, "history": empty}},
+        "restored_groups": [],
+    }
+    db._conn.execute(
+        "INSERT INTO duplicate_merge_batch VALUES (?,?,?,1,1,?,NULL)",
+        (
+            marker,
+            VERSION,
+            "2026-01-01T00:00:00+00:00",
+            json.dumps(payload, ensure_ascii=False),
+        ),
+    )
+    db._conn.commit()
+
+
+def test_chained_merges_follow_only_earlier_ones(archived):
+    """丙併入乙、乙併入甲；乙重建後又併入丁：丁和甲無關。重建的丙再併入甲時兩代都算。"""
+    db = archived
+    entry_id = guide(db, "甲", "Iron Gear")
+    _record_merge(db, "乙", "丙", "丙1")
+    _record_merge(db, "甲", "乙", "乙1")
+    _record_merge(db, "乙", "丁", "丁1")
+    assert sorted(_shown(db, entry_id)) == ["丙1", "乙1"]
+    _record_merge(db, "甲", "丙", "丙2")
+    assert sorted(_shown(db, entry_id)) == ["丙1", "丙2", "乙1"]
+    assert all(e.restore_problem("after") for e in events(db, entry_id))
+
+
+def test_partly_reverted_merge_keeps_the_remaining_group(archived):
+    """同一批合併兩組、只有一組還原：還原的那組不再算併入，另一組照舊。"""
+    db = archived
+    second = ("lang/foo/_en_us/b.txt#0", "lang/foo/b.txt#0")
+    for key in (OLD, NEW):
+        save(db, guide(db, key, "Iron Gear"), "鐵齒輪")
+    for key in second:
+        save(db, guide(db, key, "Iron Rod"), "鐵棒")
+    batch = _merge(db)
+    keys = [key for (key,) in db._q("SELECT key FROM entry")]
+    gear = next(key for key in keys if key in (OLD, NEW))
+    rod = next(key for key in keys if key in second)
+    save(db, _id_of(db, rod), "鐵桿")
+    result = db.revert_duplicate_cleanup(batch)
+    assert (result.restored_groups, len(result.conflicts)) == (1, 1)
+
+    def absorbed_keys(key):
+        found = events(db, _id_of(db, key), merge_copies=False)
+        return {e.raw["key"] for e in found if e.archived_at} - {key}
+
+    assert absorbed_keys(gear) == set()
+    assert absorbed_keys(rod) == set(second) - {rod}

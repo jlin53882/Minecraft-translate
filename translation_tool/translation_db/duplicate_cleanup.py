@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import hashlib
+import heapq
 import json
 import uuid
 from collections import Counter, defaultdict
@@ -16,6 +17,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
+from translation_tool.translation_db.history_chain import renumber_note
 from translation_tool.translation_db.history_retention import prune_history_for_entries
 from translation_tool.translation_db.identity import canonical_entry_key
 from translation_tool.translation_db.operation_progress import (
@@ -343,6 +345,7 @@ class DuplicateCleanupMixin:
                             [group.kind, version, group.mod_id, entry.key]
                             for entry in group.entries
                         ],
+                        "archive_bounds": self._archive_bounds(),
                     }
                 )
             tracker.complete()
@@ -608,7 +611,7 @@ class DuplicateCleanupMixin:
 
     def _merge_duplicate_entry(self, survivor_id: int, duplicate_id: int) -> None:
         self._merge_translation_rows(survivor_id, duplicate_id)
-        self._copy_history_rows(survivor_id, duplicate_id)
+        self._merge_history_rows(survivor_id, duplicate_id)
         self._copy_source_changes(survivor_id, duplicate_id)
         merge_variants(self._conn, survivor_id, duplicate_id)
         self._delete_entry_with_source_changes(duplicate_id)
@@ -673,20 +676,59 @@ class DuplicateCleanupMixin:
                 (row["revision"], cursor.lastrowid),
             )
 
-    def _copy_history_rows(self, survivor_id: int, duplicate_id: int) -> None:
-        cursor = self._conn.execute(
-            "SELECT * FROM history WHERE entry_id=?", (duplicate_id,)
+    def _merge_history_rows(self, survivor_id: int, duplicate_id: int) -> None:
+        """把被合併條目的歷史依時間併入保留的條目。
+
+        歷史的先後與保留筆數都依編號判斷：保留的條目在併入的紀錄之後還有紀錄時，那些紀錄要一起
+        換成更大的編號，否則較新的紀錄會被當成最舊的移出。
+        """
+        mine, theirs = map(self._history_rows, (survivor_id, duplicate_id))
+        if not theirs:
+            return
+        # merge 保持各自原本的順序；同一秒的依全庫遞增的原編號
+        ordered = list(
+            heapq.merge(mine, theirs, key=lambda row: (row["at"], row["id"]))
         )
-        columns = [description[0] for description in cursor.description]
-        for row in cursor.fetchall():
-            values = dict(zip(columns, row, strict=True))
-            values["entry_id"] = survivor_id
-            values.pop("id", None)
-            names = list(values)
+        first = next(i for i, r in enumerate(ordered) if r["entry_id"] == duplicate_id)
+        last = self._conn.execute("SELECT MAX(id) FROM history").fetchone()[0]
+        numbers: dict[int, int] = {}
+        for number, row in enumerate(ordered[first:], last + 1):
+            old = row["id"]
+            note = renumber_note(row["note"], numbers)
+            numbers[old] = number
+            if row["entry_id"] == survivor_id:
+                self._conn.execute(
+                    "UPDATE history SET id=?, note=? WHERE id=?", (number, note, old)
+                )
+                continue
+            values = row | {"id": number, "entry_id": survivor_id, "note": note}
             self._conn.execute(
-                f"INSERT INTO history ({','.join(names)}) VALUES ({_marks(len(names))})",
-                tuple(values[name] for name in names),
+                f"INSERT INTO history ({','.join(values)}) VALUES ({_marks(len(values))})",
+                tuple(values.values()),
             )
+
+    def _history_rows(self, entry_id: int) -> list[dict[str, Any]]:
+        cursor = self._conn.execute(
+            "SELECT * FROM history WHERE entry_id=? ORDER BY id", (entry_id,)
+        )
+        columns = [item[0] for item in cursor.description]
+        return [dict(zip(columns, row, strict=True)) for row in cursor]
+
+    def _archive_bounds(self) -> dict[str, int]:
+        """兩個封存表目前最大的編號；沒有封存表或沒有內容時是 0。
+
+        被合併的鍵之後可能重建成別的條目，之後封存的紀錄編號一定更大。
+        """
+        return {
+            table: self._conn.execute(
+                f"SELECT COALESCE(MAX(archive_id), 0) FROM {table}"
+            ).fetchone()[0]
+            if self._conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
+            ).fetchone()
+            else 0
+            for table in ("history_archive", "variant_history_archive")
+        }
 
     def _copy_source_changes(self, survivor_id: int, duplicate_id: int) -> None:
         duplicate = self._conn.execute(

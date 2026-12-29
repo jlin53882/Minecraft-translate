@@ -450,6 +450,7 @@ python tools/history_archive.py --db data/mod_translation.db repair   # 備份�
 | 譯文、校驗者、審核狀態、修訂序號都有紀錄 | 回到操作前或操作後 |
 | 紀錄不完整、沒有寫明來源，或來源代碼已不在登錄中 | 查看；把譯文帶入編輯器，儲存後是未審核的人工譯文 |
 | 紀錄來自被合併的條目，或屬於（可能屬於）已刪除的舊條目 | 不能回復，畫面會標示原因；仍可把譯文帶入編輯器，請先確認適用目前的原文 |
+| 紀錄和條目合併在同一秒封存，而合併紀錄沒有記下封存編號 | 標示「無法判定」，不能回復：可能屬於被合併的條目，也可能屬於之後用同一個鍵重建的條目 |
 | 其他原文的紀錄 | 只能查看，請在「其他原文」頁籤還原 |
 | 條目在保護清單內 | 可以預覽，不能回復 |
 | 歷史封存結構異常 | 可以預覽，不能回復；請先用上面的工具檢查 |
@@ -570,7 +571,7 @@ app/views/moddb_view.py + app/views/moddb/  總覽 / 條目校對 / 掃描匯入
 `tests/test_translation_db_core.py`（資料庫、掃描、規則）、`tests/test_lm_translator_db.py`（與目錄翻譯整合）、
 `tests/test_moddb_view.py`（各頁籤與服務層）、
 `tests/test_history_archive.py`（歷史封存）、
-`tests/test_history_timeline.py`、`tests/test_history_restore.py`（完整歷史查詢與回復）、`tests/test_history_revert_identity.py`（還原前核對身分）、`tests/test_source_references.py`（來源代碼引用）、
+`tests/test_history_timeline.py`、`tests/test_history_restore.py`（完整歷史查詢與回復）、`tests/test_history_revert_identity.py`（還原前核對身分）、`tests/test_history_order.py`（清理還原與合併後的順序與歸屬）、`tests/test_source_references.py`（來源代碼引用）、
 `tests/test_protected_entries.py`（各寫入入口的保護）、`tests/test_entry_protection.py`（資料庫內保護清單）、
 `tests/test_source_priority.py`（共用優先序）。
 
