@@ -28,7 +28,10 @@ PROTECTION_BLOCKED = "blocked"  # 異常，可寫開啟會被拒絕
 PROTECTION_UNKNOWN = "unknown"  # 讀不到資料庫，不能當成未啟用
 
 # 本程式建立備份時使用的名稱（見 ``schema.side_backup`` 的呼叫端）
-_BACKUP_KINDS = r"pre-(?:schema-v\d+|history-archive-[a-z]+|protection-[a-z]+)"
+_BACKUP_KINDS = (
+    r"pre-(?:schema-v\d+|history-archive-(?:enable|disable|repair)"
+    r"|protection-(?:enable|update|disable))"
+)
 
 
 @dataclass(frozen=True)
@@ -50,17 +53,27 @@ class DatabaseStatus:
         default_factory=lambda: source_priority.StoredPriority(exists=False)
     )
     backup: tuple[str, datetime] | None = None
+    write_problem: str = ""  # 可以讀取、但不能寫入的原因
 
 
 def signature(path: Path) -> tuple:
-    """會影響查詢結果的檔案；沒有變動就不必重新查詢。"""
+    """會影響查詢結果的檔案；沒有變動就不必重新查詢。
+
+    包含檔案本身的編號：同一個路徑換成時間與大小都相同的另一個檔案也算變動。
+    空的 WAL 沒有內容，唯讀查詢就會建立它，不算變動。
+    """
+    wal = f"{path.name}-wal"
     result = []
-    for name in (path.name, f"{path.name}-wal", protected_entries.PROTECTED_LIST_NAME):
+    for name in (path.name, wal, protected_entries.PROTECTED_LIST_NAME):
         try:
             stat = path.with_name(name).stat()
-            result.append((stat.st_mtime_ns, stat.st_size))
         except OSError:
             result.append(None)
+            continue
+        if name == wal and not stat.st_size:
+            result.append(None)
+        else:
+            result.append((stat.st_mtime_ns, stat.st_size, stat.st_dev, stat.st_ino))
     return (path, *result)
 
 
@@ -93,6 +106,7 @@ def _read(
 
     archive = history_archive.status(conn)
     protection, problem, protected = _protection(conn, path)
+    priority = source_priority.read(conn)
     return DatabaseStatus(
         path,
         schema_version=str(
@@ -105,8 +119,11 @@ def _read(
         protection=protection,
         protection_problem=problem,
         protected=protected,
-        priority=source_priority.read(conn),
+        priority=priority,
         backup=backup,
+        write_problem=history_archive.refusal(conn)
+        or problem
+        or source_priority.refusal(priority),
     )
 
 
@@ -157,7 +174,17 @@ def _is_our_database(backup: Path) -> bool:
 
 
 def quick_write_problem(conn: sqlite3.Connection, path: Path) -> str:
-    """不能寫入的原因，只做介面執行緒可以負擔的檢查；清單內容由可寫開啟時完整核對。"""
+    """不能寫入的原因，和實際寫入前的判定相同；清單內容由可寫開啟時完整核對。"""
+    return quick_open_problem(conn, path) or source_priority.refusal(
+        source_priority.read(conn)
+    )
+
+
+def quick_open_problem(conn: sqlite3.Connection, path: Path) -> str:
+    """不能以可寫方式開啟的原因，只做介面執行緒可以負擔的檢查。
+
+    來源優先序異常不在內：那時仍可開啟讀取，也要能開啟才能重新套用優先序。
+    """
     problem = history_archive.refusal(conn) or entry_protection.refusal(
         conn, contents=False
     )
@@ -180,6 +207,7 @@ __all__ = [
     "PROTECTION_UNKNOWN",
     "DatabaseStatus",
     "latest_backup",
+    "quick_open_problem",
     "quick_write_problem",
     "read_status",
     "signature",

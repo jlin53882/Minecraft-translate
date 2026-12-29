@@ -131,7 +131,10 @@ def test_page_queries_do_not_open_the_database_for_writing(db_path, monkeypatch)
 def test_summary_reports_a_database_that_cannot_be_written(db_path):
     seed(db_path)
     db_path.with_name("protected_entries.txt").write_text("x", encoding="utf-8")
-    assert "第 1 行" in moddb_service.summarize_database()["problem"]
+    summary = moddb_service.summarize_database()
+    assert "第 1 行" in summary["write_problem"]
+    assert "第 1 行" in summary["open_problem"]
+    assert summary["entries"] and "problem" not in summary  # 仍可查詢
 
 
 def test_scan_service_writes_database_and_reports_summary(db_path, tmp_path):

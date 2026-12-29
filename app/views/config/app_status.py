@@ -93,10 +93,17 @@ def database_lines(status: DatabaseStatus) -> dict[str, Line]:
     lines = {"資料庫": ("可以讀取", C.EM)}
     if status.problem:
         lines["資料庫"] = (f"{UNKNOWN}：{status.problem}", C.RED)
-        lines |= dict.fromkeys(("結構版本", "筆數", "來源優先序", "歷史封存"), unknown)
+        lines |= dict.fromkeys(
+            ("寫入限制", "結構版本", "筆數", "來源優先序", "歷史封存"), unknown
+        )
     else:
         priority = status.priority
         lines |= {
+            "寫入限制": (
+                (f"不能寫入：{status.write_problem}", C.GOLD)
+                if status.write_problem
+                else ("沒有發現", C.TEXT)
+            ),
             "結構版本": (status.schema_version or UNKNOWN, C.TEXT),
             "筆數": (
                 f"{status.entries:,} 筆條目，{status.translated:,} 筆有生效譯文",
@@ -136,6 +143,10 @@ def _row(label: str, line: Line) -> ft.Row:
     )
 
 
+def _path_of(signature: tuple | None):
+    return signature[0] if signature else None
+
+
 class AppStatusPanel(ft.Column):
     """版本、路徑與資料庫狀態；只讀取。平常只顯示一行摘要，異常時摘要標示為紅色。"""
 
@@ -168,7 +179,9 @@ class AppStatusPanel(ft.Column):
             visible=False,
         )
         self._version = ""
-        self._signature: tuple | None = None
+        self._signature: tuple | None = None  # 目前顯示的結果對應的檔案狀態
+        self._asked: tuple | None = None  # 進行中的檢查開始時的檔案狀態
+        self._mounted = False
         self._busy = False
         self._again = False  # 檢查期間設定重新整理過，完成後再比對一次
         self._force_again = False  # 檢查期間要求重查，這次的結果可能已經過期
@@ -215,12 +228,12 @@ class AppStatusPanel(ft.Column):
 
     def refresh(self) -> None:
         """設定頁重新整理時呼叫：只比對檔案資訊，換了資料庫才重新查詢。"""
-        if self._signature is None and not self._busy:
-            return  # 還沒掛上頁面，由 did_mount 查詢
-        current = database_signature()
+        if not self._mounted:
+            return  # 由 did_mount 查詢
+        current = self._current_signature()
         if self._busy:
             self._again = True
-        elif current[0] != self._signature[0]:
+        elif _path_of(current) != _path_of(self._signature):
             self.check()
         elif current != self._signature:
             self.note.value = "資料庫在檢查後有變動，請重新檢查。"
@@ -233,7 +246,8 @@ class AppStatusPanel(ft.Column):
             return
         if page is None:
             return
-        self._busy = True
+        self._busy = self._mounted = True
+        self._asked = self._current_signature()
         self.check_btn.disabled = True
         self.note.value = "正在檢查資料庫…"
         self._safe_update()
@@ -260,6 +274,14 @@ class AppStatusPanel(ft.Column):
             self._finish(None, RuntimeError("應用程式正在關閉"))
 
     @staticmethod
+    def _current_signature() -> tuple | None:
+        try:
+            return database_signature()
+        except Exception as exc:  # noqa: BLE001 - 設定讀不到時由檢查結果說明原因
+            log_debug(f"無法取得資料庫檔案資訊：{exc!r}")
+            return None
+
+    @staticmethod
     def _attempt(force: bool):
         try:
             return database_status(force=force), None
@@ -272,17 +294,21 @@ class AppStatusPanel(ft.Column):
         self.check_btn.disabled = False
         again, self._again = self._again, False
         force, self._force_again = self._force_again, False
-        if force or (result is not None and result[0][0] != database_signature()[0]):
+        current = self._current_signature()
+        checked = self._asked if result is None else result[0]
+        if force or _path_of(checked) != _path_of(current):
             self.check(force=force)  # 結果已過期，或設定已換成別的資料庫：不顯示
             return
         if result is None:
-            self._signature = None
+            self._signature = checked  # 記住失敗的是哪個資料庫，換掉之後才會重查
             lines = {"資料庫": (f"{UNKNOWN}：{error}", C.RED)}
             self.note.value = ""
         else:
             self._signature, status = result
             lines = {"資料庫路徑": (str(status.path), C.TEXT)} | database_lines(status)
             self.note.value = f"檢查時間 {local_time(datetime.now().astimezone())}"
+            if checked != current:
+                self.note.value += "；檢查期間資料庫有變動，請重新檢查。"
         self.database.controls = [_row(label, line) for label, line in lines.items()]
         self._summarize(lines)
         self._safe_update()

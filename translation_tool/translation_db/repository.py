@@ -1130,9 +1130,10 @@ class TranslationDB(
     def _adopt_stored_priority(self) -> None:
         """寫入前改用資料庫目前的優先序：開啟之後，其他連線可能已經變更。"""
         stored = source_priority.read(self._conn)
-        if stored.exists and not stored.codes:
+        problem = source_priority.refusal(stored)
+        if problem:
             raise DatabaseUnavailableError(
-                f"{stored.problem}。為避免選錯生效譯文已停止寫入，"
+                f"{problem}。為避免選錯生效譯文已停止寫入，"
                 f"請到設定頁重新套用「來源優先順序」：{self.path}",
                 DB_INCOMPLETE,
             )
