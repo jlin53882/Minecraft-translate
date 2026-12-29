@@ -30,6 +30,14 @@ from translation_tool.utils.log_unit import log_exception, log_info, log_warning
 
 ACTOR = "使用者"
 
+DATABASE_CHANGED_MESSAGE = (
+    "資料庫已經換成另一個檔案，沒有儲存；輸入內容仍保留在這裡，請重新整理後再確認。"
+)
+LOCALE_CHANGED_MESSAGE = (
+    "這個條目的來源語系在機翻之後已經改變，沒有儲存；"
+    "請重新整理並對照目前的原文，再決定要不要採用這段譯文。"
+)
+
 
 def run_write(
     page,
@@ -176,6 +184,11 @@ def save_entry(panel) -> None:
     text = panel.pending_text()
     if entry is None or db is None or not text or panel._save_running:
         return
+    if panel._db_identity not in (None, panel._database_identity(db)):
+        # 內容相同的另一份資料庫有一樣的編號與原文，條目身分看不出差別
+        panel.saved_text.value = DATABASE_CHANGED_MESSAGE
+        update_regions(panel.saved_text)
+        return
     warning = panel._editor_drafts.take_source_warning(entry, text) or needs_format_ack(
         panel, entry, text
     )
@@ -185,12 +198,17 @@ def save_entry(panel) -> None:
         return
     flagged_batch = panel._flagged_batch
     propagate = bool(panel.sync_row.value)
+    machine = panel._prefill
     panel._save_running = True
     panel.save_btn.disabled = True
     panel.saved_text.value = "正在儲存並同步其他版本…" if propagate else "正在儲存…"
     update_regions(panel.save_btn, panel.saved_text)
 
     def work():
+        if machine is not None:
+            locale = db.source_locales_for_entries([entry.id]).get(entry.id)
+            if locale != machine.source_locale:
+                raise ValueError(LOCALE_CHANGED_MESSAGE)
         done = db.save_manual(
             entry.id,
             text,

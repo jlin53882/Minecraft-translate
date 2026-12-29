@@ -16,6 +16,7 @@ from app.services_impl.moddb_retranslate_service import (
     format_repair_live,
     run_moddb_retranslate_service,
 )
+from app.services_impl.moddb_translate_drafts import MachineDraft
 from app.services_impl.moddb_translate_service import (
     DEFAULT_LIMIT,
     TranslateOptions,
@@ -998,7 +999,9 @@ class TranslatePanel(ft.Column):
         self._apply_repair_summary(summary, final=self._repair_summary_final)
         self._safe_update()
 
-    def _normal_flagged_state(self, summary: dict) -> tuple[int, dict[int, str]]:
+    def _normal_flagged_state(
+        self, summary: dict
+    ) -> tuple[int, dict[int, MachineDraft]]:
         all_entries = dict(summary.get("flagged_entries") or {})
         resolved = len(self._resolved_flagged_ids.intersection(all_entries))
         self._flagged_total = int(summary.get("flagged") or 0)
@@ -1064,9 +1067,9 @@ class TranslatePanel(ft.Column):
             else "",
         )
 
-    def resolve_flagged(self, entry_id: int) -> None:
+    def resolve_flagged(self, entry_id: int, draft: MachineDraft) -> None:
         """條目校對裡手動修好一筆「特殊字元不一致」：卡片數量同步減少。"""
-        if not self.result_inspector.drop_normal_entry(entry_id):
+        if not self.result_inspector.drop_normal_entry(entry_id, draft):
             return
         self._resolved_flagged_ids.add(entry_id)
         self._flagged_resolved += 1

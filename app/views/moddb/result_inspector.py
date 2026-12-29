@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import flet as ft
 
+from app.services_impl.moddb_translate_drafts import MachineDraft
 from app.ui import kit
 from app.ui.design import C
 from app.ui.snack import show_snack
@@ -51,7 +52,7 @@ class TranslationResultInspector:
         self._page = page
         self._on_view_flagged = on_view_flagged
         self._on_repair_review_changed = on_repair_review_changed
-        self._normal_entries: dict[int, str] = {}
+        self._normal_entries: dict[int, MachineDraft] = {}
         self._normal_version = ""
         self._repair_entries: list[dict] = []
         self._repair_omitted = 0
@@ -75,7 +76,7 @@ class TranslationResultInspector:
         self._sync_button()
 
     @property
-    def normal_entries(self) -> dict[int, str]:
+    def normal_entries(self) -> dict[int, MachineDraft]:
         return self._normal_entries
 
     def set_normal_results(self, summary: dict, version: str) -> None:
@@ -88,9 +89,13 @@ class TranslationResultInspector:
         self._repair_reviewable_count = 0
         self._sync_button()
 
-    def drop_normal_entry(self, entry_id: int) -> bool:
-        """A flagged entry was fixed by hand; stop listing it. True when it was listed."""
-        if entry_id not in self._normal_entries:
+    def drop_normal_entry(self, entry_id: int, draft: MachineDraft) -> bool:
+        """A flagged entry was fixed by hand; stop listing it. True when it was listed.
+
+        A later run may list another entry, or another database, under the same id.
+        """
+        listed = self._normal_entries.get(entry_id)
+        if listed is None or not listed.same_entry(draft):
             return False
         del self._normal_entries[entry_id]
         self._sync_button()

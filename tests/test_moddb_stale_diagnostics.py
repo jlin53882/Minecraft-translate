@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from app.services_impl.moddb_translate_drafts import MachineDraft
 from app.views.moddb import entries_panel
 from tests.conftest import mock_page
 from translation_tool.translation_db import ScanItem, TranslationDB
@@ -134,7 +135,12 @@ def test_machine_draft_is_not_presented_as_the_current_translation(panel):
     )
     panel.refresh()
     new_id = next(row.id for row in panel.rows if row.key == "quest.c")
-    panel.drafts = {new_id: "新&b東西&r"}
+    row = next(row for row in panel.rows if row.id == new_id)
+    panel.drafts = {
+        new_id: MachineDraft(
+            "新&b東西&r", "db", row.kind, row.mc_version, row.mod_id, row.key, row.en_us
+        )
+    }
     panel.select(new_id)
     panel._page._run_all_tasks()
 

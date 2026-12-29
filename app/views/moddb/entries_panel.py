@@ -27,12 +27,18 @@ from app.services_impl.moddb_source_service import (
     source_label,
     source_tone,
 )
+from app.services_impl.moddb_translate_drafts import MachineDraft
 from app.ui import design, kit
 from app.ui.debounce import Debouncer
 from app.ui.design import C
 from app.ui.page_post import has_background_scheduler
 from app.ui.update_scope import isolate, suppress_auto_update, update_regions
-from app.views.moddb import editor_drafts, entry_selection, entry_writes
+from app.views.moddb import (
+    editor_drafts,
+    entry_selection,
+    entry_writes,
+    machine_drafts,
+)
 from app.views.moddb.char_inspector import scrolling_list
 from app.views.moddb.editor_save_state import shadowed_versions, shadowing_source
 from app.views.moddb.entry_filters import (
@@ -132,7 +138,8 @@ class EntriesPanel(ft.Column):
         self.kind: str | None = None
         # 批次機翻「特殊字元不一致」的檢視：只列這些條目，並把 AI 譯文預填到譯文框供修正
         self.entry_ids: list[int] | None = None
-        self.drafts: dict[int, str] = {}
+        self.drafts: dict[int, MachineDraft] = {}
+        self._prefill: MachineDraft | None = None  # 目前條目適用的機翻草稿
         self._editor_drafts = editor_drafts.EditorDraftStore()
         self._flagged_batch = 0
         self.state = "all"
@@ -470,7 +477,7 @@ class EntriesPanel(ft.Column):
         if options_ready:
             apply_filter_options(self, snapshot)
 
-        self._editor_drafts.remember(self.selected, self.tw_field.value)
+        editor_drafts.remember_editor(self)
         previous = self.selected
 
         self.rows = snapshot.get("rows", [])
@@ -696,16 +703,16 @@ class EntriesPanel(ft.Column):
     def _fill_editor_text(self, entry: EntryRow) -> None:
         """輸入框內容：未儲存草稿 > 本次機翻的預填譯文 > 生效譯文。"""
         editor_draft = self._editor_drafts.get(entry)
-        machine_draft = self.drafts.get(entry.id) if not entry.zh_tw else None
+        self._prefill = machine_drafts.fitting_draft(
+            self.drafts.get(entry.id), entry, self.detail.source_locale
+        )
         if editor_draft is not None:
             self.tw_field.value = editor_draft
-        elif machine_draft is not None:
-            self.tw_field.value = machine_draft
-            self.saved_text.value = (
-                "已預填本次機翻的 AI 譯文（特殊字元與原文不一致，尚未寫入）"
-            )
         else:
-            self.tw_field.value = entry.zh_tw
+            self.tw_field.value = self._prefill.text if self._prefill else entry.zh_tw
+        notice = machine_drafts.prefill_notice(self, entry)
+        if notice and (editor_draft is None or self._prefill is None):
+            self.saved_text.value = notice
 
     def _fill_status_chips(self, entry: EntryRow, catalog) -> None:
         """來源與審核狀態膠囊（智慧校對標籤另由 ``_refresh_smart_review_chip`` 處理）。"""
@@ -849,7 +856,7 @@ class EntriesPanel(ft.Column):
         """
         if self._loading_id is not None:
             return  # 詳情載入中，輸入框還是上一筆的內容
-        self._editor_drafts.remember(self.selected, self.tw_field.value)
+        editor_drafts.remember_editor(self)
         if not has_background_scheduler(self._page):
             self._update_impact()
             self._flush_editor()
@@ -860,7 +867,7 @@ class EntriesPanel(ft.Column):
 
     def _on_text_replaced(self) -> None:
         """程式端換了輸入框內容（還原輸入、套用建議、複製原文）：立刻重畫，不等停筆。"""
-        self._editor_drafts.remember(self.selected, self.tw_field.value)
+        editor_drafts.remember_editor(self)
         self._edit_debounce.cancel()
         self._refresh_after_edit()
 
@@ -886,7 +893,8 @@ class EntriesPanel(ft.Column):
     def _reset_input(self) -> None:
         if self.selected is not None:
             self._editor_drafts.discard(self.selected)
-            self.tw_field.value = self.selected.zh_tw
+            prefill = self._prefill
+            self.tw_field.value = prefill.text if prefill else self.selected.zh_tw
             self._on_text_replaced()
 
     def _apply_suggestion(self, text: str) -> None:
@@ -936,7 +944,7 @@ class EntriesPanel(ft.Column):
             diff_result,
             metadata=[self.source_chip, self.review_chip, self.smart_chip],
             kind=kind,
-            target_label=editor_drafts.editor_target_label(entry, text, self.drafts),
+            target_label=editor_drafts.editor_target_label(entry, text, self._prefill),
             entry=entry,
         )
 
@@ -991,21 +999,6 @@ class EntriesPanel(ft.Column):
             (i for i, r in enumerate(self.rows) if r.id == self.selected.id), None
         )
 
-    def _resolve_flagged(self, entry_id: int, flagged_batch: int) -> None:
-        """機翻「特殊字元不一致」清單裡的條目已手動儲存：移出清單並通知機翻頁扣掉數量。
-
-        條目編號只在同一個資料庫、同一份清單內有意義：儲存期間換過清單就不動新清單。
-        """
-        if flagged_batch != self._flagged_batch or entry_id not in (
-            self.entry_ids or ()
-        ):
-            return
-        self.entry_ids = [i for i in self.entry_ids if i != entry_id]
-        self.drafts = {k: v for k, v in self.drafts.items() if k != entry_id}
-        self._show_flagged_banner()
-        if self._on_flagged_resolved is not None:
-            self._on_flagged_resolved(entry_id)
-
     def _confirm(self, _e=None) -> None:
         self._review_controller.confirm(_e)
 
@@ -1017,14 +1010,19 @@ class EntriesPanel(ft.Column):
 
     def show_filter(self, state: str) -> None:
         """從其他頁籤（總覽／掃描結果）跳進來時套用狀態篩選。"""
-        self._set_flagged(None, {})
+        machine_drafts.set_flagged(self, None, {})
         self.state = state
         self.state_seg.select(state)
 
     def show_flagged(
-        self, entry_ids: list[int], drafts: dict[int, str], version: str
-    ) -> None:
-        """從批次機翻跳進來：只列「特殊字元不一致、沒寫入」的條目，並預填 AI 譯文供修正。"""
+        self, entry_ids: list[int], drafts: dict[int, MachineDraft], version: str
+    ) -> bool:
+        """從批次機翻跳進來：只列「特殊字元不一致、沒寫入」的條目，並預填 AI 譯文供修正。
+
+        草稿來自另一個資料庫時不套用，回傳 False；機翻頁的結果保留。
+        """
+        if not machine_drafts.accept_drafts(self, drafts):
+            return False
         self._sync_database_identity(self._database_identity(self.db()))
         self.version = version
         self._clear_pack()
@@ -1043,26 +1041,13 @@ class EntriesPanel(ft.Column):
         self.review_filter.value = ALL_REVIEW_STATES
         self.smart_review_filter.value = ALL_SMART_REVIEW
         self.advanced_filters.reset()
-        self._set_flagged(list(entry_ids), dict(drafts))
+        machine_drafts.set_flagged(self, list(entry_ids), dict(drafts))
+        return True
 
     def clear_flagged(self) -> None:
         """清除「特殊字元不一致」篩選，回到一般清單。"""
-        self._set_flagged(None, {})
+        machine_drafts.set_flagged(self, None, {})
         refresh_entry_filter(self)
-
-    def _set_flagged(self, entry_ids: list[int] | None, drafts: dict[int, str]) -> None:
-        self._flagged_batch += 1
-        self.entry_ids = entry_ids
-        self.drafts = drafts
-        self._show_flagged_banner()
-
-    def _show_flagged_banner(self) -> None:
-        self.flagged_banner.visible = self.entry_ids is not None
-        if self.entry_ids is not None:
-            self.flagged_text.value = (
-                f"只顯示本次機翻「特殊字元與原文不一致」的 {len(self.entry_ids):,} 筆"
-                "（AI 譯文尚未寫入，已預填在譯文框；修正後儲存即可，或按「清除篩選」）"
-            )
 
     def apply_options_snapshot(self, snapshot: dict) -> bool:
         """套用第二階段載入的篩選選項；回傳篩選列是否有顯示內容改變（沒變就不必重畫）。"""

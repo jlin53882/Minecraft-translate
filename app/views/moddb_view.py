@@ -17,6 +17,7 @@ from app.services_impl.moddb_service import (
     database_problem,
     open_database,
 )
+from app.services_impl.moddb_translate_drafts import MachineDraft
 from app.tasks.operation_registry import (
     CancellationPolicy,
     OperationPresentation,
@@ -138,8 +139,8 @@ class ModDbView(ft.Column):
             self.get_db,
             on_changed=self._on_entries_changed,
             on_filter_changed=self._on_entries_filter_changed,
-            on_flagged_resolved=lambda entry_id: self.translate.resolve_flagged(
-                entry_id
+            on_flagged_resolved=lambda *resolved: self.translate.resolve_flagged(
+                *resolved
             ),
         )
         self.variants = VariantsPanel(
@@ -818,10 +819,11 @@ class ModDbView(ft.Column):
         self.show_tab("variants")
 
     def open_flagged(
-        self, entry_ids: list[int], drafts: dict[int, str], version: str
+        self, entry_ids: list[int], drafts: dict[int, MachineDraft], version: str
     ) -> None:
         """從批次機翻跳到條目校對，只看「特殊字元不一致、沒寫入」的條目（AI 譯文預填）。"""
-        self.entries.show_flagged(entry_ids, drafts, version)
+        if not self.entries.show_flagged(entry_ids, drafts, version):
+            return
         self._invalidate_panel("entries")
         self.show_tab("entries")
 

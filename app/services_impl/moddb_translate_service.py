@@ -24,6 +24,7 @@ from app.services_impl.moddb_service import (
     open_database,
     warm_stats_quietly,
 )
+from app.services_impl.moddb_translate_drafts import DraftOrigin, MachineDraft
 from app.services_impl.moddb_translate_merge import (
     MergedSelection,
     select_merged_rows,
@@ -159,8 +160,8 @@ class TranslateReport:
     # 整個範圍（版本＋所選模組）仍未翻譯的筆數；預覽與執行結束時各算一次，讀取失敗為 None
     scope_remaining: int | None = None
     flagged_samples: list[str] = field(default_factory=list)
-    # 特殊字元不一致而沒寫入的條目：條目 id → AI 回傳的譯文（畫面「檢視」用，預填給人工修正）
-    flagged_entries: dict[int, str] = field(default_factory=dict)
+    # 特殊字元不一致而沒寫入的條目：條目 id → AI 回傳的譯文與當時的條目身分（畫面「檢視」用，預填給人工修正）
+    flagged_entries: dict[int, MachineDraft] = field(default_factory=dict)
     batches: int = 0  # 實際完成的批數
     planned_batches: int = 0  # 開始時依相同 planner 估出的批數下界
     elapsed_sec: float = 0.0
@@ -772,16 +773,18 @@ def _quality_issues_for_item(
 def _record_quality_rejection(
     report: TranslateReport,
     item: dict[str, Any],
-    selection: MergedSelection | None = None,
+    selection: MergedSelection,
+    origin: DraftOrigin,
 ) -> None:
     """把共享迴圈判定品質不符的項目計入報告（計數、樣本與完整清單）。
 
-    同組條目（相同原文合併、沒有另外送 AI）一樣沒寫入，也列進待人工確認，預填同一個譯文。
+    同組條目（相同原文合併、沒有另外送 AI）一樣沒寫入，也列進待人工確認，預填同一個譯文；
+    每筆草稿記自己的條目身分與原文，不沿用代表條目的。
     """
     report.translated += 1
     report.ai_response = report.translated
     entry_id = item.get("_entry_id")
-    twins = selection.twins_of(entry_id) if selection else ()
+    twins = selection.twins_of(entry_id)
     report.quality_rejected += 1
     report.flagged_twins += len(twins)
     report.flagged = report.quality_rejected + report.flagged_twins
@@ -791,10 +794,11 @@ def _record_quality_rejection(
     if not issues:
         issues = list(_quality_issues_for_item(item, source, translated))
     if isinstance(entry_id, int) and not is_variant_row(entry_id):
-        report.flagged_entries[entry_id] = translated
+        row = (entry_id, item["_kind"], item["_mod_id"], item["path"], source)
+        report.flagged_entries[entry_id] = origin.draft(row, translated)
     for twin in twins:
         if not is_variant_row(twin[0]):  # 其他原文不是條目，不能在條目校對開啟
-            report.flagged_entries[int(twin[0])] = translated
+            report.flagged_entries[int(twin[0])] = origin.draft(twin, translated)
     if len(report.flagged_samples) < _FLAGGED_LOG_LIMIT:
         report.flagged_samples.append(
             f"{item.get('_mod_id', '')} / {item.get('path', '')}：{'、'.join(issues)}"
@@ -1036,6 +1040,7 @@ def _translate_rows(
 ) -> None:
     """分批機翻並寫回；每批先檢查特殊字元，一致者才寫入（同組條目跟著代表條目寫入）。"""
     selection, locales = selected
+    origin = DraftOrigin(db._database_identity(), options.version, locales or {})
     buffer: list[WriteBackItem] = []
     failures = {"streak": 0, "aborted": False, "db_error": "", "db_stop": False}
     last_batch_counts = dict.fromkeys(_BATCH_COUNT_KEYS, 0)
@@ -1069,7 +1074,7 @@ def _translate_rows(
         )
         if quality_rejected:
             failures["streak"] = 0
-            _record_quality_rejection(report, item, selection)
+            _record_quality_rejection(report, item, selection, origin)
             return
         if item.get("_untranslated"):
             report.source_fallback += 1
