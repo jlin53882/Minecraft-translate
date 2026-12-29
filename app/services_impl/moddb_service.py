@@ -83,10 +83,7 @@ from translation_tool.translation_db.cross_version_review import (
     reference_issues,
     target_issues,
 )
-from translation_tool.translation_db.db_status import (
-    quick_open_problem,
-    quick_write_problem,
-)
+from translation_tool.translation_db.db_status import quick_limits
 from translation_tool.translation_db.entry_identity import ANY_LOCALE
 from translation_tool.translation_db.history_revert import RevertChanged
 from translation_tool.translation_db.models import QUALITY_TOKEN_CATEGORIES
@@ -397,11 +394,7 @@ def summarize_database(settings: DbSettings | None = None) -> dict[str, Any] | N
     settings = settings or current_settings()
 
     def read(db: TranslationDB) -> tuple[str, str, list[VersionStat]]:
-        return (
-            quick_open_problem(db._conn, db.path),
-            quick_write_problem(db._conn, db.path),
-            db.version_stats(),
-        )
+        return *quick_limits(db._conn, db.path), db.version_stats()
 
     try:
         result = query_db(settings, read)

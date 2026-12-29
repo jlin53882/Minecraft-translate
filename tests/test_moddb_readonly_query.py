@@ -235,7 +235,7 @@ def test_lm_page_explains_a_failed_version_list(settings, monkeypatch):
 
     monkeypatch.setattr(lm_db_options, "database_version_choices", fail)
     options = lm_db_options.LmDbOptions(lambda: None, settings=settings)
-    assert "資料庫無法使用：資料庫正被占用" in options.info.value
+    assert "資料庫目前無法使用，執行時會停止：資料庫正被占用" in options.info.value
 
 
 def _break_stat(monkeypatch, path, *, after: int = 0) -> None:
@@ -285,7 +285,7 @@ def test_pages_open_when_the_configured_path_cannot_be_inspected(settings, monke
     with pytest.raises(DatabaseUnavailableError):
         moddb_service.database_version_choices()
     lm = lm_db_options.LmDbOptions(lambda: None)
-    assert "資料庫無法使用" in lm.info.value
+    assert "資料庫目前無法使用" in lm.info.value
     assert lm.snapshot_for_run() is not None
     merge = merge_db_options.MergeDbOptions(lambda: None)
     assert "資料庫不能用" in merge.snapshot_for_run().warning

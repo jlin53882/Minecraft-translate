@@ -13,23 +13,26 @@ from app.services_impl import moddb_service
 from app.views.merge.merge_db_options import MergeDbOptions
 from app.views.moddb import lm_db_options
 from app.views.moddb.lm_db_options import LmDbOptions
-from tests.entry_protection_support import dump, protect
+from tests.entry_protection_support import dump, protect, without_triggers
 from tools import history_archive as archive_tool
 from translation_tool.core.lang_merge_db import open_merge_db_fill
 from translation_tool.core.lm_translator_db import open_directory_db
 from translation_tool.translation_db import KIND_LANG, ScanItem, TranslationDB
 from translation_tool.translation_db.db_status import (
     latest_backup,
-    quick_open_problem,
-    quick_write_problem,
+    quick_limits,
     read_status,
     signature,
 )
+from translation_tool.translation_db.resolver import WriteBackBuffer, WriteBackItem
 from translation_tool.translation_db.schema import (
     DEFAULT_PRIORITY,
     DatabaseUnavailableError,
 )
-from translation_tool.translation_db.settings import DbSettings
+from translation_tool.translation_db.settings import (
+    DbSettings,
+    read_stored_priority,
+)
 
 
 @pytest.fixture
@@ -163,6 +166,20 @@ def test_signature_follows_the_database_and_the_side_list(path):
     assert signature(path) != first
 
 
+def test_replaced_database_is_not_served_from_the_source_cache(path, tmp_path):
+    """同一路徑換成時間與大小都相同的檔案時，來源優先序不能沿用舊檔的。"""
+    other = tmp_path / "other.db"
+    other.write_bytes(path.read_bytes())
+    _execute(other, "UPDATE meta SET value='1,1' WHERE key='priority'")
+    for _ in range(2):  # 第一次唯讀查詢會留下空的 WAL，第二次的結果才會一直沿用
+        assert not read_stored_priority(path).problem
+    stat = path.stat()
+    assert other.stat().st_size == stat.st_size
+    os.utime(other, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    os.replace(other, path)
+    assert read_stored_priority(path).problem
+
+
 @pytest.mark.parametrize("line", ["x", str(2**63), "9" * 5000])
 def test_unusable_side_list_is_refused_the_same_way_everywhere(path, line):
     path.with_name("protected_entries.txt").write_text(line, encoding="utf-8")
@@ -171,18 +188,18 @@ def test_unusable_side_list_is_refused_the_same_way_everywhere(path, line):
     with pytest.raises(ValueError, match="第 1 行"):
         TranslationDB(path)
     conn = sqlite3.connect(path)
-    assert "第 1 行" in quick_write_problem(conn, path)
+    assert "第 1 行" in quick_limits(conn, path)[1]
     conn.close()
 
 
 def test_quick_check_finds_broken_structure(path):
     conn = sqlite3.connect(path)
-    assert quick_write_problem(conn, path) == ""
+    assert quick_limits(conn, path)[1] == ""
     conn.execute(
         "INSERT INTO meta(key,value) VALUES('history_archive','broken') "
         "ON CONFLICT(key) DO UPDATE SET value='broken'"
     )
-    assert "歷史封存異常" in quick_write_problem(conn, path)
+    assert "歷史封存異常" in quick_limits(conn, path)[1]
     conn.close()
 
 
@@ -234,8 +251,8 @@ def test_quick_check_and_writing_agree_on_the_priority(path, value, refused):
     before = dump(path)
     status = read_status(path)
     with closing(sqlite3.connect(path)) as conn:
-        problem = quick_write_problem(conn, path)
-        assert quick_open_problem(conn, path) == ""  # 要能開啟才能修復
+        open_problem, problem = quick_limits(conn, path)
+    assert open_problem == ""  # 要能開啟才能修復
     assert bool(problem) is refused and status.write_problem == problem
     assert dump(path) == before  # 顯示狀態不改寫優先序
 
@@ -247,7 +264,7 @@ def test_quick_check_and_writing_agree_on_the_priority(path, value, refused):
             db.set_priority(DEFAULT_PRIORITY)  # 設定頁的修復途徑
         db.save_manual(entry.id, "新譯文")
     with closing(sqlite3.connect(path)) as conn:
-        assert quick_write_problem(conn, path) == ""
+        assert quick_limits(conn, path)[1] == ""
         stored = conn.execute("SELECT value FROM meta WHERE key='priority'").fetchone()
     if not refused:
         assert stored[0].startswith(value)
@@ -258,7 +275,7 @@ def test_new_database_can_still_be_initialised(tmp_path):
     TranslationDB(path).close()
     _execute(path, "DELETE FROM meta WHERE key='priority'")
     with closing(sqlite3.connect(path)) as conn:
-        assert quick_write_problem(conn, path) == ""
+        assert quick_limits(conn, path)[1] == ""
     assert read_status(path).write_problem == ""
     with closing(TranslationDB(path)) as db:
         db.ingest("1.21.1", [ScanItem(KIND_LANG, "foo", "a", "Gear", "齒輪")])
@@ -266,6 +283,12 @@ def test_new_database_can_still_be_initialised(tmp_path):
 
 def _damage_protection(path):
     path.with_name("protected_entries.txt").write_text("x", encoding="utf-8")
+
+
+def _damage_priority_of_a_protected_database(path):
+    assert protect(path, [1]) == 0
+    with closing(sqlite3.connect(path)) as conn, conn:
+        without_triggers("DELETE FROM meta WHERE key='priority'")(conn)
 
 
 def _damage_priority(path):
@@ -297,8 +320,10 @@ def test_merge_is_blocked_when_the_structure_is_damaged(path):
 @pytest.mark.parametrize(
     ("damage", "write_back", "stops"),
     [
-        (_damage_priority, True, True),
+        (_damage_priority, True, False),
         (_damage_priority, False, False),
+        (_damage_priority_of_a_protected_database, True, True),
+        (_damage_priority_of_a_protected_database, False, True),
         (_damage_protection, True, True),
         (_damage_protection, False, True),  # 關閉寫回仍以可寫方式開啟
     ],
@@ -306,6 +331,7 @@ def test_merge_is_blocked_when_the_structure_is_damaged(path):
 def test_translation_warning_matches_what_happens(
     path, tmp_path, monkeypatch, damage, write_back, stops
 ):
+    """``stops``：開啟資料庫就停止。只是不能寫入時，到寫回譯文才停止。"""
     damage(path)
     settings = DbSettings(path=str(path), version="1.21.1", write_back=write_back)
     monkeypatch.setattr(
@@ -314,17 +340,21 @@ def test_translation_warning_matches_what_happens(
     options = LmDbOptions(lambda: None)
     snapshot = options.snapshot_for_run(settings)
     assert ("執行時會停止" in snapshot.warning) is stops
-    assert ("仍可查詢" in options.info.value) is not stops
+    assert ("寫回譯文時會停止" in snapshot.warning) is (write_back and not stops)
+    if not write_back:
+        assert ("仍可查詢" in options.info.value) is not stops
 
     def run():
         context = open_directory_db(
             tmp_path, settings_snapshot=snapshot.database_settings
         )
         with closing(context.db) as db:
-            if write_back:
-                db.save_manual(1, "新譯文")
-            else:
-                assert db.versions() == ["1.21.1"]
+            assert db.versions() == ["1.21.1"]
+            buffer = WriteBackBuffer(db, "1.21.1", tmp_path)
+            buffer.flush()  # 沒有待寫回的譯文時不會停止
+            buffer._pending.append(WriteBackItem(KIND_LANG, "foo", "b", "Axe", "斧"))
+            with pytest.raises(DatabaseUnavailableError, match="重新套用"):
+                buffer.flush()
 
     if stops:
         with pytest.raises(DatabaseUnavailableError):

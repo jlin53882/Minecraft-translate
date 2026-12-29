@@ -9,7 +9,7 @@ from contextlib import closing
 
 import pytest
 
-from tests.entry_protection_support import dump, preview, protect
+from tests.entry_protection_support import dump, preview, protect, without_triggers
 from tools import protection as tool
 from translation_tool.translation_db import KIND_LANG, ScanItem, TranslationDB
 from translation_tool.translation_db import entry_protection as ep
@@ -205,23 +205,6 @@ def _drop(name, kind="TRIGGER"):
     return lambda conn: conn.execute(f"DROP {kind} {name}")
 
 
-def _without_triggers(sql):
-    """先移除所有保護觸發器再破壞內容，最後原樣裝回，只留下內容不符。"""
-
-    def damage(conn):
-        saved = conn.execute(
-            "SELECT name, sql FROM sqlite_schema WHERE type='trigger' "
-            "AND name LIKE 'protected%'"
-        ).fetchall()
-        for name, _ in saved:
-            conn.execute(f"DROP TRIGGER {name}")
-        conn.execute(sql)
-        for _, statement in saved:
-            conn.execute(statement)
-
-    return damage
-
-
 _DAMAGE = {
     "rule_trigger": _drop("protected_rule_1"),
     "effective_trigger": _drop("protected_effective_update"),
@@ -235,25 +218,25 @@ _DAMAGE = {
     ),
     "variant_table": _drop("protected_variant", "TABLE"),
     "list_table": _drop("protected_entry", "TABLE"),
-    "only_marker_lost": _without_triggers(
+    "only_marker_lost": without_triggers(
         "DELETE FROM meta WHERE key='entry_protection'"
     ),
-    "marker_unreadable": _without_triggers(
+    "marker_unreadable": without_triggers(
         "UPDATE meta SET value='[1]' WHERE key='entry_protection'"
     ),
-    "row_lost": _without_triggers("DELETE FROM protected_entry WHERE entry_id=3"),
-    "same_count_other_content": _without_triggers(
+    "row_lost": without_triggers("DELETE FROM protected_entry WHERE entry_id=3"),
+    "same_count_other_content": without_triggers(
         "UPDATE protected_entry SET zh_tw='' WHERE entry_id=3"
     ),
-    "identity": _without_triggers("UPDATE entry SET key='z' WHERE id=2"),
-    "effective": _without_triggers("DELETE FROM effective WHERE entry_id=1"),
-    "blank_removed": _without_triggers("DELETE FROM translation WHERE entry_id=2"),
-    "variant_content": _without_triggers("UPDATE variant_translation SET zh_tw='改'"),
-    "new_variant": _without_triggers(
+    "identity": without_triggers("UPDATE entry SET key='z' WHERE id=2"),
+    "effective": without_triggers("DELETE FROM effective WHERE entry_id=1"),
+    "blank_removed": without_triggers("DELETE FROM translation WHERE entry_id=2"),
+    "variant_content": without_triggers("UPDATE variant_translation SET zh_tw='改'"),
+    "new_variant": without_triggers(
         "INSERT INTO entry_variant (entry_id, en_us) VALUES (1, 'Y')"
     ),
-    "priority_lost": _without_triggers("DELETE FROM meta WHERE key='priority'"),
-    "source_renamed": _without_triggers(
+    "priority_lost": without_triggers("DELETE FROM meta WHERE key='priority'"),
+    "source_renamed": without_triggers(
         "UPDATE meta SET value='{\"乙包\": 100}' WHERE key='custom_sources'"
     ),
 }
@@ -397,7 +380,7 @@ def test_lost_marker_is_restored_from_the_change_log(guarded, name):
 
 def test_changed_content_needs_explicit_acceptance(guarded, capsys):
     with closing(sqlite3.connect(guarded)) as conn, conn:
-        _without_triggers("UPDATE variant_translation SET zh_tw='改'")(conn)
+        without_triggers("UPDATE variant_translation SET zh_tw='改'")(conn)
     before = dump(guarded)
     assert preview(guarded).changed == (4,)
     assert protect(guarded, None, "update") == 2

@@ -323,8 +323,8 @@ class LmDbOptions:
                 if missing
                 else f"資料庫尚未建立（{path}）；本次會略過資料庫查詢／寫回"
             )
-        elif self._stopping_problem():
-            warning = f"資料庫目前無法使用，執行時會停止：{self._stopping_problem()}"
+        else:
+            warning = self._database_warning() or warning
         return LmDbRunSnapshot(True, target, source, warning, frozen)
 
     def restore_snapshot(self, settings: DbSettings) -> None:
@@ -345,23 +345,26 @@ class LmDbOptions:
         self.refresh_info()
         self._update()
 
-    def _stopping_problem(self) -> str:
-        """會讓這次翻譯停止的資料庫問題；沒有時回傳空字串。
+    def _database_warning(self) -> str:
+        """這次翻譯會遇到的資料庫問題；沒有時回傳空字串。
 
         翻譯一律以可寫方式開啟資料庫，所以不能這樣開啟時，關閉寫回也會停止；
-        只是不能寫入（來源優先序異常）時，關閉寫回仍可查詢。
+        只是不能寫入（來源優先序異常）時仍可查詢，到寫回譯文時才停止。
         """
         summary = self._summary or {}
         problem = summary.get("problem") or summary.get("open_problem")
-        if not problem and self._settings.write_back:
-            problem = summary.get("write_problem")
-        return str(problem or "")
+        if problem:
+            return f"資料庫目前無法使用，執行時會停止：{problem}"
+        problem = summary.get("write_problem")
+        if problem and self._settings.write_back:
+            return f"資料庫只能查詢，寫回譯文時會停止：{problem}"
+        return ""
 
     def refresh_info(self) -> None:
         if self._summary is None:
             text = "尚未建立 Mod 資料庫；啟用時仍會執行 LM，但資料庫查詢／寫回會略過。"
-        elif self._stopping_problem():
-            text = f"⚠ 資料庫無法使用：{self._stopping_problem()}"
+        elif self._database_warning():
+            text = f"⚠ {self._database_warning()}"
         else:
             text = (
                 f"資料庫 {self._summary['entries']:,} 條目（已翻譯 "

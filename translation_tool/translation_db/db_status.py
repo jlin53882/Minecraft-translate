@@ -173,21 +173,18 @@ def _is_our_database(backup: Path) -> bool:
         return False
 
 
-def quick_write_problem(conn: sqlite3.Connection, path: Path) -> str:
-    """不能寫入的原因，和實際寫入前的判定相同；清單內容由可寫開啟時完整核對。"""
-    return quick_open_problem(conn, path) or source_priority.refusal(
-        source_priority.read(conn)
-    )
+def quick_limits(conn: sqlite3.Connection, path: Path) -> tuple[str, str]:
+    """``(不能以可寫方式開啟的原因, 不能寫入的原因)``，沒有限制時是空字串；後者包含前者。
 
-
-def quick_open_problem(conn: sqlite3.Connection, path: Path) -> str:
-    """不能以可寫方式開啟的原因，只做介面執行緒可以負擔的檢查。
-
-    來源優先序異常不在內：那時仍可開啟讀取，也要能開啟才能重新套用優先序。
+    和實際開啟、寫入前的判定相同，只做介面執行緒可以負擔的檢查；清單內容由可寫開啟時完整核對。
+    沒有啟用庫內保護時，來源優先序異常仍可開啟：要能開啟才能重新套用優先序。
     """
-    problem = history_archive.refusal(conn) or entry_protection.refusal(
-        conn, contents=False
-    )
+    problem = _quick_open_problem(conn, path)
+    return problem, problem or source_priority.refusal(source_priority.read(conn))
+
+
+def _quick_open_problem(conn: sqlite3.Connection, path: Path) -> str:
+    problem = history_archive.refusal(conn) or entry_protection.quick_refusal(conn)
     if problem:
         return problem
     try:
@@ -207,8 +204,7 @@ __all__ = [
     "PROTECTION_UNKNOWN",
     "DatabaseStatus",
     "latest_backup",
-    "quick_open_problem",
-    "quick_write_problem",
+    "quick_limits",
     "read_status",
     "signature",
 ]
