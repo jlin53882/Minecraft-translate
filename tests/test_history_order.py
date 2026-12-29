@@ -175,6 +175,22 @@ def test_merged_history_is_ordered_by_time(db, tmp_path, survivor_is_newer):
     assert result.conflicts  # 合併後改過，不還原
 
 
+def test_merging_an_already_disordered_entry_sorts_it(db):
+    """保留的條目歷史已經是亂的（最舊的編號最大）：再合併時仍移出真正最舊的。"""
+    keep, drop = (guide(db, key, "Iron Gear") for key in (OLD, NEW))
+    save(db, keep, "二", "三", "四", "鐵", "一")
+    _sql(db, "UPDATE translation SET zh_tw='鐵' WHERE entry_id=?", keep)
+    save(db, drop, "鐵")
+    for day, text in enumerate("一二三四", 1):
+        _sql(db, "UPDATE history SET at=? WHERE new_zh_tw=?", f"2026-01-0{day}", text)
+    _sql(db, "UPDATE history SET at='2026-01-05' WHERE new_zh_tw='鐵'")
+    _sql(db, "UPDATE history SET at='2026-01-06' WHERE entry_id=?", drop)
+    _merge(db)
+    ((survivor,),) = db._q("SELECT id FROM entry")
+    assert survivor == keep
+    assert _live(db, survivor) == ["二", "三", "四", "鐵", "鐵"]
+
+
 def test_merge_and_revert_give_back_every_record(db):
     columns = (
         "at, batch, action, old_zh_tw, new_zh_tw, prev_revision, new_revision, note"

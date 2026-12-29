@@ -9,7 +9,6 @@
 from __future__ import annotations
 
 import hashlib
-import heapq
 import json
 import uuid
 from collections import Counter, defaultdict
@@ -682,17 +681,22 @@ class DuplicateCleanupMixin:
         歷史的先後與保留筆數都依編號判斷：保留的條目在併入的紀錄之後還有紀錄時，那些紀錄要一起
         換成更大的編號，否則較新的紀錄會被當成最舊的移出。整組一次排好，才能都用原編號比較。
         """
-        parts = [self._history_rows(i) for i in (survivor_id, *duplicate_ids)]
-        if not any(parts[1:]):
+        rows = [
+            row
+            for entry_id in (survivor_id, *duplicate_ids)
+            for row in self._history_rows(entry_id)
+        ]
+        if all(row["entry_id"] == survivor_id for row in rows):
             return
-        rows = [row for part in parts for row in part]
         ids = [row["id"] for row in rows]
         ranks = dict(zip(ids, write_ranks(rows, ids), strict=True))
-        # merge 保持各自原本的順序
-        ordered = list(
-            heapq.merge(*parts, key=lambda r: (r["at"], ranks[r["id"]], r["id"]))
+        ordered = sorted(rows, key=lambda r: (r["at"], ranks[r["id"]], r["id"]))
+        # 開頭編號已經遞增的保留條目紀錄不用換；保留的條目本身也可能是亂的
+        first = next(
+            i
+            for i, r in enumerate(ordered)
+            if r["entry_id"] != survivor_id or (i and r["id"] < ordered[i - 1]["id"])
         )
-        first = next(i for i, r in enumerate(ordered) if r["entry_id"] != survivor_id)
         last = self._conn.execute("SELECT MAX(id) FROM history").fetchone()[0]
         # 依原條目分開：備註只會指向同一個條目的記錄
         numbers: dict[int, dict[int, int]] = defaultdict(dict)
