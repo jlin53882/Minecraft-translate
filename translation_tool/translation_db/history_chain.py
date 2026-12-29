@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import re
 import sqlite3
-from collections.abc import Mapping
+from collections import defaultdict
+from collections.abc import Mapping, Sequence
+from typing import Any
 
 _REVERT_NOTE = re.compile(r"(?:批次)?還原(?:審核標記)? #(\d+)")
 _NUMBERED_NOTE = re.compile(r"((?:批次)?還原(?:審核標記)? #|回到歷史 #)(\d+)(.*)")
@@ -37,6 +39,31 @@ def unnumbered_note(note: str | None) -> str | None:
         return f"{match[1]}{match[3]}"
     match = _LOST_NOTE.fullmatch(note or "")
     return f"{match[1]}{match[2]}" if match else note
+
+
+def write_ranks(rows: Sequence[Mapping[str, Any]], numbers: Sequence[int]) -> list[int]:
+    """同一秒的歷史記錄用來比較先後的數值；``numbers`` 是各筆的歷史編號，不同秒的不可互比。
+
+    平常編號就是寫入的先後。清理還原或合併換過編號、編號被重用之後，會和全庫遞增、不會更改的
+    修訂序號矛盾，那一秒就改用修訂序號；清掉譯文的記錄沒有新序號，排在它清掉的那次寫入之後。
+    """
+    seconds: dict[str, list[int]] = defaultdict(list)
+    for index, row in enumerate(rows):
+        seconds[row["at"]].append(index)
+    ranks = list(numbers)
+    for indexes in seconds.values():
+        indexes.sort(key=lambda index: numbers[index])
+        written = [
+            revision
+            for index in indexes
+            if (revision := rows[index]["new_revision"]) is not None
+        ]
+        if written == sorted(written):
+            continue
+        for index in indexes:
+            new, previous = rows[index]["new_revision"], rows[index]["prev_revision"]
+            ranks[index] = 2 * (previous or 0) + 1 if new is None else 2 * new
+    return ranks
 
 
 def is_state_after(

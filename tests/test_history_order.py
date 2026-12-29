@@ -443,3 +443,87 @@ def test_unrelated_later_merge_does_not_settle_an_old_one(archived):
 def _table(db, table, column, value):
     cursor = db._conn.execute(f"SELECT * FROM {table} WHERE {column}=?", (value,))
     return [c[0] for c in cursor.description], [list(row) for row in cursor]
+
+
+def test_note_stays_within_its_own_entry_when_merging(db):
+    """已移出的還原目標，編號後來被另一個別名重用：合併時不能改指那一筆。"""
+    keep, drop = (guide(db, key, "Iron Gear") for key in (OLD, NEW))
+    save(db, drop, "乙1", "鐵齒輪")
+    db.review_manual(drop, expected_zh_tw="鐵齒輪", actor="甲", propagate=False)
+    numbers = _live(db, drop, "id")
+    snapshot = _table(db, "history", "entry_id", drop)
+    _sql(db, "DELETE FROM history WHERE entry_id=?", drop)
+    save(db, keep, "甲1", "甲2", "甲3")
+    assert _live(db, keep, "id") == numbers  # 重用同一組編號
+    db.revert(numbers[-1])
+    save(db, keep, "甲4", "甲5", "甲6", "鐵齒輪")
+    assert not set(numbers) & set(_live(db, keep, "id"))
+    db._conn.executemany(
+        f"INSERT INTO history ({','.join(snapshot[0])}) "
+        f"VALUES ({','.join('?' * len(snapshot[0]))})",
+        snapshot[1],
+    )
+    db._conn.commit()
+    _sql(db, "UPDATE history SET at='2026-01-01' WHERE entry_id=?", drop)
+    _merge(db)
+    notes = [n for (n,) in db._q("SELECT note FROM history") if n]
+    assert notes == [f"還原 #（原編號 {numbers[-1]}，記錄已移出）"]
+
+
+def test_merge_after_a_renumbering_restore_uses_the_real_order(db, tmp_path):
+    """兩個別名同一秒交錯寫入，清理還原後只有一個換了編號：合併仍移出真正最舊的。"""
+    first, second = (guide(db, key, LICENSE) for key in (OLD, NEW))
+    for entry_id, text in (
+        *((first, "甲1"), (second, "乙1"), (first, "甲2"), (second, "乙2")),
+        *((first, "鐵"), (second, "鐵")),
+    ):
+        save(db, entry_id, text)
+    _sql(db, "UPDATE history SET at=?", LATER)
+    batch = clean(db, tmp_path / "r.json")
+    save(db, guide(db, "other.md#0", "Else"), "占用")
+    db.revert_cleanup(batch)
+    _merge(db)
+    survivor = db._one("SELECT id FROM entry WHERE key<>'other.md#0'")[0]
+    assert _live(db, survivor) == ["乙1", "甲2", "乙2", "鐵", "鐵"]
+
+
+def test_full_history_order_survives_reused_numbers(archived, tmp_path):
+    """兩個別名先後清理、重用同一組編號，還原再合併：完整歷史仍依真正的先後。"""
+    db = archived
+    batches = []
+    for key, texts in ((OLD, ("甲1", "鐵")), (NEW, ("乙1", "鐵"))):
+        save(db, guide(db, key, LICENSE), *texts)
+        _sql(db, "UPDATE history SET at=?", LATER)
+        batches.append(clean(db, tmp_path / f"{len(batches)}.json"))
+    assert db._q("SELECT history_id FROM history_archive ORDER BY archive_id") == [
+        *((1,), (2,), (1,), (2,))
+    ]
+    for batch in batches:
+        db.revert_cleanup(batch)
+    _merge(db)
+    ((survivor,),) = db._q("SELECT id FROM entry")
+    assert _live(db, survivor) == ["甲1", "鐵", "乙1", "鐵"]
+    shown = [e for e in events(db, survivor) if "舊條目" not in e.view_only]
+    assert [e.raw["new_zh_tw"] for e in shown] == ["鐵", "乙1", "鐵", "甲1"]
+    for merge_copies in (True, False):
+        found = events(db, survivor, merge_copies=merge_copies)
+        revisions = [e.raw["new_revision"] for e in found if e.table == "history"]
+        assert revisions == sorted(revisions, reverse=True)
+
+
+def test_two_cleaned_entries_do_not_share_note_numbers(db, tmp_path):
+    """同一批清理的兩個條目：一個的還原目標已移出，編號不能對到另一個條目的紀錄。"""
+    first = guide(db, "g/a.md#0", LICENSE)
+    save(db, first, "一", "二", "三")
+    lost = _live(db, first, "id")[-1]
+    db.revert(lost)
+    save(db, first, "四", "五", "六", "七")
+    second = guide(db, "g/b.md#0", LICENSE)
+    save(db, second, "八")
+    _sql(db, "UPDATE history SET id=? WHERE entry_id=?", lost, second)
+    batch = clean(db, tmp_path / "r.json")
+    other = guide(db, "other.md#0", "Else")
+    save(db, other, *"占用編號到全部都有")
+    db.revert_cleanup(batch)
+    notes = _live(db, _id_of(db, "g/a.md#0"), "note")
+    assert f"還原 #（原編號 {lost}，記錄已移出）" in notes

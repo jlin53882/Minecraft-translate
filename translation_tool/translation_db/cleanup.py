@@ -1186,16 +1186,20 @@ class CleanupMixin:
             if progress is not None:
                 progress.tick()
         names = [c for c in columns if c != "id"]
+        by_owner: dict[int, dict[int, int]] = defaultdict(dict)
         for values in moved:
             if is_history:
                 values = list(values)
-                values[note] = renumber_note(values[note], mapping)
+                numbers = by_owner[values[owner]]
+                values[note] = renumber_note(values[note], numbers)
             rest = [v for c, v in zip(columns, values, strict=True) if c != "id"]
             cursor = self._conn.execute(
                 f"INSERT INTO {table} ({','.join(names)}) VALUES ({_marks(len(names))})",
                 tuple(rest),
             )
             mapping[int(values[id_index])] = int(cursor.lastrowid)
+            if is_history:  # 備註只會指向同一個條目的記錄
+                numbers[int(values[id_index])] = int(cursor.lastrowid)
             if progress is not None:
                 progress.tick()
         return mapping

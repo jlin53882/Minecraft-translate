@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
-from translation_tool.translation_db.history_chain import renumber_note
+from translation_tool.translation_db.history_chain import renumber_note, write_ranks
 from translation_tool.translation_db.history_retention import prune_history_for_entries
 from translation_tool.translation_db.identity import canonical_entry_key
 from translation_tool.translation_db.operation_progress import (
@@ -685,15 +685,23 @@ class DuplicateCleanupMixin:
         parts = [self._history_rows(i) for i in (survivor_id, *duplicate_ids)]
         if not any(parts[1:]):
             return
-        # merge 保持各自原本的順序；同一秒的依全庫遞增的原編號
-        ordered = list(heapq.merge(*parts, key=lambda row: (row["at"], row["id"])))
+        rows = [row for part in parts for row in part]
+        ids = [row["id"] for row in rows]
+        ranks = dict(zip(ids, write_ranks(rows, ids), strict=True))
+        # merge 保持各自原本的順序
+        ordered = list(
+            heapq.merge(*parts, key=lambda r: (r["at"], ranks[r["id"]], r["id"]))
+        )
         first = next(i for i, r in enumerate(ordered) if r["entry_id"] != survivor_id)
         last = self._conn.execute("SELECT MAX(id) FROM history").fetchone()[0]
-        numbers = {row["id"]: row["id"] for row in ordered[:first]}
+        # 依原條目分開：備註只會指向同一個條目的記錄
+        numbers: dict[int, dict[int, int]] = defaultdict(dict)
+        for row in ordered[:first]:
+            numbers[survivor_id][row["id"]] = row["id"]
         for number, row in enumerate(ordered[first:], last + 1):
             old = row["id"]
-            note = renumber_note(row["note"], numbers)
-            numbers[old] = number
+            note = renumber_note(row["note"], numbers[row["entry_id"]])
+            numbers[row["entry_id"]][old] = number
             if row["entry_id"] == survivor_id:
                 self._conn.execute(
                     "UPDATE history SET id=?, note=? WHERE id=?", (number, note, old)
