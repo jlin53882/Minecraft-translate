@@ -165,6 +165,7 @@ View 不自行判斷格式，一律透過 `app/services_impl/moddb_format_diff_s
 - 條目校對與其他原文編輯區的 `MinecraftTextPreview.render` 以該列的 `kind` 與原文呼叫 `ampersand_formatting`（`app/services_impl/minecraft_format_service.py`），再交給 `mc_text_spans`。
 - `editor_drafts`：`EditorDraftStore` 保存未寫入的編輯框內容，`mark_saved` 讓剛寫入但未生效（來源優先序）的文字不被當成草稿；`editor_target_label` 決定譯文面板標題。
 - `machine_drafts`：機翻待確認清單與預填。`EntriesPanel.drafts` 的每一筆是 `MachineDraft`（`app/services_impl/moddb_translate_drafts.py`），清單以編號列出，但預填、移出清單與通知機翻頁都以草稿自己記的身分核對。目前條目適用的草稿放在 `EntriesPanel._prefill`，`remember_editor` 用它分辨沒動過的預填與人工輸入。
+- `machine_draft_dialog`：未寫入 AI 譯文的唯讀清單，由 `result_inspector` 開啟，只讀草稿、不查資料庫。
 - `EntriesPanel.apply_refresh_snapshot` 在目前條目的資料列改變時重建編輯區，讓輸入框、診斷、高亮與預覽對應同一份資料。
 
 `AdvancedFilters` 的 `sort_by` 由排序下拉值與方向狀態組合：`default`／`default_desc` 與各日期排序的 `*_newest`／`*_oldest`；日期欄位由 `picked_date` 轉成本地日期，日期條件在「時間依據」為不限時間時會自動改用條目匯入時間。。清單因日期範圍而為空時，`EntriesPanel._render_list` 呼叫 `AdvancedFilters.no_data_hint_text`：由 `TranslationDB.time_data_range` 查出該時間依據實際最早／最晚時間，顯示在空狀態並彈出提示。查詢以 `run_read` 在背景執行，不佔用畫面執行緒；查詢期間空狀態顯示等待提示，結果回來後經 `EntriesPanel._on_no_data_hint` 重畫空清單，篩選條件在查詢期間改變或清單已有資料時結果被丟棄（`_hint_ticket` 與條件比對）。沒有背景排程的頁面同步查詢（`announce_no_data`）。

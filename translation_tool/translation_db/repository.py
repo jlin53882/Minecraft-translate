@@ -4744,11 +4744,10 @@ class TranslationDB(
         with self._tx() as conn:
             if identity is not None:
                 check_identity(conn, entry_id, identity, en_us)
-            if source_locale not in (
-                ANY_LOCALE,
-                self.source_locales_for_entries([entry_id])[entry_id],
-            ):
-                raise EntryIdentityChanged(LOCALE_CHANGED_MESSAGE)
+            if source_locale != ANY_LOCALE:
+                current = self.source_locales_for_entries([entry_id])[entry_id]
+                if current != source_locale:
+                    raise EntryIdentityChanged(LOCALE_CHANGED_MESSAGE)
             rows = self._same_content(conn, entry_id)
             ver_self = next((v for eid, v, *_ in rows if eid == entry_id), "")
             candidates = [row for row in rows if propagate or int(row[0]) == entry_id]

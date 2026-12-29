@@ -40,7 +40,8 @@ def prefill_notice(panel, entry: EntryRow) -> str:
     if panel._prefill is not None:
         return PREFILL_NOTICE
     return (
-        "這個編號的條目、原文或來源語系在機翻之後已經改變，當時的 AI 譯文不適用，沒有預填"
+        "這個編號的條目、原文或來源語系在機翻之後已經改變，當時的 AI 譯文不適用，沒有預填；"
+        "全文可在批次機翻頁「檢視」旁的清單查閱"
         f"（{draft.mod_id}／{draft.key}：{clip_text(draft.text, 200)}）"
     )
 

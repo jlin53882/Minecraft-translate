@@ -7,7 +7,9 @@ import flet as ft
 from app.services_impl.moddb_translate_drafts import MachineDraft
 from app.ui import kit
 from app.ui.design import C
+from app.ui.kit.inputs import BUTTON_HEIGHTS
 from app.ui.snack import show_snack
+from app.views.moddb.machine_draft_dialog import open_machine_drafts
 from app.views.moddb.repair_reviewer import open_repair_reviewer
 from app.views.moddb.source_text_label import source_text_name
 
@@ -68,6 +70,18 @@ class TranslationResultInspector:
             icon=ft.Icons.FILTER_ALT_OUTLINED,
             on_click=lambda _e: self.inspect(),
         )
+        self.list_button = ft.IconButton(
+            ft.Icons.LIST_ALT,
+            icon_size=18,
+            padding=0,  # 與「檢視」同高，不把統計卡標題列撐高
+            width=BUTTON_HEIGHTS["sm"],
+            height=BUTTON_HEIGHTS["sm"],
+            tooltip="查閱這次未寫入的全部 AI 譯文（含已不適用的）",
+            on_click=lambda _e: open_machine_drafts(
+                self._page, self._normal_entries.values()
+            ),
+        )
+        self.actions = ft.Row([self.button, self.list_button], spacing=0, tight=True)
         self._sync_button()
 
     def set_mode(self, mode: str, repair_condition: str) -> None:
@@ -125,9 +139,9 @@ class TranslationResultInspector:
             if self._mode == "repair"
             else "跳到條目校對，只看這次特殊字元不一致、未寫入的條目"
         )
-        self.button.visible = (
-            self._mode == "normal" and bool(self._normal_entries)
-        ) or (
+        listed = self._mode == "normal" and bool(self._normal_entries)
+        self.list_button.visible = listed
+        self.button.visible = listed or (
             self._mode == "repair"
             and self._repair_condition == "quality_mismatch"
             and bool(self._repair_entries or self._repair_reviewable_count)

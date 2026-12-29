@@ -269,7 +269,7 @@ class TranslatePanel(ft.Column):
             icon=ft.Icons.WARNING_AMBER,
             tone="gold",
             expand=1,
-            action=self.view_flagged_btn,
+            action=self.result_inspector.actions,
             head_height=STAT_HEAD_HEIGHT,
         )
         self.stat_remaining = kit.stat_card(

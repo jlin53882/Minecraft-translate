@@ -8,6 +8,7 @@ from contextlib import closing
 from dataclasses import replace
 from types import SimpleNamespace
 
+import flet as ft
 import pytest
 
 from app.services_impl import (
@@ -16,6 +17,7 @@ from app.services_impl import (
     moddb_translate_service,
     pack_pipeline_service,
 )
+from app.services_impl.moddb_translate_drafts import MachineDraft
 from app.services_impl.moddb_translate_service import (
     TranslateOptions,
     run_moddb_translate_service,
@@ -26,6 +28,7 @@ from app.views import moddb_view
 from app.views.moddb import entry_writes, translate_panel
 from app.views.moddb.entries_panel import EntriesPanel
 from app.views.moddb.entry_filters import refresh_entry_filter
+from app.views.moddb.machine_draft_dialog import open_machine_drafts
 from app.views.moddb.machine_drafts import FOREIGN_DRAFTS_NOTICE, PREFILL_NOTICE
 from tests.conftest import mock_filepicker, mock_page
 from tests.test_moddb_translate import _skeleton_one_per_batch
@@ -529,3 +532,82 @@ def test_manual_text_equal_to_a_fallback_value_is_still_manual(
     assert screen.panel._editor_drafts.get(screen.panel.selected) == typed
     screen.panel._reset_input()
     assert screen.panel._editor_drafts.get(screen.panel.selected) is None
+
+
+@pytest.mark.parametrize("changed", [{"key": KEPT}, {"en_us": "Steel Casing"}])
+def test_prefill_of_another_entry_is_not_saved(screen, monkeypatch, changed):
+    """編輯框還留著別筆的預填、選取卻已經換掉時，不能把譯文寫進目前的條目。"""
+    screen.show(_translate(screen.db, monkeypatch))
+    screen.select(TARGET)
+    screen.panel._prefill = replace(screen.panel._prefill, **changed)
+    screen.save()
+    assert screen.db._one("SELECT COUNT(*) FROM translation")[0] == 0
+    assert "另一個條目" in screen.notice and screen.text == DRAFT
+
+
+def test_background_switch_keeps_the_old_prefill_out_of_the_new_entry(
+    view, monkeypatch
+):
+    entries = _open_draft(view, monkeypatch)
+    number = next(r.id for r in entries.rows if r.key == KEPT)
+    seen = []
+    render = entries._render_list
+
+    def saving_during_reload(**kwargs):
+        if entries.selected is not None and entries.selected.key == KEPT:
+            seen.append(entries.tw_field.value)
+            for _ in range(2):
+                entry_writes.save_entry(entries)
+        render(**kwargs)
+
+    monkeypatch.setattr(entries, "_render_list", saving_during_reload)
+    snapshot = {"rows": entries.rows, "total": entries.total, "filter_only": True}
+    with closing(TranslationDB(view.path)) as db:
+        entries.apply_refresh_snapshot({**snapshot, "detail": db.entry_detail(number)})
+        _settle(view)
+        assert seen == [DRAFT]
+        assert db._one("SELECT COUNT(*) FROM translation")[0] == 0
+
+
+def _dialog_text(control) -> str:
+    parts = [getattr(control, "value", None) or ""]
+    for name in ("content", "controls"):
+        child = getattr(control, name, None)
+        for item in child if isinstance(child, list) else [child]:
+            if isinstance(item, ft.Control):
+                parts.append(_dialog_text(item))
+    return "\n".join(str(p) for p in parts)
+
+
+def test_every_unwritten_draft_stays_readable_in_full(screen, monkeypatch):
+    """條目刪除、已有譯文、超過 200 字、同組條目失效：都能查閱當時的完整譯文。"""
+    drafts = _translate(screen.db, monkeypatch)["flagged_entries"]
+    long = "很長的譯文" * 80
+    drafts = {
+        n: replace(d, text=f"{d.key}{long}結尾", key=d.key) for n, d in drafts.items()
+    }
+    panel = translate_panel.TranslatePanel(mock_page(), lambda: None)
+    inspector = panel.result_inspector
+    assert inspector.list_button.visible is False
+    panel._apply_summary({"flagged": 2, "flagged_entries": drafts})
+    assert inspector.list_button.visible is True
+    with screen.db._conn:
+        screen.db._conn.execute("DELETE FROM entry WHERE key=?", (TARGET,))
+    shown = []
+    panel._page.show_dialog = shown.append
+    inspector.list_button.on_click(None)
+    text = _dialog_text(shown[0].content)
+    for key in (KEPT, TARGET):
+        assert f"{key}{long}結尾" in text
+    assert "Infused Alloy" in text
+
+
+def test_draft_list_draws_one_page_at_a_time(monkeypatch):
+    draft = MachineDraft("譯文", "db", KIND_LANG, VERSION, "foo", "k", "Text")
+    page, shown = mock_page(), []
+    page.show_dialog = shown.append
+    open_machine_drafts(page, [replace(draft, key=f"k{n}") for n in range(120)])
+    _note, cards, pager = shown[0].content.content.controls
+    assert len(cards.controls) == 50
+    pager.goto(3)
+    assert len(cards.controls) == 20 and "k119" in _dialog_text(cards)

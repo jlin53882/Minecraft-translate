@@ -34,6 +34,10 @@ ACTOR = "使用者"
 DATABASE_CHANGED_MESSAGE = (
     "資料庫已經換成另一個檔案，沒有儲存；輸入內容仍保留在這裡，請重新整理後再確認。"
 )
+OTHER_ENTRY_DRAFT_MESSAGE = (
+    "輸入框裡預填的機翻譯文屬於另一個條目或另一段原文，沒有儲存；"
+    "輸入內容仍保留在這裡，請重新選取這個條目後再處理。"
+)
 
 
 def run_write(
@@ -182,16 +186,18 @@ def save_entry(panel) -> None:
     if entry is None or db is None or not text or panel._save_running:
         return
     identity, machine = panel._database_identity(db), panel._prefill
-    if panel._db_identity not in (None, identity) or (
-        machine is not None and not is_from(machine, identity)
-    ):
-        # 內容相同的另一份資料庫有一樣的編號與原文，條目身分看不出差別
-        panel.saved_text.value = DATABASE_CHANGED_MESSAGE
-        update_regions(panel.saved_text)
-        return
-    warning = panel._editor_drafts.take_source_warning(entry, text) or needs_format_ack(
-        panel, entry, text
+    # 內容相同的另一份資料庫有一樣的編號與原文，條目身分看不出差別
+    same_database = panel._db_identity in (None, identity) and (
+        machine is None or is_from(machine, identity)
     )
+    if not same_database:
+        warning = DATABASE_CHANGED_MESSAGE
+    elif machine is not None and not machine.fits(entry):
+        warning = OTHER_ENTRY_DRAFT_MESSAGE
+    else:
+        warning = panel._editor_drafts.take_source_warning(
+            entry, text
+        ) or needs_format_ack(panel, entry, text)
     if warning:
         panel.saved_text.value = warning
         update_regions(panel.saved_text)
