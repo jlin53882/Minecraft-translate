@@ -1414,6 +1414,12 @@ def _chatgpt_retryable_error(error) -> bool:
     } or error_type in {"rate_limit_error", "service_unavailable_error"}
 
 
+def _is_tls_error(error: BaseException) -> bool:
+    """憑證或 TLS 錯誤；ChatGPT 用戶端會包成 ``network_error``，原例外留在 ``__cause__``。"""
+    tls = requests.exceptions.SSLError
+    return isinstance(error, tls) or isinstance(error.__cause__, tls)
+
+
 def _handle_chatgpt_api_error(
     runtime: _BatchRuntime,
     error,
@@ -1427,8 +1433,7 @@ def _handle_chatgpt_api_error(
     if not _chatgpt_retryable_error(error):
         raise RuntimeError(_chatgpt_api_error_message(error)) from error
     if runtime.chatgpt_retry_count >= CHATGPT_MAX_RETRIES:
-        if runtime.active_batch_resent:
-            runtime.chatgpt_retry_count = 0
+        if runtime.active_batch_resent and not _is_tls_error(error):
             log_warning("[ChatGPT] 重送的批次重試後仍失敗，保留原文並繼續")
             return BatchAction.SHRINK_BATCH
         raise RuntimeError(
@@ -1791,7 +1796,7 @@ def _handle_batch_error(
     if (
         error_kind == "connection_error"
         and runtime.active_batch_resent
-        and not isinstance(error, requests.exceptions.SSLError)
+        and not _is_tls_error(error)
     ):
         log_warning("[connection_error] 重送的批次連線失敗，保留原文並繼續")
         return BatchAction.SHRINK_BATCH
@@ -2981,6 +2986,7 @@ def _apply_batch_shrink(
         item_count = len(round_data.current_batch)
         runtime.remaining_items = runtime.remaining_items[item_count:]
         runtime.remaining_item_ids = runtime.remaining_item_ids[item_count:]
+        runtime.chatgpt_retry_count = 0  # 重試次數屬於放棄的這一批，不留給下一批
         runtime.batch_size = min(
             len(runtime.remaining_items),
             MIN_LANG_BATCH_SIZE if runtime.batch_profile == "lang" else min_size,

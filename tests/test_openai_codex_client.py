@@ -1598,3 +1598,105 @@ def test_abort_stream_does_not_block_when_socket_unavailable():
     assert time.monotonic() - started < 1
     release.set()
     assert closed.wait(2)
+
+
+def _run_two_chatgpt_batches(monkeypatch, replies):
+    """40 筆分兩批走真正的用戶端與批次狀態機；``replies`` 用完後一律正常回覆。"""
+    from translation_tool.core import lm_translator_main as main
+
+    sizes: list[int] = []
+    config = {
+        "lm_translator": {
+            "provider": "chatgpt",
+            "chatgpt_model": "gpt-resend-test",
+            "chatgpt_model_profile_id": "p",
+            "initial_batch_size_lang": 20,
+            "min_batch_size": 20,
+            "rpm_cooldown_sec": 0,
+            "request_interval_sec": 0,
+        }
+    }
+    monkeypatch.setattr(main, "load_config", lambda: config)
+    monkeypatch.setattr(main, "get_translation_provider", lambda: "chatgpt")
+    monkeypatch.setattr(main, "validate_translation_credentials", lambda: None)
+    monkeypatch.setattr(
+        main, "chatgpt_account_status", lambda: {"active_profile_id": "p"}
+    )
+    monkeypatch.setattr(main, "interruptible_sleep", lambda *_: None)
+    monkeypatch.setattr(client, "get_chatgpt_access_token", lambda **_k: "t")
+
+    def post(_url, **kwargs):
+        text = kwargs["json"]["input"][-1]["content"]
+        ids = [item["id"] for item in json.loads(text)["items"]]
+        sizes.append(len(ids))
+        reply = replies.pop(0) if replies else None
+        if isinstance(reply, Exception):
+            raise reply
+        if reply is None:
+            reply = json.dumps(
+                {"items": [{"id": i, "value": f"銅篩 {i}"} for i in ids]}
+            )
+        return _FakeStreamResponse(
+            [
+                {"type": "response.output_text.delta", "delta": reply},
+                {
+                    "type": "response.completed",
+                    "response": {"status": "completed", "usage": {}},
+                },
+            ]
+        )
+
+    monkeypatch.setattr(client.requests, "post", post)
+    items = [
+        {"path": f"k{i}", "text": f"Copper Sieve {i}", "cache_type": "lang"}
+        for i in range(40)
+    ]
+    return sizes, lambda: main.translate_batch_smart(items, 40)
+
+
+@pytest.mark.parametrize("next_batch_error", [False, True])
+def test_resent_batch_is_given_up_when_the_connection_stays_down(
+    monkeypatch, next_batch_error
+):
+    """重送時一直斷線只放棄這一批；下一批有自己的重試次數。"""
+    down = [requests.ConnectionError("連線中斷") for _ in range(4)]
+    extra = [requests.ConnectionError("連線中斷")] if next_batch_error else []
+    sizes, run = _run_two_chatgpt_batches(monkeypatch, ['{"items":[]}', *down, *extra])
+
+    results, status = run()
+
+    assert status == "AUTO"
+    assert sizes == [20] * (6 + len(extra))
+    assert [bool(r.get("_untranslated")) for r in results] == [True] * 20 + [False] * 20
+
+
+def test_blank_reply_after_retries_does_not_use_up_the_next_batch(monkeypatch):
+    """重送期間暫時斷線又收到空白回覆：放棄這一批後，下一批仍可重試。"""
+    down = [requests.ConnectionError("連線中斷") for _ in range(3)]
+    replies = ['{"items":[]}', *down, " ", requests.ConnectionError("連線中斷")]
+    _sizes, run = _run_two_chatgpt_batches(monkeypatch, replies)
+
+    results, status = run()
+
+    assert status == "AUTO"
+    assert [bool(r.get("_untranslated")) for r in results] == [True] * 20 + [False] * 20
+
+
+@pytest.mark.parametrize(
+    "replies",
+    [
+        ['{"items":[]}', *[requests.exceptions.SSLError("憑證錯誤")] * 4],
+        [requests.ConnectionError("連線中斷")] * 4,
+    ],
+    ids=["重送時憑證錯誤", "沒有重送時斷線"],
+)
+def test_certificate_errors_and_first_send_failures_still_stop_the_job(
+    monkeypatch, replies
+):
+    count = len(replies)
+    sizes, run = _run_two_chatgpt_batches(monkeypatch, list(replies))
+
+    with pytest.raises(RuntimeError, match="重試上限"):
+        run()
+
+    assert sizes == [20] * count

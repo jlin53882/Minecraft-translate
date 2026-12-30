@@ -350,24 +350,6 @@ def test_connection_failure_without_a_resend_still_stops_the_job(gemini, monkeyp
     assert translate_batch_smart(_items(13), 13) == ([], "FAILED")
 
 
-@pytest.mark.parametrize("resent", [True, False])
-def test_chatgpt_retry_limit_only_gives_up_a_resent_batch(resent):
-    from translation_tool.core import lm_translator_main as main
-    from translation_tool.core.openai_codex_client import ChatGPTAPIError
-
-    runtime = SimpleNamespace(
-        chatgpt_retry_count=main.CHATGPT_MAX_RETRIES, active_batch_resent=resent
-    )
-    error = ChatGPTAPIError("network_error", "連線中斷")
-    if resent:
-        action = main._handle_chatgpt_api_error(runtime, error)
-        assert action is main.BatchAction.SHRINK_BATCH
-        assert runtime.chatgpt_retry_count == 0
-    else:
-        with pytest.raises(RuntimeError, match="重試上限"):
-            main._handle_chatgpt_api_error(runtime, error)
-
-
 def test_short_rate_limit_after_a_resend_still_recovers(gemini, monkeypatch):
     replies = ['{"items":[]}', (429, b'{"error":{"message":"RPM limit"}}'), "ok"]
     calls: list[int] = []
