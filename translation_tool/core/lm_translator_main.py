@@ -111,6 +111,8 @@ CHATGPT_MAX_RETRIES = 3
 RATE_LIMIT_DEFAULT_WAIT_SEC = 10
 # 429 回應無法解析時，連續保守重試同一把 key 的次數；超過才當成該 key 受限並輪替。
 UNPARSED_RATE_LIMIT_MAX_RETRIES = 3
+# 原批次重送之後，同一批再因限流或連線錯誤重試的輪數上限
+CONTRACT_RESEND_MAX_RETRY_ROUNDS = 5
 _EXPLICIT_QUOTA_MESSAGE_MARKERS = (
     "QUOTA EXCEEDED",
     "QUOTA EXHAUSTED",
@@ -690,6 +692,10 @@ class _BatchRuntime:
     pending_contract_event: dict | None = None
     # 已在最小批次重送過一次的批次開頭 id；同一批不會重送第二次。
     contract_retry_head: str | None = None
+    # 重送之後又因限流或連線錯誤重試的輪數；有上限，持續不順時保留原文而不是一直重送
+    contract_retry_rounds: int = 0
+    # 回報過輸出 token 用盡的批次（第一筆 id, 筆數）；縮小或前進之後就不再相符
+    output_limited_batch: tuple[str, int] | None = None
     event_callback: object | None = None
     provider_attempts: int = 0
     remaining_item_ids: list[str] = field(default_factory=list)
@@ -1300,7 +1306,6 @@ def gemini_503_wait_sec(retry_index: int, retry_after: float | None) -> float:
 
 def _reset_gemini_503_retry_state(runtime: _BatchRuntime) -> None:
     runtime.gemini_503_retry_count = 0
-    runtime.unparsed_rate_limit_count = 0
     runtime.gemini_503_attempted_models.clear()
 
 
@@ -1308,6 +1313,7 @@ def _reset_provider_retry_state_after_success(runtime: _BatchRuntime) -> None:
     if runtime.provider == "chatgpt":
         runtime.chatgpt_retry_count = 0
     elif runtime.provider == "gemini":
+        runtime.unparsed_rate_limit_count = 0
         _reset_gemini_503_retry_state(runtime)
 
 
@@ -2705,7 +2711,7 @@ def _perform_provider_request(
 
 
 def _empty_reply_outcome(
-    runtime: _BatchRuntime, round_data: _BatchRound, resend: bool
+    runtime: _BatchRuntime, round_data: _BatchRound
 ) -> _BatchRoundOutcome:
     """所有模型都試過、其中有模型正常結束卻沒有任何文字：和沒有 JSON 一樣視為回覆格式不符。"""
     detail = "empty response"
@@ -2714,7 +2720,7 @@ def _empty_reply_outcome(
     return _BatchRoundOutcome(
         BatchAction.SHRINK_BATCH,
         fallback_reason="response_contract",
-        contract_resend=resend,
+        contract_resend=True,
     )
 
 
@@ -2730,7 +2736,6 @@ def _attempt_batch(
     pinned_round = runtime.pinned_model_index is not None
     skipped_by_quota: set[int] = set()
     empty_reply = False
-    output_limited = False  # 這一輪有任何模型回報輸出 token 用盡：同一批不原樣重送
     for model_index in model_indices:
         raise_if_cancelled()
         if model_index in runtime.missing_models:
@@ -2757,7 +2762,8 @@ def _attempt_batch(
                 )
             )
             finish_reason = api_meta.get("finish_reason")
-            output_limited |= finish_reason == "MAX_TOKENS"
+            if finish_reason == "MAX_TOKENS":
+                runtime.output_limited_batch = _batch_identity(runtime, round_data)
             if not raw_text:
                 empty_reply |= finish_reason != "MAX_TOKENS"
                 _abandon_model(runtime, quota, model_index, model_indices, pinned_round)
@@ -2780,7 +2786,7 @@ def _attempt_batch(
                     fallback_reason=_truncation_fallback_reason(
                         runtime, round_data, finish_reason
                     ),
-                    contract_resend=not output_limited,
+                    contract_resend=True,
                 )
 
             result, missing = _merge_batch_response(
@@ -2803,7 +2809,7 @@ def _attempt_batch(
                     BatchAction.SHRINK_BATCH,
                     learned_budget=True,
                     fallback_reason="response_contract",
-                    contract_resend=not output_limited,
+                    contract_resend=True,
                 )
             return _finish_successful_batch(
                 runtime,
@@ -2844,7 +2850,7 @@ def _attempt_batch(
     # Model pool exhausted: the outer loop must shrink/skip this prefix,
     # rather than treating the exhausted pool as an endless next-model retry.
     if empty_reply:
-        return _empty_reply_outcome(runtime, round_data, not output_limited)
+        return _empty_reply_outcome(runtime, round_data)
     return _BatchRoundOutcome(BatchAction.SHRINK_BATCH)
 
 
@@ -2863,19 +2869,39 @@ def _batch_shrink_factor(lm_cfg: dict) -> float:
         raise RuntimeError(f"❌ {error}") from error
 
 
+def _batch_identity(runtime: _BatchRuntime, round_data: _BatchRound) -> tuple[str, int]:
+    """辨識同一批內容：第一筆的 id 與筆數；縮小或前進之後就不同。"""
+    return runtime.remaining_item_ids[0], len(round_data.current_batch)
+
+
 def _claim_contract_resend(
-    runtime: _BatchRuntime, outcome: _BatchRoundOutcome, size: int
+    runtime: _BatchRuntime, round_data: _BatchRound, outcome: _BatchRoundOutcome
 ) -> bool:
     """不能再縮小的批次因回覆格式不符失敗時，取得唯一一次原批次重送的機會。
 
     直接放棄會連同已答對的項目一起留下原文；漏答、id 錯誤或 JSON 不完整多半重送就會恢復。
+    這一批只要有模型回報過輸出 token 用盡就不重送，原樣再送只會得到同樣的結果。
     """
-    head = runtime.remaining_item_ids[0]
-    if not outcome.contract_resend or runtime.contract_retry_head == head:
+    identity = _batch_identity(runtime, round_data)
+    head, size = identity
+    if (
+        not outcome.contract_resend
+        or runtime.contract_retry_head == head
+        or runtime.output_limited_batch == identity
+    ):
         return False
     runtime.contract_retry_head = head
+    runtime.contract_retry_rounds = 0
     log_warning(f"[↻] 回覆格式不符且批次已是最小（{size} 筆），原批次重送一次")
     return True
+
+
+def _contract_resend_exhausted(runtime: _BatchRuntime) -> bool:
+    """重送過的批次又要因限流或連線錯誤重試時計一輪；超過上限就不再重試。"""
+    if runtime.contract_retry_head != runtime.remaining_item_ids[0]:
+        return False
+    runtime.contract_retry_rounds += 1
+    return runtime.contract_retry_rounds > CONTRACT_RESEND_MAX_RETRY_ROUNDS
 
 
 def _apply_batch_shrink(
@@ -2908,7 +2934,7 @@ def _apply_batch_shrink(
         new_size = min_size if basis > min_size else 0
 
     at_limit = new_size <= 0 or new_size == basis
-    if at_limit and _claim_contract_resend(runtime, outcome, basis):
+    if at_limit and _claim_contract_resend(runtime, round_data, outcome):
         interruptible_sleep(runtime.batch_interval_sec)
         return
 
@@ -2965,7 +2991,11 @@ def _run_batch_state_machine(
                 BatchAction.ROTATE_KEY,
                 BatchAction.NEXT_MODEL,
             }:
-                continue
+                if not _contract_resend_exhausted(runtime):
+                    continue
+                outcome = _BatchRoundOutcome(
+                    BatchAction.SHRINK_BATCH, fallback_reason="response_contract"
+                )
             if outcome.action is BatchAction.EXHAUSTED:
                 return None, "ALL_KEYS_EXHAUSTED"
             if outcome.action is BatchAction.FAIL:

@@ -204,6 +204,98 @@ def test_blank_reply_does_not_restart_the_rate_limit_retry_budget(
     assert status == "ALL_KEYS_EXHAUSTED"
 
 
+def _http_error(status: int, body: bytes) -> requests.HTTPError:
+    response = requests.Response()
+    response.status_code = status
+    response._content = body
+    return requests.HTTPError(str(status), response=response)
+
+
+@pytest.mark.parametrize(
+    ("first", "later", "second", "status", "calls"),
+    [
+        # 可解析的 RPM 限流沒有自己的次數上限，由重送後的輪數上限收尾
+        ('{"items":[]}', " ", (429, b'{"error":{"message":"RPM limit"}}'), "AUTO", 13),
+        # 一般 503 不清空另一個模型的 429 次數，仍會用完重試
+        ('{"items":[]}', (503, b"{}"), (429, b"{}"), "ALL_KEYS_EXHAUSTED", 9),
+    ],
+)
+def test_resent_batch_always_ends_when_providers_stay_limited(
+    gemini, monkeypatch, first, later, second, status, calls
+):
+    gemini.config["lm_translator"]["models"] = {
+        "a": {"enabled": True},
+        "b": {"enabled": True},
+    }
+    asked: list[str] = []
+
+    def fake(*, model_name, meta_out=None, **_kw):
+        asked.append(model_name)
+        assert len(asked) <= 40, "同一批沒有停止重送"
+        reply = first if len(asked) == 1 else later if model_name == "a" else second
+        if isinstance(reply, tuple):
+            raise _http_error(*reply)
+        meta_out.update(finish_reason="STOP")
+        return reply
+
+    monkeypatch.setattr(GEMINI, fake)
+
+    results, final = translate_batch_smart(_items(13), 13)
+
+    assert (final, len(asked)) == (status, calls)
+    if final == "AUTO":
+        assert [r["_untranslated"] for r in results] == [True] * 13
+
+
+def test_output_limit_is_remembered_across_a_rate_limit_retry(gemini, monkeypatch):
+    """A 輸出用盡、B 被限流後重新開始：同一批仍算遇過輸出上限，不原樣重送。"""
+    gemini.config["lm_translator"]["models"] = {
+        "a": {"enabled": True},
+        "b": {"enabled": True},
+    }
+    replies = [("MAX_TOKENS", " "), None, ("STOP", '{"items":[]}')]
+    asked: list[str] = []
+
+    def fake(*, model_name, meta_out=None, **_kw):
+        reply = replies[len(asked)]
+        asked.append(model_name)
+        if reply is None:
+            raise _http_error(429, b"{}")
+        meta_out.update(finish_reason=reply[0])
+        return reply[1]
+
+    monkeypatch.setattr(GEMINI, fake)
+
+    results, _status = translate_batch_smart(_items(13), 13)
+
+    assert asked == ["a", "b", "a"]
+    assert all(r["_untranslated"] for r in results)
+
+
+def test_short_rate_limit_after_a_resend_still_recovers(gemini, monkeypatch):
+    replies = ['{"items":[]}', (429, b'{"error":{"message":"RPM limit"}}'), "ok"]
+    calls: list[int] = []
+
+    def fake(*, payload, meta_out=None, **_kw):
+        reply = replies[len(calls)]
+        calls.append(1)
+        if isinstance(reply, tuple):
+            raise _http_error(*reply)
+        meta_out.update(finish_reason="STOP")
+        if reply != "ok":
+            return reply
+        return json.dumps(
+            {"items": [{"id": i["id"], "value": "譯文"} for i in payload["items"]]}
+        )
+
+    monkeypatch.setattr(GEMINI, fake)
+
+    results, status = translate_batch_smart(_items(13), 13)
+
+    assert status == "AUTO" and len(calls) == 3
+    assert not any(r.get("_untranslated") for r in results)
+
+
 def test_shared_loop_counts_and_caches_only_translated_items(gemini):
     """一批保留原文、一批成功、夾一筆空白原文：筆數與快取都只算真正翻好的。"""
     cached: list[str] = []
