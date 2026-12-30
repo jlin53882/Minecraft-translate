@@ -6,6 +6,7 @@ import json
 from types import SimpleNamespace
 
 import pytest
+import requests
 
 from translation_tool.core import lm_translator
 from translation_tool.core.lm_translator_main import translate_batch_smart
@@ -141,6 +142,8 @@ def test_output_limit_is_not_resent(gemini, reply):
         (("MAX_TOKENS", " "), ("STOP", ""), 2),
         (("MAX_TOKENS", " "), ("STOP", '{"items":[]}'), 2),
         (("STOP", " "), ("STOP", '{"items":[]}'), 4),
+        (("MAX_TOKENS", " "), ("STOP", '{"items":[{"id":"0","val'), 2),
+        (("STOP", " "), ("STOP", '{"items":[{"id":"0","val'), 4),
     ],
 )
 def test_no_resend_when_any_model_hit_the_output_limit(
@@ -166,6 +169,39 @@ def test_no_resend_when_any_model_hit_the_output_limit(
 
     assert asked == ["a", "b"] * (calls // 2)
     assert all(r["_untranslated"] for r in results)
+
+
+@pytest.mark.parametrize("finish", ["MAX_TOKENS", "STOP"])
+@pytest.mark.parametrize("first_reply", [None, "抱歉，我無法回答"])
+def test_blank_reply_does_not_restart_the_rate_limit_retry_budget(
+    gemini, monkeypatch, finish, first_reply
+):
+    """A 一直回空白、B 一直回無法解析的 429：空白不算成功，重試次數仍會用完。"""
+    gemini.config["lm_translator"]["models"] = {
+        "a": {"enabled": True},
+        "b": {"enabled": True},
+    }
+    limited = requests.Response()
+    limited.status_code = 429
+    limited._content = b"{}"
+    asked: list[str] = []
+
+    def fake(*, model_name, meta_out=None, **_kw):
+        asked.append(model_name)
+        assert len(asked) <= 40, "同一批沒有停止重送"
+        if first_reply and len(asked) == 1:
+            meta_out.update(finish_reason="STOP")
+            return first_reply
+        if model_name == "b":
+            raise requests.HTTPError("429", response=limited)
+        meta_out.update(finish_reason=finish)
+        return " "
+
+    monkeypatch.setattr(GEMINI, fake)
+
+    _results, status = translate_batch_smart(_items(13), 13)
+
+    assert status == "ALL_KEYS_EXHAUSTED"
 
 
 def test_shared_loop_counts_and_caches_only_translated_items(gemini):

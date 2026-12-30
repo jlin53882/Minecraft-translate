@@ -2682,7 +2682,9 @@ def _perform_provider_request(
             )
             raw_text = call_gemini_requests(**request_kwargs).strip()
         raise_if_cancelled()
-        _reset_provider_retry_state_after_success(runtime)
+        if raw_text:
+            # 空回覆沒有任何進度；若也清空計數，和另一個模型的 429 交替時會無限重送
+            _reset_provider_retry_state_after_success(runtime)
         quota.mark_ok(model_name, started_at=started)
         return raw_text, api_meta, api_key, output_cap, cap_source
     except Exception as error:
