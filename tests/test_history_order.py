@@ -723,6 +723,31 @@ def test_restoring_a_batch_again_does_not_count_one_update_twice(db, tmp_path):
             assert int(note.rpartition("#")[2]) in range(1, number)
 
 
+def test_dropping_a_copy_does_not_skip_retention_of_the_next_group(db, tmp_path):
+    """第一組併入的全是副本、又占著最大編號：刪掉後，下一組超出保留筆數的仍要移出。"""
+    first, second = (guide(db, key, LICENSE) for key in (OLD, NEW))
+    save(db, first, "甲1", "甲2", "甲3", "甲4", "鐵")
+    save(db, guide(db, "g/c.md#0", LICENSE), "丙")
+    save(db, second, "鐵")
+    batch = _clean_only(db, tmp_path / "r.json", {NEW, "g/c.md#0"})
+    save(
+        db, guide(db, "g/c.md#0", LICENSE), "占用", "占用二"
+    )  # 這一筆衝突，整批還沒還原完
+    assert not db.revert_cleanup(batch).complete
+    _merge(db)
+    kept, alias = (guide(db, key.replace("foo", "zoo"), LICENSE) for key in (OLD, NEW))
+    save(db, kept, "丁1", "丁2", "丁3", "丁4", "金")
+    save(db, alias, "金")
+    db.revert_cleanup(batch)  # 被併掉的別名又放回來，原編號已被占用，拿到最大的編號
+    owner = db._one("SELECT entry_id FROM history ORDER BY id DESC LIMIT 1")[0]
+    assert owner == _id_of(db, NEW)
+    before = db._q("SELECT * FROM history ORDER BY id")
+    merged = _merge(db)
+    assert _live(db, kept) == ["丁2", "丁3", "丁4", "金", "金"]
+    db.revert_duplicate_cleanup(merged)
+    assert db._q("SELECT * FROM history ORDER BY id") == before
+
+
 def _alias_id(db):
     return db._one("SELECT id FROM entry WHERE key IN (?, ?)", (OLD, NEW))[0]
 

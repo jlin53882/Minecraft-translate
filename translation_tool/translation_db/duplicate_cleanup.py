@@ -337,7 +337,9 @@ class DuplicateCleanupMixin:
                     for entry in group.entries
                     if entry.entry_id != survivor.entry_id
                 ]
-                self._merge_history_rows(survivor.entry_id, duplicate_ids)
+                self._merge_history_rows(
+                    survivor.entry_id, duplicate_ids, history_floor
+                )
                 for duplicate_id in duplicate_ids:
                     self._merge_duplicate_entry(survivor.entry_id, duplicate_id)
                     tracker.tick()
@@ -680,11 +682,14 @@ class DuplicateCleanupMixin:
                 (row["revision"], cursor.lastrowid),
             )
 
-    def _merge_history_rows(self, survivor_id: int, duplicate_ids: list[int]) -> None:
+    def _merge_history_rows(
+        self, survivor_id: int, duplicate_ids: list[int], floor: int
+    ) -> None:
         """把一組被合併條目的歷史依時間併入保留的條目。
 
         歷史的先後與保留筆數都依編號判斷：保留的條目在併入的紀錄之後還有紀錄時，那些紀錄要一起
         換成更大的編號，否則較新的紀錄會被當成最舊的移出。整組一次排好，才能都用原編號比較。
+        新編號一律大於 ``floor``（交易開始時的最大編號），保留筆數的整理才找得到這個條目。
         """
         rows: list[dict[str, Any]] = []
         known: dict[tuple, int] = {}
@@ -714,7 +719,10 @@ class DuplicateCleanupMixin:
         )
         if first is None:
             return
-        last = self._conn.execute("SELECT MAX(id) FROM history").fetchone()[0]
+        # 前一組刪掉的副本可能正好占著最大編號，不能只看目前的最大值
+        last = max(
+            floor, self._conn.execute("SELECT MAX(id) FROM history").fetchone()[0]
+        )
         # 依原條目分開：備註只會指向同一個條目的記錄
         numbers: dict[int, dict[int, int]] = defaultdict(dict)
         for row in ordered[:first]:
