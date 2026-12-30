@@ -60,6 +60,7 @@ def gemini(monkeypatch):
             "patchouli_system_prompt": "p",
         }
     }
+    state.config = config
     main = "translation_tool.core.lm_translator_main"
     monkeypatch.setattr(f"{main}.load_config", lambda: config)
     monkeypatch.setattr(
@@ -130,6 +131,40 @@ def test_output_limit_is_not_resent(gemini, reply):
     results, _status = translate_batch_smart(_items(13), 13)
 
     assert len(gemini.calls) == 1
+    assert all(r["_untranslated"] for r in results)
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "calls"),
+    [
+        (("STOP", " "), ("MAX_TOKENS", ""), 2),
+        (("MAX_TOKENS", " "), ("STOP", ""), 2),
+        (("MAX_TOKENS", " "), ("STOP", '{"items":[]}'), 2),
+        (("STOP", " "), ("STOP", '{"items":[]}'), 4),
+    ],
+)
+def test_no_resend_when_any_model_hit_the_output_limit(
+    gemini, monkeypatch, first, second, calls
+):
+    """多個模型輪流嘗試時，只要有一個回報輸出 token 用盡，就不再送同一批。"""
+    gemini.config["lm_translator"]["models"] = {
+        "a": {"enabled": True},
+        "b": {"enabled": True},
+    }
+    asked: list[str] = []
+
+    def fake(*, model_name, meta_out=None, **_kw):
+        asked.append(model_name)
+        finish, text = first if model_name == "a" else second
+        if meta_out is not None:
+            meta_out.update(finish_reason=finish)
+        return text
+
+    monkeypatch.setattr(GEMINI, fake)
+
+    results, _status = translate_batch_smart(_items(13), 13)
+
+    assert asked == ["a", "b"] * (calls // 2)
     assert all(r["_untranslated"] for r in results)
 
 

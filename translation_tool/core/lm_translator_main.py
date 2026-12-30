@@ -2703,7 +2703,7 @@ def _perform_provider_request(
 
 
 def _empty_reply_outcome(
-    runtime: _BatchRuntime, round_data: _BatchRound
+    runtime: _BatchRuntime, round_data: _BatchRound, resend: bool
 ) -> _BatchRoundOutcome:
     """所有模型都試過、其中有模型正常結束卻沒有任何文字：和沒有 JSON 一樣視為回覆格式不符。"""
     detail = "empty response"
@@ -2712,7 +2712,7 @@ def _empty_reply_outcome(
     return _BatchRoundOutcome(
         BatchAction.SHRINK_BATCH,
         fallback_reason="response_contract",
-        contract_resend=True,
+        contract_resend=resend,
     )
 
 
@@ -2728,6 +2728,7 @@ def _attempt_batch(
     pinned_round = runtime.pinned_model_index is not None
     skipped_by_quota: set[int] = set()
     empty_reply = False
+    output_limited = False  # 這一輪有任何模型回報輸出 token 用盡：同一批不原樣重送
     for model_index in model_indices:
         raise_if_cancelled()
         if model_index in runtime.missing_models:
@@ -2753,11 +2754,12 @@ def _attempt_batch(
                     runtime, round_data, model_name, quota, owner, lease_sec
                 )
             )
+            finish_reason = api_meta.get("finish_reason")
+            output_limited |= finish_reason == "MAX_TOKENS"
             if not raw_text:
-                empty_reply |= api_meta.get("finish_reason") != "MAX_TOKENS"
+                empty_reply |= finish_reason != "MAX_TOKENS"
                 _abandon_model(runtime, quota, model_index, model_indices, pinned_round)
                 continue
-            finish_reason = api_meta.get("finish_reason")
             if finish_reason == "MAX_TOKENS" or _is_truncated_response(raw_text):
                 log_warning(
                     _describe_truncation(
@@ -2776,7 +2778,7 @@ def _attempt_batch(
                     fallback_reason=_truncation_fallback_reason(
                         runtime, round_data, finish_reason
                     ),
-                    contract_resend=finish_reason != "MAX_TOKENS",
+                    contract_resend=not output_limited,
                 )
 
             result, missing = _merge_batch_response(
@@ -2799,7 +2801,7 @@ def _attempt_batch(
                     BatchAction.SHRINK_BATCH,
                     learned_budget=True,
                     fallback_reason="response_contract",
-                    contract_resend=finish_reason != "MAX_TOKENS",
+                    contract_resend=not output_limited,
                 )
             return _finish_successful_batch(
                 runtime,
@@ -2840,7 +2842,7 @@ def _attempt_batch(
     # Model pool exhausted: the outer loop must shrink/skip this prefix,
     # rather than treating the exhausted pool as an endless next-model retry.
     if empty_reply:
-        return _empty_reply_outcome(runtime, round_data)
+        return _empty_reply_outcome(runtime, round_data, not output_limited)
     return _BatchRoundOutcome(BatchAction.SHRINK_BATCH)
 
 
