@@ -274,7 +274,7 @@ class OfficialLocaleIndex:
         if cached is not None:
             return list(cached)
 
-        normalized_source = normalize_terminology_text(source_text)
+        normalized_source = _normalize_source(source_text)
         candidates: list[tuple[int, OfficialTerminologyMatch]] = []
 
         def add(
@@ -550,6 +550,18 @@ def _strip_minecraft_format_codes(value: str) -> str:
 def normalize_terminology_text(value: str) -> str:
     """正規化來源與術語文字後套用共用術語規劃。"""
     return normalize_term_text(_strip_minecraft_format_codes(value))
+
+
+_LINK_TARGET_RE = re.compile(r"\]\([^()\s]*:[^()\s]*\)")
+
+
+def _normalize_source(source_text: str) -> str:
+    """正規化要比對術語的原文，略過 ``[文字](目標)`` 的目標。
+
+    目標是頁面、物品或網址，模型必須原樣保留；``item://minecraft:iron_ore`` 裡的
+    ``item`` 不是要翻成「物品」的詞。
+    """
+    return normalize_terminology_text(_LINK_TARGET_RE.sub("]", source_text))
 
 
 def _terminology_term_allowed(
@@ -1017,7 +1029,7 @@ def _item_terminology_terms(
     source_text = item.get("source_text") or item.get("text")
     if not isinstance(source_text, str) or not source_text.strip():
         return []
-    normalized_source = normalize_terminology_text(source_text)
+    normalized_source = _normalize_source(source_text)
     candidates: dict[str, tuple[str, set[str]]] = {}
 
     if include_official and index.available:

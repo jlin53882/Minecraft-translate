@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter
 from collections.abc import Iterable
 from typing import Any
 
@@ -62,10 +63,18 @@ FORMAT_POLICY_PROMPT = r"""以下格式契約優先於前文任何互相衝突�
 【格式契約（程式驗證的硬性規則）】
 - 空白行、段落分隔、<br>、文字形式的 \n、Markdown 標題／清單／引用必須保留。
 - 同一段落內、沒有空白行或顯式硬換行的英文排版折行，可以依繁體中文語意自然重排。
-- <link;分類;顯示文字> 與 <link;分類;顯示文字;start> 只有「顯示文字」要翻譯；link、分類、start 與欄位之間的分號必須原樣保留，顯示文字本身的內容與標點可以翻譯。
 - 不可自行新增大量換行，也不可刪除或合併硬結構。
 - 不可把實際換行轉成文字形式的 \n，也不可把文字形式的 \n 轉成實際換行。
 - 只回傳結構化 JSON，不要輸出說明文字。
+"""
+
+LINK_TAG_FORMAT_POLICY_PROMPT = r"""【link 標籤契約】
+- <link;分類;顯示文字> 與 <link;分類;顯示文字;start> 只有「顯示文字」要翻譯；link、分類、start 與欄位之間的分號必須原樣保留，顯示文字本身的內容與標點可以翻譯。
+"""
+
+MARKDOWN_LINK_FORMAT_POLICY_PROMPT = r"""【方括號連結契約（程式驗證的硬性規則）】
+- [文字](目標) 只翻譯方括號內的文字；圓括號內的目標（頁面、物品、網址）必須原樣保留，也不可改寫成其他標籤。
+- [#](顏色碼) 與 [#]() 是成對的顏色標記，必須原樣保留在對應的詞語前後。
 """
 
 PRINTF_FORMAT_POLICY_PROMPT = r"""【printf 參數契約（程式驗證的硬性規則）】
@@ -140,6 +149,19 @@ def structured_kind(kind: object) -> bool:
     return str(kind or "") in STRUCTURED_KINDS
 
 
+def _link_policies(items: list[dict[str, Any]]) -> list[str]:
+    """這一批真的出現的連結寫法才說明，避免模型把一種連結改寫成另一種。"""
+    sources = [_source_of(item) for item in items]
+    return [
+        policy
+        for marker, policy in (
+            ("<link;", LINK_TAG_FORMAT_POLICY_PROMPT),
+            ("](", MARKDOWN_LINK_FORMAT_POLICY_PROMPT),
+        )
+        if any(marker in source for source in sources)
+    ]
+
+
 def format_policy_for_items(
     items: Iterable[dict[str, Any]], *, profile: str | None = None
 ) -> str:
@@ -159,6 +181,7 @@ def format_policy_for_items(
     )
 
     sections = [FORMAT_POLICY_PROMPT]
+    sections.extend(_link_policies(values))
     if any(_has_printf(item) for item in values):
         sections.append(PRINTF_FORMAT_POLICY_PROMPT)
     if has_guide_route:
@@ -253,6 +276,36 @@ def _key_context(item: dict[str, Any]) -> str | None:
         return None
     source = item.get("source_text") or item.get("text")
     return str(key) if needs_key_context(kind_for_item(item), source) else None
+
+
+def _source_of(item: dict[str, Any]) -> str:
+    """項目的原文；優先取未遮蔽的 ``source_text``。"""
+    return str(item.get("source_text") or item.get("text") or "")
+
+
+_LINK_TARGET_RE = re.compile(r"\]\(([^()\s]*:[^()\s]*)\)")
+
+
+def lost_link_issues(item: dict[str, Any], translated: str) -> list[str]:
+    """AI 譯文缺少的 ``[文字](目標)`` 連結目標；只檢查含冒號的頁面、物品與網址目標。
+
+    只用在 AI 的新譯文。已存在的人工譯文可能刻意調整連結，不在這裡判斷；
+    Guide／Patchouli 的連結由結構檢查負責，``_quality_gate`` 覆寫的修復流程沿用自己的規則。
+    """
+    source = _source_of(item)
+    if (
+        "](" not in source
+        or structured_kind(kind_for_item(item))
+        or callable(item.get("_quality_gate"))
+    ):
+        return []
+    lost = Counter(_LINK_TARGET_RE.findall(source))
+    lost.subtract(Counter(_LINK_TARGET_RE.findall(translated)))
+    return [
+        f"少了 {count} 個連結目標「{target}」"
+        for target, count in lost.items()
+        if count > 0
+    ]
 
 
 def _has_printf(item: dict[str, Any]) -> bool:
@@ -389,6 +442,8 @@ __all__ = [
     "LANG_KEY_CONTEXT_PROMPT",
     "LANG_KINDS",
     "LANG_SEMANTIC_FORMAT_POLICY_PROMPT",
+    "LINK_TAG_FORMAT_POLICY_PROMPT",
+    "MARKDOWN_LINK_FORMAT_POLICY_PROMPT",
     "NAME_USAGES",
     "PATCHOULI_SEMANTIC_FORMAT_POLICY_PROMPT",
     "PRINTF_FORMAT_POLICY_PROMPT",
