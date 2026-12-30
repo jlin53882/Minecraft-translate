@@ -16,7 +16,12 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
-from translation_tool.translation_db.history_chain import renumber_note, write_ranks
+from translation_tool.translation_db.history_chain import (
+    content,
+    has_revision,
+    renumber_note,
+    write_ranks,
+)
 from translation_tool.translation_db.history_retention import prune_history_for_entries
 from translation_tool.translation_db.identity import canonical_entry_key
 from translation_tool.translation_db.operation_progress import (
@@ -681,14 +686,22 @@ class DuplicateCleanupMixin:
         歷史的先後與保留筆數都依編號判斷：保留的條目在併入的紀錄之後還有紀錄時，那些紀錄要一起
         換成更大的編號，否則較新的紀錄會被當成最舊的移出。整組一次排好，才能都用原編號比較。
         """
-        rows = [
-            row
-            for entry_id in (survivor_id, *duplicate_ids)
-            for row in self._history_rows(entry_id)
-        ]
+        rows: list[dict[str, Any]] = []
+        known: dict[tuple, int] = {}
+        copies: dict[int, list[dict[str, Any]]] = defaultdict(list)
+        for entry_id in (survivor_id, *duplicate_ids):
+            for row in self._history_rows(entry_id):
+                key = content(row) if has_revision(row) else None
+                if key in known and entry_id != survivor_id:
+                    copies[known[key]].append(row)  # 先前合併過的同一次操作不重複占位
+                    continue
+                if key is not None:
+                    known.setdefault(key, row["id"])
+                rows.append(row)
         ids = [row["id"] for row in rows]
-        ranks = dict(zip(ids, write_ranks(rows, ids), strict=True))
-        ordered = sorted(rows, key=lambda r: (r["at"], ranks[r["id"]], r["id"]))
+        owners = [row["entry_id"] for row in rows]
+        ranks = dict(zip(ids, write_ranks(rows, ids, owners), strict=True))
+        ordered = sorted(rows, key=lambda r: (r["at"], ranks[r["id"]]))
         # 開頭編號已經遞增的保留條目紀錄不用換；保留的條目本身也可能是亂的
         first = next(
             (
@@ -705,11 +718,13 @@ class DuplicateCleanupMixin:
         # 依原條目分開：備註只會指向同一個條目的記錄
         numbers: dict[int, dict[int, int]] = defaultdict(dict)
         for row in ordered[:first]:
-            numbers[survivor_id][row["id"]] = row["id"]
+            for same in (row, *copies[row["id"]]):
+                numbers[same["entry_id"]][same["id"]] = row["id"]
         for number, row in enumerate(ordered[first:], last + 1):
             old = row["id"]
             note = renumber_note(row["note"], numbers[row["entry_id"]])
-            numbers[row["entry_id"]][old] = number
+            for same in (row, *copies[old]):
+                numbers[same["entry_id"]][same["id"]] = number
             if row["entry_id"] == survivor_id:
                 self._conn.execute(
                     "UPDATE history SET id=?, note=? WHERE id=?", (number, note, old)

@@ -673,6 +673,100 @@ def test_updates_that_reused_one_number_stay_in_order(archived):
     assert [text for text, reason in found if reason] == ["鐵"]
 
 
+def test_clearing_stays_after_everything_its_entry_did_before(db, tmp_path):
+    """同一秒內：人工寫入時退回了另一個來源的審核，之後清掉人工譯文；換編號再合併仍是清掉在後。"""
+    first, second = (guide(db, key, LICENSE) for key in (OLD, NEW))
+    _sql(
+        db,
+        "INSERT INTO translation (entry_id, source, zh_tw, review_status) "
+        "VALUES (?, 1, '鐵', 'reviewed')",
+        first,
+    )
+    save(db, second, "乙1")
+    save(db, first, "甲1")
+    written = next(e for e in events(db, first) if e.raw["action"] == "manual")
+    restore(db, first, written, "before")
+    assert _live(db, first, "action") == ["manual", "review_clear", "revert"]
+    _sql(db, "UPDATE history SET at='2026-01-01'")
+    save(db, second, "乙2", "乙3", "乙4", "鐵")
+    _sql(db, "UPDATE history SET at='2026-01-02' WHERE at>'2026-01-01'")
+    # 只有第二個別名換過編號：排到第一個之後
+    _sql(db, "UPDATE history SET id=id+100 WHERE entry_id=?", second)
+    _merge(db)
+    ((survivor,),) = db._q("SELECT id FROM entry")
+    assert _live(db, survivor, "action") == ["revert", *["manual"] * 4]
+
+
+def test_restoring_a_batch_again_does_not_count_one_update_twice(db, tmp_path):
+    """清理批次只還原了一部分，別名合併後再還原一次：同一次操作不重複占用保留名額。"""
+    first, second = (guide(db, key, LICENSE) for key in (OLD, NEW))
+    save(db, first, "甲1", "甲2", "甲3", "甲4", "鐵")
+    save(db, second, "乙1", "乙2")
+    db.revert(_live(db, second, "id")[-1])
+    save(db, second, "鐵")
+    other = guide(db, "g/c.md#0", LICENSE)
+    save(db, other, "丙")
+    batch = _clean_only(db, tmp_path / "r.json", {NEW, "g/c.md#0"})
+    guide(db, "g/c.md#0", LICENSE)  # 其中一筆衝突，這一批還沒還原完
+    assert not db.revert_cleanup(batch).complete
+    _merge(db)
+    assert _alias_id(db) == first
+    merged = _live(db, first, "batch, new_zh_tw")
+    assert len({batch for batch, _text in merged}) == 5
+    db.revert_cleanup(batch)  # 被併掉的別名又放回來
+    assert len(db._q("SELECT id FROM entry WHERE key IN (?, ?)", (OLD, NEW))) == 2
+    _merge(db)
+    survivor = _alias_id(db)
+    assert _live(db, survivor, "batch, new_zh_tw") == merged
+    for number, note in _live(db, survivor, "id, note"):
+        if note:  # 還原的備註仍指向同一個條目裡更早的那一筆
+            assert int(note.rpartition("#")[2]) in range(1, number)
+
+
+def _alias_id(db):
+    return db._one("SELECT id FROM entry WHERE key IN (?, ?)", (OLD, NEW))[0]
+
+
+def _clean_only(db, report, keys):
+    db.export_protected_report(VERSION, report)
+    data = json.loads(report.read_text(encoding="utf-8"))
+    for item in data["items"]:
+        item["delete"] = item["key"] in keys
+    report.write_text(json.dumps(data), encoding="utf-8")
+    return db.apply_cleanup(report, db.preview_cleanup(report).token).batch_id
+
+
+def test_kept_numbers_also_mark_a_lost_target(db, tmp_path):
+    """編號都能沿用，但被還原的那一筆早已移出，它的編號又給了別的條目：備註寫明是原編號。"""
+    entry_id = guide(db, "g/b.md#0", LICENSE)
+    save(db, entry_id, "甲")
+    db.revert(1)
+    save(db, entry_id, "乙", "丙", "丁", "戊")
+    assert _live(db, entry_id, "id") == [2, 3, 4, 5, 6]
+    batch = clean(db, tmp_path / "r.json")
+    save(db, guide(db, "other.md#0", "Else"), "占用")
+    assert db._q("SELECT id FROM history") == [(1,)]
+    db.revert_cleanup(batch)
+    restored = _id_of(db, "g/b.md#0")
+    assert _live(db, restored, "id") == [2, 3, 4, 5, 6]
+    assert _live(db, restored, "note")[0] == "還原 #（原編號 1，記錄已移出）"
+
+
+def test_old_records_without_revisions_keep_their_order(archived, tmp_path):
+    """沒有修訂序號的舊紀錄：封存的主鍵和現行編號相同時，逐份列出也不互相影響。"""
+    db = archived
+    save(db, guide(db, "other.md#0", "Else"), "占用", "占用二")
+    entry_id = guide(db, "g/b.md#0", LICENSE)
+    save(db, entry_id, "甲", "乙", "丙")
+    _sql(db, "UPDATE history SET at=?, prev_revision=NULL, new_revision=NULL", LATER)
+    db.revert_cleanup(_clean_only(db, tmp_path / "r.json", {"g/b.md#0"}))
+    restored = _id_of(db, "g/b.md#0")
+    assert _live(db, restored, "id") == [3, 4, 5]
+    assert db._q("SELECT archive_id FROM history_archive") == [(1,), (2,), (3,)]
+    found = events(db, restored, merge_copies=False)
+    assert [e.row_id for e in found if not e.archived_at] == [5, 4, 3]
+
+
 @pytest.mark.parametrize("seed", range(12))
 def test_random_operations_keep_the_newest_records(db, tmp_path, seed):
     """隨機交錯寫入、還原、清理、還原清理與合併：現行歷史一直依寫入先後，移出的是最舊的。"""

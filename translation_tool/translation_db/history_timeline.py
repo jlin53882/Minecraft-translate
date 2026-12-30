@@ -28,32 +28,16 @@ from translation_tool.translation_db.history_archive import (
 )
 from translation_tool.translation_db.history_archive import status as archive_status
 from translation_tool.translation_db.history_chain import (
-    revision_rank,
-    unnumbered_note,
+    CONTENT_FIELDS,
+    content,
+    has_revision,
     write_ranks,
 )
 from translation_tool.translation_db.history_evidence import Evidence, read_evidence
 
 KIND_ENTRY = "history"
 KIND_VARIANT = "variant_history"
-_FIELDS = (
-    "batch",
-    "at",
-    "actor",
-    "action",
-    "old_zh_tw",
-    "new_zh_tw",
-    "prev_manual",
-    "note",
-    "prev_checker",
-    "prev_review_status",
-    "new_checker",
-    "new_review_status",
-    "prev_revision",
-    "new_revision",
-    "source_id",
-    "repair_prev_zh_tw",
-)
+_FIELDS = (*CONTENT_FIELDS, "note")
 _VARIANT_FIELDS = (
     "batch",
     "at",
@@ -181,8 +165,8 @@ class _Merged:
             or row["archived_at"] != merge.merged_at
         ):
             return False
-        content = _content if table == "history_archive" else _variant_content
-        return content(row) not in merge.known
+        read = content if table == "history_archive" else _variant_content
+        return read(row) not in merge.known
 
 
 def _rows(conn: sqlite3.Connection, sql: str, params: Iterable) -> list[dict[str, Any]]:
@@ -204,20 +188,8 @@ def _readable_archive(conn: sqlite3.Connection, table: str) -> bool:
     return _exists(conn, table) and not missing_columns(conn, table)
 
 
-def _content(raw: dict[str, Any]) -> tuple:
-    return (
-        *(raw.get(name) for name in _FIELDS if name != "note"),
-        unnumbered_note(raw.get("note")),
-    )
-
-
 def _variant_content(raw: dict[str, Any]) -> tuple:
     return tuple(raw[name] for name in _VARIANT_FIELDS)
-
-
-def _has_revision(raw: dict[str, Any]) -> bool:
-    """有修訂序號（全庫唯一）時，內容相同就確定是同一次操作。"""
-    return raw.get("new_revision") is not None or raw.get("prev_revision") is not None
 
 
 def _merges(conn: sqlite3.Connection, identity: tuple[str, ...]) -> _Merged:
@@ -292,12 +264,12 @@ def _snapshot_history(snapshot: dict) -> list[tuple[tuple[str, ...], dict[str, A
 def _collect_foreign(snapshot: dict, identity: tuple, merged: _Merged) -> None:
     for owner, row in _snapshot_history(snapshot):
         if owner != identity:
-            merged.foreign.setdefault(_content(row), owner)
+            merged.foreign.setdefault(content(row), owner)
 
 
 def _known_history(snapshot: dict, owner: tuple[str, ...]) -> frozenset[tuple]:
     """這次合併時確定屬於 ``owner`` 的紀錄；其他原文的紀錄以整組為準。"""
-    known = {_content(row) for who, row in _snapshot_history(snapshot) if who == owner}
+    known = {content(row) for who, row in _snapshot_history(snapshot) if who == owner}
     known.update(map(_variant_content, _snapshot_rows(snapshot, "variant_history")))
     return frozenset(known)
 
@@ -317,8 +289,8 @@ def _belongs_to_current(
             row["archive_id"] > last_deleted and row["archived_at"] > last_gap
         )
 
-    own = {_content(row) for row in rows if settled(row)}
-    return lambda row: settled(row) or (_has_revision(row) and _content(row) in own)
+    own = {content(row) for row in rows if settled(row)}
+    return lambda row: settled(row) or (has_revision(row) and content(row) in own)
 
 
 def _last_break(
@@ -353,7 +325,7 @@ def _entry_events(
     events = []
     for table, row_id, row, owner in found:
         raw = {name: None for name in _FIELDS} | row
-        origin = merged.foreign.get(_content(raw)) or (
+        origin = merged.foreign.get(content(raw)) or (
             owner if owner != identity else ()
         )
         view_only = _FOREIGN if origin else ""
@@ -448,11 +420,10 @@ def _fold(events: list[HistoryEvent]) -> list[HistoryEvent]:
     kept: dict[tuple, HistoryEvent] = {}
     result: list[HistoryEvent | tuple] = []
     for event in events:
-        raw = event.raw
-        if event.is_variant or not _has_revision(raw):
+        if event.is_variant or not has_revision(event.raw):
             result.append(event)
             continue
-        key = _content(raw)
+        key = _operation(event)
         if key in kept:
             kept[key] = replace(kept[key], copies=kept[key].copies + 1)
         else:
@@ -461,19 +432,24 @@ def _fold(events: list[HistoryEvent]) -> list[HistoryEvent]:
     return [kept[item] if isinstance(item, tuple) else item for item in result]
 
 
+def _operation(event: HistoryEvent) -> tuple:
+    """辨識同一次操作的鍵；沒有修訂序號就無法確定，每一筆各自獨立。"""
+    if event.is_variant or not has_revision(event.raw):
+        return event.table, event.row_id
+    return content(event.raw)
+
+
 def _own_number(event: HistoryEvent) -> int:
     return event.raw["history_id"] if event.archived_at else event.row_id
 
 
-def _order(event: HistoryEvent, rank: int) -> tuple:
+def _order(event: HistoryEvent, rank: tuple[int, int, int]) -> tuple:
     """時間只到秒；同一秒內依 ``write_ranks`` 判斷的先後，可能屬於舊條目的排在最舊。
 
     保留筆數會越過較新的紀錄留下最近一次審核，所以封存與否不代表先後。
     """
     settled = event.view_only not in (_EARLIER, _UNPROVEN)
-    # 不同操作可能重用過同一個編號，這時以修訂序號分先後
-    tie = revision_rank(event.raw) if not event.is_variant else 0
-    return event.raw["at"], settled, rank, tie, _own_number(event), event.table
+    return event.raw["at"], settled, rank, _own_number(event), event.table
 
 
 def read_events(
@@ -488,20 +464,18 @@ def read_events(
     merged = _merges(conn, ref.identity)
     events = _entry_events(conn, entry, ref, merged)
     folded = _fold(events)
-    ranks = write_ranks([e.raw for e in folded], list(map(_own_number, folded)))
+    ranks = write_ranks(
+        [e.raw for e in folded],
+        list(map(_own_number, folded)),
+        [e.origin for e in folded],
+    )
     if merge_copies:
         events = folded
     else:  # 同一次操作的副本用同一個先後
-        shared = {
-            _content(event.raw) if _has_revision(event.raw) else event.row_id: rank
-            for event, rank in zip(folded, ranks, strict=True)
-        }
-        ranks = [
-            shared[_content(e.raw) if _has_revision(e.raw) else e.row_id]
-            for e in events
-        ]
+        shared = dict(zip(map(_operation, folded), ranks, strict=True))
+        ranks = [shared[_operation(event)] for event in events]
     others = _variant_events(conn, ref, merged)
-    ranks += map(_own_number, others)
+    ranks += [(number, number, 0) for number in map(_own_number, others)]
     ordered = [
         (_order(event, rank), event)
         for event, rank in zip(events + others, ranks, strict=True)
