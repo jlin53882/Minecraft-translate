@@ -10,6 +10,7 @@ from translation_tool.core.lm_format_policy import (
     build_payload_item,
     format_dialect_for_item,
     kind_for_item,
+    lost_link_issues,
 )
 from translation_tool.core.official_locale import (
     terminology_issues as glossary_terminology_issues,
@@ -94,6 +95,7 @@ def quality_issues(source_item: dict, translated_text: str) -> list[str]:
         *shield_issues,
         *issues,
         *guide_structure_issues(raw_source, raw_translated, kind=kind),
+        *lost_link_issues(source_item, raw_translated),
     ]
     return [*combined, *(issue for issue in final_gate if issue not in combined)]
 
