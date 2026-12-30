@@ -10,10 +10,10 @@ from translation_tool.utils.cache_registry import register_cache
 
 _TERM_SEPARATOR_RE = re.compile(r"[-_]+")
 _TERM_WHITESPACE_RE = re.compile(r"\s+")
-# 連結的括號：``[``、``]``，或 ``](目標)``。目標不含空白，可含最多兩層成對括號
+# 連結的括號：``[``、``]``，或 ``](目標)``；反斜線跳脫的字元先整組略過。目標不含空白，可含最多兩層成對括號
 # （例如 Wiki 的 ``Item_(mod)``）。
 _LINK_BRACKET_RE = re.compile(
-    r"\[|\](?:\(((?:[^()\s]|\((?:[^()\s]|\([^()\s]*\))*\))*)\))?"
+    r"\\.|\[|\](?:\(((?:[^()\s]|\((?:[^()\s]|\([^()\s]*\))*\))*)\))?"
 )
 
 
@@ -23,7 +23,7 @@ def _link_target_matches(text: str) -> Iterator[re.Match[str]]:
     for match in _LINK_BRACKET_RE.finditer(text):
         if match.group(0) == "[":
             opened += 1
-        elif opened:
+        elif opened and match.group(0)[0] == "]":
             opened -= 1
             if ":" in (match.group(1) or ""):
                 yield match

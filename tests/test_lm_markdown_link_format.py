@@ -65,6 +65,10 @@ def test_link_rules_are_only_described_when_the_batch_uses_them(source, tag, mar
         ("請先看符文頁面](category://runes)。", True),
         ("[提示] 請先看符文頁面](category://runes)。", True),
         ("請先看[[重要] 符文頁面](category://runes)。", False),
+        ("請先看[右方括號 \\] 頁面](category://runes)。", False),
+        ("請先看[左方括號 \\[ 頁面](category://runes)。", False),
+        ("請先看[反斜線 \\\\](category://runes)。", False),
+        ("請先看\\[符文頁面](category://runes)。", True),
         ("請先看[符文頁面](category://runes)與[符文](category://runes)。", False),
     ],
 )
