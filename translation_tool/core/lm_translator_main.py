@@ -694,6 +694,8 @@ class _BatchRuntime:
     contract_retry_batch: tuple[str, int] | None = None
     # 重送之後又因限流或連線錯誤重試的輪數；有上限，持續不順時保留原文而不是一直重送
     contract_retry_rounds: int = 0
+    # 正在送的這一批是否已原樣重送過；是的話，連線一直失敗只放棄這一批，不中止整個工作
+    active_batch_resent: bool = False
     # 回報過輸出 token 用盡的批次（第一筆 id, 筆數）；縮小或前進之後就不再相符
     output_limited_batch: tuple[str, int] | None = None
     event_callback: object | None = None
@@ -1425,6 +1427,10 @@ def _handle_chatgpt_api_error(
     if not _chatgpt_retryable_error(error):
         raise RuntimeError(_chatgpt_api_error_message(error)) from error
     if runtime.chatgpt_retry_count >= CHATGPT_MAX_RETRIES:
+        if runtime.active_batch_resent:
+            runtime.chatgpt_retry_count = 0
+            log_warning("[ChatGPT] 重送的批次重試後仍失敗，保留原文並繼續")
+            return BatchAction.SHRINK_BATCH
         raise RuntimeError(
             f"{_chatgpt_api_error_message(error)} 已達 {CHATGPT_MAX_RETRIES} 次重試上限。"
         ) from error
@@ -1781,6 +1787,14 @@ def _handle_batch_error(
             _reset_gemini_503_retry_state(runtime)
         log_info(f"[{error_kind}] 請求失敗，縮小 batch")
         return decide_batch_action(error_kind).action
+
+    if (
+        error_kind == "connection_error"
+        and runtime.active_batch_resent
+        and not isinstance(error, requests.exceptions.SSLError)
+    ):
+        log_warning("[connection_error] 重送的批次連線失敗，保留原文並繼續")
+        return BatchAction.SHRINK_BATCH
 
     log_info(f"[!] 未分類錯誤: {redact_text(error)}")
     return BatchAction.FAIL
@@ -2992,6 +3006,9 @@ def _run_batch_state_machine(
     try:
         while runtime.remaining_items:
             round_data = _prepare_batch(runtime)
+            runtime.active_batch_resent = _already_resent(
+                runtime, _batch_identity(runtime, round_data)
+            )
             outcome = _attempt_batch(runtime, round_data)
             if outcome.action in {
                 BatchAction.RETRY_SAME_MODEL,

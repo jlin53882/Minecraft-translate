@@ -675,7 +675,7 @@ def test_sse_temporary_failure_retry_is_bounded(monkeypatch):
 
     from translation_tool.core import lm_translator_main as main
 
-    runtime = SimpleNamespace(chatgpt_retry_count=0)
+    runtime = SimpleNamespace(chatgpt_retry_count=0, active_batch_resent=False)
     responses = []
     waits = []
     monkeypatch.setattr(main, "interruptible_sleep", waits.append)

@@ -182,7 +182,9 @@ def test_chatgpt_api_errors_get_provider_specific_guidance(api_error, expected):
 
     from translation_tool.core import lm_translator_main as main
 
-    runtime = MagicMock(chatgpt_retry_count=main.CHATGPT_MAX_RETRIES)
+    runtime = MagicMock(
+        chatgpt_retry_count=main.CHATGPT_MAX_RETRIES, active_batch_resent=False
+    )
     with pytest.raises(RuntimeError, match=expected) as exc_info:
         _handle_batch_error(runtime, error, 0)
 
@@ -373,7 +375,7 @@ def test_chatgpt_transient_retry_stops_at_the_configured_limit(monkeypatch):
     waits = []
     monkeypatch.setattr(main, "interruptible_sleep", waits.append)
     monkeypatch.setattr(main.random, "uniform", lambda _low, _high: 0)
-    runtime = SimpleNamespace(chatgpt_retry_count=0)
+    runtime = SimpleNamespace(chatgpt_retry_count=0, active_batch_resent=False)
     error = ChatGPTAPIError("server_is_overloaded", "Model overloaded.", status=503)
 
     for _ in range(main.CHATGPT_MAX_RETRIES):

@@ -305,6 +305,69 @@ def test_batch_shrunk_after_a_resend_gets_its_own_resend(gemini, monkeypatch, fi
     assert not any(r.get("_untranslated") for r in results)
 
 
+@pytest.mark.parametrize(
+    ("error", "status", "kept"),
+    [
+        (requests.ConnectionError("連線中斷"), "AUTO", 20),
+        (requests.exceptions.SSLError("憑證錯誤"), "FAILED", None),
+    ],
+)
+def test_connection_failure_during_a_resend_only_gives_up_that_batch(
+    gemini, monkeypatch, error, status, kept
+):
+    """重送時連線失敗：這一批保留原文，下一批照常翻譯；憑證錯誤仍中止。"""
+    gemini.config["lm_translator"]["initial_batch_size_lang"] = 20
+    calls: list[int] = []
+
+    def fake(*, payload, meta_out=None, **_kw):
+        calls.append(len(payload["items"]))
+        if len(calls) == 2:
+            raise error
+        meta_out.update(finish_reason="STOP")
+        items = [] if len(calls) == 1 else _good(payload)
+        return json.dumps({"items": items})
+
+    monkeypatch.setattr(GEMINI, fake)
+
+    results, final = translate_batch_smart(_items(40), 40)
+
+    assert final == status
+    if kept:
+        assert calls == [20, 20, 20]
+        assert [bool(r.get("_untranslated")) for r in results] == [True] * kept + [
+            False
+        ] * 20
+    else:
+        assert calls == [20, 20]
+
+
+def test_connection_failure_without_a_resend_still_stops_the_job(gemini, monkeypatch):
+    def fake(**_kw):
+        raise requests.ConnectionError("連線中斷")
+
+    monkeypatch.setattr(GEMINI, fake)
+
+    assert translate_batch_smart(_items(13), 13) == ([], "FAILED")
+
+
+@pytest.mark.parametrize("resent", [True, False])
+def test_chatgpt_retry_limit_only_gives_up_a_resent_batch(resent):
+    from translation_tool.core import lm_translator_main as main
+    from translation_tool.core.openai_codex_client import ChatGPTAPIError
+
+    runtime = SimpleNamespace(
+        chatgpt_retry_count=main.CHATGPT_MAX_RETRIES, active_batch_resent=resent
+    )
+    error = ChatGPTAPIError("network_error", "連線中斷")
+    if resent:
+        action = main._handle_chatgpt_api_error(runtime, error)
+        assert action is main.BatchAction.SHRINK_BATCH
+        assert runtime.chatgpt_retry_count == 0
+    else:
+        with pytest.raises(RuntimeError, match="重試上限"):
+            main._handle_chatgpt_api_error(runtime, error)
+
+
 def test_short_rate_limit_after_a_resend_still_recovers(gemini, monkeypatch):
     replies = ['{"items":[]}', (429, b'{"error":{"message":"RPM limit"}}'), "ok"]
     calls: list[int] = []
