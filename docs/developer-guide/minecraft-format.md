@@ -125,7 +125,7 @@ printf 格式分三層，都是純 Python（執行時不需要 JDK）：
 
 AI 翻譯送出前**不遮蔽** printf 參數，模型看到原樣文字，由共用的品質檢查（`lm_format_retry.quality_issues`，最終把關 `translation_issues`）判定；非阻擋提示不消耗 AI 重試，硬錯誤才帶 `format_issues` 重試。指南與 Patchouli 富文字仍使用既有的遮蔽；保護標記都完整還原時，重試判定在原文空間比對。批次中任一項原文有執行期的 printf 參數、`%%` 或 `%n` 時，系統提示加上一次 `PRINTF_FORMAT_POLICY_PROMPT`（編號規則、格式描述不可改、換序改用明確編號）。判定範圍與品質檢查相同：依 `kind_for_item`（含 `db_ident`／`cache_type`）與項目方言取 `runtime_printf_text`，原文用未遮蔽的 `source_text`；只有一般百分比文字、網址編碼或手冊範例（行內程式碼、圍欄、連結目標）時不加。批次 Token 估算以實際組好的提示詞計算，已涵蓋這個條件段落。品質重試指示（`QUALITY_RETRY_INSTRUCTION`）說明「參數 N 的 …」的意思與修正方式，智慧審查的提示詞也要求換序使用明確編號。品質旗標的判定規則改變時遞增 `quality_flags.SCHEMA_VERSION`（目前為 `"22"`）；任何較舊版本標記的旗標都會在開啟資料庫時重算，內容、人工審核狀態與歷史不修改。
 
-連結的格式說明也依內容加入：批次裡有 `<link;…>` 才加 `LINK_TAG_FORMAT_POLICY_PROMPT`，有 `](` 才加 `MARKDOWN_LINK_FORMAT_POLICY_PROMPT`。判斷以第一次送出的整批為準；品質重試接續同一段對話，沿用這一批的系統提示（printf 的條件段落也一樣），不依重試的項目重組。AI 新譯文另由 `lost_link_issues` 核對方括號連結圓括號裡的目標（含冒號者）有沒有少，前面缺了左方括號的不算完整連結；少了就重試，重試後仍少則不採用。這項檢查不放進快取與資料庫命中共用的 `cache_quality_issues`，因為已審核的人工譯文可能刻意調整連結。Guide／Patchouli 的連結由結構檢查負責。
+連結的格式說明也依內容加入：批次裡有 `<link;…>` 才加 `LINK_TAG_FORMAT_POLICY_PROMPT`，有 `](` 才加 `MARKDOWN_LINK_FORMAT_POLICY_PROMPT`。判斷以第一次送出的整批為準；品質重試接續同一段對話，沿用這一批的系統提示（printf 的條件段落也一樣），不依重試的項目重組。AI 新譯文另由 `lost_link_issues` 核對方括號連結圓括號裡的目標（含冒號者）有沒有少，前面缺了左方括號的不算完整連結；少了就重試，重試後仍少則不採用。這項檢查不放進快取與資料庫命中共用的 `cache_quality_issues`，因為已審核的人工譯文可能刻意調整連結。所有種類（含 Guide／Patchouli 與 FTB 任務）的 AI 新譯文都適用；Guide／Patchouli 另有結構檢查。
 
 ### 校對畫面的參數對應面板
 

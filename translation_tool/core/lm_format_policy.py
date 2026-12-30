@@ -288,12 +288,11 @@ def lost_link_issues(item: dict[str, Any], translated: str) -> list[str]:
     """AI 譯文缺少的 ``[文字](目標)`` 連結目標；只檢查含冒號的頁面、物品與網址目標。
 
     只用在 AI 的新譯文。已審核或官方的整句譯文可能刻意調整連結，不在這裡判斷；
-    Guide／Patchouli 的連結由結構檢查負責，``_quality_gate`` 覆寫的修復流程沿用自己的規則。
+    ``_quality_gate`` 覆寫的修復流程沿用自己的規則。
     """
     source = _source_of(item)
     if (
         "](" not in source
-        or structured_kind(kind_for_item(item))
         or callable(item.get("_quality_gate"))
         or item.get("_reviewed_exact")
         or item.get("_official_exact")

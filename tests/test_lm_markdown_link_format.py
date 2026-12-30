@@ -174,6 +174,28 @@ def test_rewritten_link_is_retried_and_the_fixed_reply_is_kept(gemini):
     assert result.untranslated == 0 and len(cached) == 1 and GOOD in str(cached[0])
 
 
+@pytest.mark.parametrize("kind", ["guide", "patchouli", "ftb_quests", "ftb_quest_lang"])
+@pytest.mark.parametrize(
+    ("retry", "accepted"),
+    [
+        ("先找[這個東西](item://m:a)。", True),
+        ("先找這個東西](item://m:a)。", False),
+        ("先找這個東西。", False),
+    ],
+)
+def test_every_kind_keeps_complete_links(gemini, kind, retry, accepted):
+    gemini.replies = ["先找這個東西。", retry]
+    item = _item("Find [this object](item://m:a) first.", _kind=kind)
+    item["cache_type"] = "patchouli" if kind in {"guide", "patchouli"} else "lang"
+    cached: list = []
+
+    result = _run(cached, item)
+
+    assert len(gemini.prompts) >= 2
+    assert [retry in str(entry) for entry in cached] == ([True] if accepted else [])
+    assert result.quality_rejected == (0 if accepted else 1)
+
+
 def test_reviewed_sentence_with_an_adjusted_link_is_reused(gemini):
     """已審核的整句譯文刻意改了連結目標：直接重用，不送 AI，也不當成遺失連結。"""
     adjusted = "請先看[符文頁面](category://runes_v2)。"
