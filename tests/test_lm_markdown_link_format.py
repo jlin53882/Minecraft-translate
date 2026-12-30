@@ -78,6 +78,40 @@ def test_lost_link_targets_are_reported(translated, lost):
     assert any("連結目標" in i for i in quality_issues(_item(), translated)) is lost
 
 
+@pytest.mark.parametrize(
+    ("source", "translated", "lost"),
+    [
+        (
+            "Press `K` [`Tab`](category://keys)",
+            "按 `K`[`Tab`](category://keys)",
+            False,
+        ),
+        (
+            "See [shortcuts](category://keys) for `Ctrl+[`.",
+            "請參閱 `Ctrl+[` 快捷鍵](category://keys)。",
+            True,
+        ),
+        (
+            r"Details (see [guide](https://e.org/a\(b)).",
+            r"詳細資訊（請看[指南](https://e.org/a\(b)）。",
+            False,
+        ),
+        (
+            r"See [guide](https://e.org/a\)old).",
+            r"請看[指南](https://e.org/a\)wrong)。",
+            True,
+        ),
+        ("[A](a:1)[B](b:2)", "[甲](a:1)、[乙](b:2)", False),
+        ("![icon](a:1) x", "![圖示](a:1) 甲", False),
+        ("[[A](a:1)](b:2)", "[[甲](a:1)](b:2)", False),
+    ],
+)
+def test_code_and_escaped_parentheses_do_not_confuse_link_matching(
+    source, translated, lost
+):
+    assert bool(lost_link_issues(_item(source), translated)) is lost
+
+
 def test_repeated_targets_are_counted():
     source = "[A](item://m:a) and [B](item://m:a)"
     assert lost_link_issues(_item(source), "[甲](item://m:a)和乙") == [
@@ -98,7 +132,9 @@ def test_existing_translations_are_not_judged_by_the_ai_rule():
     assert lost_link_issues(repair, REWRITTEN) == []
 
 
-@pytest.mark.parametrize("target", ["https://e.org/wiki/Item_(mod)", "a:b(c(d))e"])
+@pytest.mark.parametrize(
+    "target", ["https://e.org/wiki/Item_(mod)", "a:b(c(d))e", r"https://e.org/a\)Item"]
+)
 def test_targets_with_paired_parentheses_are_checked_and_not_terms(target):
     source = f"See [help]({target})."
     reviewed = [{"en_us": "Item", "zh_tw": "物品", "key": "item.name"}]

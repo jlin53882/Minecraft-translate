@@ -17,6 +17,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from translation_tool.core.format_diagnostics import drop_markdown_link_targets
 from translation_tool.core.lm_format_policy import (
     format_policy_for_items,
     kind_for_item,
@@ -43,7 +44,6 @@ from translation_tool.utils.text_matching import (
     build_term_prefix_index,
     contains_target_term,
     contains_term,
-    drop_link_targets,
     matching_terms,
     normalize_term_text,
     term_canonical_key,
@@ -559,7 +559,7 @@ def _normalize_source(source_text: str) -> str:
     目標是頁面、物品或網址，模型必須原樣保留；``item://minecraft:iron_ore`` 裡的
     ``item`` 不是要翻成「物品」的詞。
     """
-    return normalize_terminology_text(drop_link_targets(source_text))
+    return normalize_terminology_text(drop_markdown_link_targets(source_text))
 
 
 def _terminology_term_allowed(

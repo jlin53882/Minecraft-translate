@@ -8,11 +8,13 @@ from collections import Counter
 from collections.abc import Iterable
 from typing import Any
 
-from translation_tool.core.format_diagnostics import runtime_printf_text
+from translation_tool.core.format_diagnostics import (
+    markdown_link_targets,
+    runtime_printf_text,
+)
 from translation_tool.core.format_tokens import FormatDialect
 from translation_tool.core.guide_format import format_spec
 from translation_tool.core.printf_contract import parse_printf
-from translation_tool.utils.text_matching import link_targets
 
 # These are stable DB wire values.  Keep this low-level policy module free of
 # ``translation_db`` imports: that package eagerly imports its repository and
@@ -298,8 +300,8 @@ def lost_link_issues(item: dict[str, Any], translated: str) -> list[str]:
         or item.get("_official_exact")
     ):
         return []
-    lost = Counter(link_targets(source))
-    lost.subtract(Counter(link_targets(translated)))
+    lost = Counter(markdown_link_targets(source))
+    lost.subtract(Counter(markdown_link_targets(translated)))
     return [
         f"少了 {count} 個連結目標「{target}」"
         for target, count in lost.items()
