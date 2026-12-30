@@ -11,6 +11,7 @@ import time
 from contextlib import nullcontext
 from copy import deepcopy
 from dataclasses import dataclass, field
+from typing import Any
 
 import requests
 
@@ -687,6 +688,8 @@ class _BatchRuntime:
     gemini_503_attempted_models: set[int] = field(default_factory=set)
     contract_errors: list[str] = field(default_factory=list)
     pending_contract_event: dict | None = None
+    # 已在最小批次重送過一次的批次開頭 id；同一批不會重送第二次。
+    contract_retry_head: str | None = None
     event_callback: object | None = None
     provider_attempts: int = 0
     remaining_item_ids: list[str] = field(default_factory=list)
@@ -1861,6 +1864,20 @@ def _note_contract_resolved(runtime: _BatchRuntime, round_data: _BatchRound) -> 
     )
 
 
+def _parse_batch_reply(raw_text: str, optional_retry: bool) -> tuple[Any, str | None]:
+    """解析回覆並檢查結構；回傳（內容, 結構錯誤）。
+
+    模型只回說明文字時和漏答一樣，是這一批的回覆不合格，不中止整個翻譯工作。
+    """
+    try:
+        parsed = safe_json_loads(raw_text)
+    except RuntimeError:
+        if optional_retry:
+            raise
+        return None, "response is not JSON"
+    return parsed, _structured_response_shape_error(parsed)
+
+
 def _merge_batch_response(
     runtime: _BatchRuntime,
     round_data: _BatchRound,
@@ -1870,9 +1887,8 @@ def _merge_batch_response(
     optional_retry: bool = False,
 ) -> tuple[list[dict] | None, bool]:
     """解析、驗證並恢復一次成功回應中的翻譯順序。"""
-    parsed = safe_json_loads(raw_text)
+    parsed, contract_error = _parse_batch_reply(raw_text, optional_retry)
     expected_ids = set(round_data.id_to_item)
-    contract_error = _structured_response_shape_error(parsed)
     normalized = (
         {item["id"]: item["value"] for item in parsed["items"]}
         if contract_error is None
@@ -2821,6 +2837,24 @@ def _batch_shrink_factor(lm_cfg: dict) -> float:
         raise RuntimeError(f"❌ {error}") from error
 
 
+def _claim_contract_resend(
+    runtime: _BatchRuntime, outcome: _BatchRoundOutcome, size: int
+) -> bool:
+    """不能再縮小的批次因回覆格式不符失敗時，取得唯一一次原批次重送的機會。
+
+    直接放棄會連同已答對的項目一起留下原文；漏答、id 錯誤或 JSON 不完整多半重送就會恢復。
+    """
+    head = runtime.remaining_item_ids[0]
+    if (
+        outcome.fallback_reason != "response_contract"
+        or runtime.contract_retry_head == head
+    ):
+        return False
+    runtime.contract_retry_head = head
+    log_warning(f"[↻] 回覆格式不符且批次已是最小（{size} 筆），原批次重送一次")
+    return True
+
+
 def _apply_batch_shrink(
     runtime: _BatchRuntime, round_data: _BatchRound, outcome: _BatchRoundOutcome
 ) -> None:
@@ -2850,8 +2884,12 @@ def _apply_batch_shrink(
     elif new_size < min_size:
         new_size = min_size if basis > min_size else 0
 
+    at_limit = new_size <= 0 or new_size == basis
+    if at_limit and _claim_contract_resend(runtime, outcome, basis):
+        return
+
     _note_contract_progress(runtime, basis, new_size)
-    if new_size <= 0 or new_size == basis:
+    if at_limit:
         log_warning(f"[⚠️] Batch Size 已縮至極限 ({basis})，回填原文並繼續後續項目")
         fallback_reason = outcome.fallback_reason or "batch_shrink"
         contract_error = (

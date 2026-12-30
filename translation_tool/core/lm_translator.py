@@ -766,6 +766,7 @@ def _directory_final_message(
     *,
     planned_batches: int = 0,
     actual_batches: int = 0,
+    untranslated: int = 0,
 ) -> str:
     """把 shared loop 終態轉成目錄翻譯對使用者的訊息。"""
     batch_note = (
@@ -778,8 +779,23 @@ def _directory_final_message(
     if status in {"FAILED", "ALL_KEYS_EXHAUSTED"}:
         return f"⚠️ 翻譯中斷，完成 {processed}/{total} 筆{batch_note}，狀態={status}"
     if status == "DONE" and processed >= total:
+        if untranslated > 0:
+            return (
+                f"⚠️ 翻譯完成，但有 {untranslated:,} 筆保留原文（共 {total:,} 筆）"
+                f"{batch_note}；可重新執行補翻"
+            )
         return f"🎉 翻譯完全完成，完成 {processed}/{total} 筆{batch_note}"
     return f"⚠️ 翻譯未完成，完成 {processed}/{total} 筆{batch_note}，狀態={status}"
+
+
+def _kept_source_count(result: Any, items: list[dict[str, Any]]) -> int:
+    """有內容、卻因回覆或品質問題保留原文的筆數；空白原文本來就不翻譯，不計入。"""
+    blank = sum(
+        1
+        for item in items
+        if isinstance(item.get("text"), str) and not item["text"].strip()
+    )
+    return max(0, int(getattr(result, "untranslated", 0) or 0) - blank)
 
 
 def _directory_result_batch_counts(result: Any) -> tuple[int, int]:
@@ -893,6 +909,7 @@ def _translate_directory_work(
         total,
         planned_batches=planned_batches,
         actual_batches=actual_batches,
+        untranslated=_kept_source_count(result, items_to_translate),
     )
     log_info(final_message)
     final_update = {
