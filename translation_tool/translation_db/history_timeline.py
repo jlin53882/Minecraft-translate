@@ -27,7 +27,11 @@ from translation_tool.translation_db.history_archive import (
     missing_columns,
 )
 from translation_tool.translation_db.history_archive import status as archive_status
-from translation_tool.translation_db.history_chain import unnumbered_note, write_ranks
+from translation_tool.translation_db.history_chain import (
+    revision_rank,
+    unnumbered_note,
+    write_ranks,
+)
 from translation_tool.translation_db.history_evidence import Evidence, read_evidence
 
 KIND_ENTRY = "history"
@@ -467,7 +471,9 @@ def _order(event: HistoryEvent, rank: int) -> tuple:
     保留筆數會越過較新的紀錄留下最近一次審核，所以封存與否不代表先後。
     """
     settled = event.view_only not in (_EARLIER, _UNPROVEN)
-    return event.raw["at"], settled, rank, _own_number(event), event.table
+    # 不同操作可能重用過同一個編號，這時以修訂序號分先後
+    tie = revision_rank(event.raw) if not event.is_variant else 0
+    return event.raw["at"], settled, rank, tie, _own_number(event), event.table
 
 
 def read_events(
@@ -481,9 +487,19 @@ def read_events(
     ref = EntryRef(entry_id, *(entry[name] for name in IDENTITY), entry["en_us"])
     merged = _merges(conn, ref.identity)
     events = _entry_events(conn, entry, ref, merged)
+    folded = _fold(events)
+    ranks = write_ranks([e.raw for e in folded], list(map(_own_number, folded)))
     if merge_copies:
-        events = _fold(events)
-    ranks = write_ranks([e.raw for e in events], list(map(_own_number, events)))
+        events = folded
+    else:  # 同一次操作的副本用同一個先後
+        shared = {
+            _content(event.raw) if _has_revision(event.raw) else event.row_id: rank
+            for event, rank in zip(folded, ranks, strict=True)
+        }
+        ranks = [
+            shared[_content(e.raw) if _has_revision(e.raw) else e.row_id]
+            for e in events
+        ]
     others = _variant_events(conn, ref, merged)
     ranks += map(_own_number, others)
     ordered = [

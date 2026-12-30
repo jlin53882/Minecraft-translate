@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from app.services_impl import moddb_service, moddb_translate_service
+from app.services_impl.moddb_translate_drafts import MachineDraft
 from app.services_impl.moddb_translate_service import (
     TranslateOptions,
     build_items,
@@ -2086,7 +2088,7 @@ def test_flagged_entries_flow_from_translation_to_entries_review(db_path, monkey
     summary = run(TranslateOptions(version="1.21.1", mod_ids=("foo",)))["summary"]
     assert summary["flagged"] == 1
     flagged = summary["flagged_entries"]
-    assert list(flagged.values()) == ["§a注入合金"]
+    assert [draft.text for draft in flagged.values()] == ["§a注入合金"]
 
     view = moddb_view.ModDbView(mock_page(), mock_filepicker())
     panel = view.translate
@@ -2171,24 +2173,25 @@ def test_live_remaining_decreases_by_written_items_and_keeps_flagged_items(
 
 def test_translation_kpi_keeps_manually_resolved_flagged_items_out_after_refresh():
     panel = translate_panel.TranslatePanel(mock_page(), lambda: None)
+    drafts = {
+        number: MachineDraft(
+            f"AI {number}", "db", KIND_LANG, "1.21.1", "foo", f"item.{number}", "Text"
+        )
+        for number in range(1, 5)
+    }
     first = {
         "flagged": 2,
-        "flagged_entries": {1: "AI one", 2: "AI two"},
+        "flagged_entries": {1: drafts[1], 2: drafts[2]},
         "remaining": 2,
     }
     panel._apply_summary(first)
-    panel.resolve_flagged(1)
+    panel.resolve_flagged(1, drafts[1])
     assert panel.stat_flagged.value_text.value == "1"
 
     panel._apply_summary(
         {
             "flagged": 4,
-            "flagged_entries": {
-                1: "AI one",
-                2: "AI two",
-                3: "AI three",
-                4: "AI four",
-            },
+            "flagged_entries": drafts,
             "remaining": 4,
         }
     )
@@ -2694,12 +2697,13 @@ def test_late_save_does_not_touch_a_flagged_list_opened_after_it_started(
     _, panel, entries, db, entry, done, batch = _flagged_entry_saved_by_hand(
         db_path, monkeypatch
     )
-    entries.show_flagged([entry.id], {entry.id: "§a新一輪譯文"}, "1.21.1")
+    newer = replace(entries.drafts[entry.id], text="§a新一輪譯文")
+    entries.show_flagged([entry.id], {entry.id: newer}, "1.21.1")
 
     entries._apply_save_result(db, entry, "注入合金", done, None, batch)
 
     assert entries.entry_ids == [entry.id]
-    assert entries.drafts == {entry.id: "§a新一輪譯文"}
+    assert entries.drafts == {entry.id: newer}
     assert panel.stat_flagged.value_text.value == "1"
 
 

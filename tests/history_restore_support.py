@@ -51,18 +51,18 @@ def restore(db, entry_id, event, side):
 
 
 def clean(db, report):
-    batch = _clean(db, report)
+    batch = clean_listed(db, report)
     assert db._q("SELECT id FROM entry") == []
     return batch
 
 
 def clean_all_but(db, report, entry_id):
-    batch = _clean(db, report)
+    batch = clean_listed(db, report)
     assert db._q("SELECT id FROM entry") == [(entry_id,)]
     return batch
 
 
-def _clean(db, report):
+def clean_listed(db, report):
     """在檢查檔把所有項目標成刪除，再預覽與確認。"""
     db.export_protected_report(VERSION, report)
     data = json.loads(report.read_text(encoding="utf-8"))

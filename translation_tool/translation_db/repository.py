@@ -80,7 +80,12 @@ from translation_tool.translation_db.cross_version_review import (
     CrossVersionReviewMixin,
 )
 from translation_tool.translation_db.duplicate_cleanup import DuplicateCleanupMixin
-from translation_tool.translation_db.entry_identity import check_identity
+from translation_tool.translation_db.entry_identity import (
+    ANY_LOCALE,
+    LOCALE_CHANGED_MESSAGE,
+    EntryIdentityChanged,
+    check_identity,
+)
 from translation_tool.translation_db.history_chain import is_state_after
 from translation_tool.translation_db.history_restore import HistoryRestoreMixin
 from translation_tool.translation_db.history_retention import (
@@ -1125,9 +1130,10 @@ class TranslationDB(
     def _adopt_stored_priority(self) -> None:
         """寫入前改用資料庫目前的優先序：開啟之後，其他連線可能已經變更。"""
         stored = source_priority.read(self._conn)
-        if stored.exists and not stored.codes:
+        problem = source_priority.refusal(stored)
+        if problem:
             raise DatabaseUnavailableError(
-                f"{stored.problem}。為避免選錯生效譯文已停止寫入，"
+                f"{problem}。為避免選錯生效譯文已停止寫入，"
                 f"請到設定頁重新套用「來源優先順序」：{self.path}",
                 DB_INCOMPLETE,
             )
@@ -4723,11 +4729,13 @@ class TranslationDB(
         propagate: bool = True,
         identity: tuple[str, ...] | None = None,
         en_us: str | None = None,
+        source_locale: str | None = ANY_LOCALE,
     ) -> list[Impact]:
         """儲存新譯文為人工未審核；文字未變時保留原 review 狀態。
 
         ``identity`` 是（類型、版本、模組、鍵），``en_us`` 是畫面上的原文；
-        編號已經屬於其他條目，或原文已經不同時丟出例外，不寫入。
+        ``source_locale`` 是預填機翻草稿時的來源語系。都在寫入交易內核對：
+        編號已經屬於其他條目，或原文、語系已經不同時丟出例外，不寫入。
         """
         text = new_zh_tw  # 原樣儲存：前後空白、換行、格式碼都不改動
         if not text.strip():
@@ -4737,6 +4745,10 @@ class TranslationDB(
         with self._tx() as conn:
             if identity is not None:
                 check_identity(conn, entry_id, identity, en_us)
+            if source_locale != ANY_LOCALE:
+                current = self.source_locales_for_entries([entry_id])[entry_id]
+                if current != source_locale:
+                    raise EntryIdentityChanged(LOCALE_CHANGED_MESSAGE)
             rows = self._same_content(conn, entry_id)
             ver_self = next((v for eid, v, *_ in rows if eid == entry_id), "")
             candidates = [row for row in rows if propagate or int(row[0]) == entry_id]

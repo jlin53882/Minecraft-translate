@@ -55,7 +55,14 @@ def test_protection_states_are_distinct(values, expected, color):
 def test_unreadable_database_never_looks_normal():
     lines = database_lines(DatabaseStatus(Path("x.db"), problem="讀取失敗：locked"))
     assert "locked" in lines["資料庫"][0]
-    for label in ("結構版本", "筆數", "來源優先序", "歷史封存", "保護清單"):
+    for label in (
+        "寫入限制",
+        "結構版本",
+        "筆數",
+        "來源優先序",
+        "歷史封存",
+        "保護清單",
+    ):
         assert lines[label][0] == "無法判定"
     assert lines["最近備份"][0].startswith("未知")
     missing = DatabaseStatus(Path("x.db"), exists=False)
@@ -244,3 +251,58 @@ def test_removed_backup_disappears_without_a_full_check(tmp_path, monkeypatch):
     assert service.database_status()[1].backup == found
     assert service.database_status()[1].backup is None
     service.clear_status_cache()
+
+
+def test_change_during_the_check_is_reported(panel, monkeypatch):
+    """查詢期間同一個檔案有變動：結果照常顯示，但提醒重新檢查。"""
+
+    def query(*, force=False):
+        checked = panel.state["signature"]
+        panel.state["signature"] = (checked[0], checked[1] + 1)
+        return checked, _status(checked[0])
+
+    monkeypatch.setattr(app_status, "database_status", query)
+    panel.did_mount()
+    assert "檢查期間資料庫有變動" in panel.note.value
+    panel.refresh()
+    assert "請重新檢查" in panel.note.value
+
+
+def test_failed_check_is_repeated_after_the_database_changes(panel):
+    panel.state["error"] = OSError("disk")
+    panel.did_mount()
+    panel.refresh()
+    assert len(panel.calls) == 1  # 同一個資料庫不自動重試
+    panel.state.update(signature=(Path("b.db"), 1), error=None)
+    panel.refresh()
+    assert len(panel.calls) == 2 and "b.db" in _text(panel)
+
+
+def test_failure_for_a_replaced_database_is_not_shown(panel, monkeypatch):
+    """查詢 A 失敗的期間設定換成 B：不顯示 A 的錯誤，改查 B。"""
+
+    def query(*, force=False):
+        panel.calls.append(force)
+        if len(panel.calls) == 1:
+            panel.state["signature"] = (Path("b.db"), 1)
+            raise OSError("disk")
+        return panel.state["signature"], _status("b.db")
+
+    monkeypatch.setattr(app_status, "database_status", query)
+    panel.did_mount()
+    assert len(panel.calls) == 2
+    assert "disk" not in panel.summary.value and "b.db" in _text(panel)
+
+
+def test_unreadable_settings_do_not_block_later_checks(panel, monkeypatch):
+    def broken():
+        raise OSError("config")
+
+    panel.state["error"] = OSError("config")
+    with monkeypatch.context() as patch:
+        patch.setattr(app_status, "database_signature", broken)
+        panel.did_mount()
+        assert "config" in _text(panel) and not panel.check_btn.disabled
+    panel.state["error"] = None
+    panel.refresh()
+    assert "無法判定" not in _text(panel)

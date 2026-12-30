@@ -686,17 +686,21 @@ class DuplicateCleanupMixin:
             for entry_id in (survivor_id, *duplicate_ids)
             for row in self._history_rows(entry_id)
         ]
-        if all(row["entry_id"] == survivor_id for row in rows):
-            return
         ids = [row["id"] for row in rows]
         ranks = dict(zip(ids, write_ranks(rows, ids), strict=True))
         ordered = sorted(rows, key=lambda r: (r["at"], ranks[r["id"]], r["id"]))
         # 開頭編號已經遞增的保留條目紀錄不用換；保留的條目本身也可能是亂的
         first = next(
-            i
-            for i, r in enumerate(ordered)
-            if r["entry_id"] != survivor_id or (i and r["id"] < ordered[i - 1]["id"])
+            (
+                i
+                for i, r in enumerate(ordered)
+                if r["entry_id"] != survivor_id
+                or (i and r["id"] < ordered[i - 1]["id"])
+            ),
+            None,
         )
+        if first is None:
+            return
         last = self._conn.execute("SELECT MAX(id) FROM history").fetchone()[0]
         # 依原條目分開：備註只會指向同一個條目的記錄
         numbers: dict[int, dict[int, int]] = defaultdict(dict)

@@ -1594,7 +1594,7 @@ def test_abort_stream_does_not_block_when_socket_unavailable():
             closed.set()
 
     started = time.monotonic()
-    client._abort_stream(_Response())
+    client._abort_stream(_Response(), threading.Event())
     assert time.monotonic() - started < 1
     release.set()
     assert closed.wait(2)

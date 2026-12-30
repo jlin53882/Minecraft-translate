@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import random
 from contextlib import closing
 
 import pytest
@@ -11,6 +12,7 @@ from tests.history_restore_support import (
     VERSION,
     clean,
     clean_all_but,
+    clean_listed,
     events,
     guide,
     restore,
@@ -606,3 +608,125 @@ def test_two_cleaned_entries_do_not_share_note_numbers(db, tmp_path):
     db.revert_cleanup(batch)
     notes = _live(db, _id_of(db, "g/a.md#0"), "note")
     assert f"還原 #（原編號 {lost}，記錄已移出）" in notes
+
+
+def test_merging_with_an_empty_alias_also_sorts_the_kept_entry(db):
+    """被併的別名沒有歷史：保留的條目原本就亂的紀錄仍要排好，否則下次寫入移錯。"""
+    keep = guide(db, OLD, "Iron Gear")
+    guide(db, NEW, "Iron Gear")
+    save(db, keep, "二", "三", "四", "鐵", "一")
+    _sql(db, "UPDATE translation SET zh_tw='鐵' WHERE entry_id=?", keep)
+    for day, text in enumerate("一二三四鐵", 1):
+        _sql(db, "UPDATE history SET at=? WHERE new_zh_tw=?", f"2026-01-0{day}", text)
+    _merge(db)
+    assert db._q("SELECT id FROM entry") == [(keep,)]
+    assert _live(db, keep) == list("一二三四鐵")
+    save(db, keep, "五")
+    assert _live(db, keep) == list("二三四鐵五")
+
+
+def _in_one_second(db):
+    for table in ("history", "history_archive"):
+        _sql(db, f"UPDATE {table} SET at=?", LATER)
+
+
+def _positions(db, entry_id, batches, merge_copies):
+    found = events(db, entry_id, merge_copies=merge_copies)
+    return [batches.index(e.raw["batch"]) for e in found]
+
+
+def test_every_copy_of_one_update_is_shown_together(archived):
+    """合併換過編號的副本：逐份列出時，同一次操作的每一份排在一起，先後和折疊時相同。"""
+    db = archived
+    first, second = (guide(db, key, "Iron Gear") for key in (OLD, NEW))
+    save(db, first, "甲")
+    save(db, second, "乙")
+    db.revert(_live(db, first, "id")[-1])
+    save(db, second, "鐵")
+    save(db, first, "鐵")
+    _in_one_second(db)
+    batches = [batch for (batch,) in db._q("SELECT batch FROM history ORDER BY id")]
+    _merge(db)
+    assert db._q("SELECT id FROM entry") == [(first,)]
+    assert _positions(db, first, batches, True) == [4, 3, 2, 1, 0]
+    assert _positions(db, first, batches, False) == [4, 3, 3, 2, 1, 1, 0]
+
+
+def test_updates_that_reused_one_number_stay_in_order(archived):
+    """合併復原後編號被下一次寫入重用：兩筆都封存且在同一秒時，仍依修訂序號排列。"""
+    db = archived
+    first, second = (guide(db, key, "Iron Gear") for key in (OLD, NEW))
+    save(db, first, "一")
+    save(db, second, "鐵")
+    save(db, first, "鐵")
+    assert db.revert_duplicate_cleanup(_merge(db)).complete
+    save(db, second, "乙")  # 讓下一筆剛好用到合併期間「鐵」的編號
+    save(db, first, *"二三四五六七八")
+    _in_one_second(db)
+    numbers = "SELECT history_id FROM history_archive WHERE new_zh_tw=? AND key=?"
+    assert db._one(numbers, ("二", OLD))[0] in {
+        n for (n,) in db._q(numbers, ("鐵", OLD))
+    }
+    found = [(e.raw["new_zh_tw"], e.view_only) for e in events(db, first)]
+    # 另一個別名的「鐵」在合併期間也封存過：歸屬無法確定，排在最舊
+    assert [text for text, _reason in found] == list("八七六五四三二鐵一鐵")
+    assert [text for text, reason in found if reason] == ["鐵"]
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_random_operations_keep_the_newest_records(db, tmp_path, seed):
+    """隨機交錯寫入、還原、清理、還原清理與合併：現行歷史一直依寫入先後，移出的是最舊的。"""
+    rng, order, pending = random.Random(seed), {}, []
+
+    def rows(entry_id):
+        return _live(db, entry_id, "batch, id")
+
+    def newest(batches):
+        return sorted(batches, key=order.get)[-5:]
+
+    def write(key, action):
+        entry_id = _id_of(db, key)
+        before = [batch for batch, _id in rows(entry_id)]
+        action(entry_id)
+        added = [batch for batch, _id in rows(entry_id) if batch not in order]
+        for batch in added:
+            order[batch] = len(order)
+            at = f"2026-01-01 00:00:{len(order) // 4:02}"  # 每四筆同一秒
+            _sql(db, "UPDATE history SET at=? WHERE batch=?", at, batch)
+        assert [batch for batch, _id in rows(entry_id)] == newest(before + added)
+
+    def undo(entry_id):
+        if found := rows(entry_id):
+            db.revert(found[-1][1])
+
+    guide(db, "other.md#0", "Else")
+    for number in range(40):
+        keys = [key for (key,) in db._q("SELECT key FROM entry ORDER BY key")]
+        aliases = [key for key in keys if key in (OLD, NEW)]
+        step = rng.choice(("save", "save", "undo", "clean", "restore", "merge"))
+        if step == "restore" and pending:
+            batch, before = pending.pop()
+            db.revert_cleanup(batch)
+            for key, wanted in before.items():
+                assert [b for b, _id in rows(_id_of(db, key))] == wanted
+        elif step == "clean" and aliases and not pending:
+            before = {key: [b for b, _id in rows(_id_of(db, key))] for key in aliases}
+            batch = clean_listed(db, tmp_path / f"{number}.json")
+            left = {key for (key,) in db._q("SELECT key FROM entry")}
+            if gone := {k: v for k, v in before.items() if k not in left}:
+                pending.append((batch, gone))
+            text = f"占用{number}"  # 用掉剛釋出的編號
+            write("other.md#0", lambda i, t=text: save(db, i, t))
+        elif step == "merge" and len(aliases) == 2:
+            for key in rng.sample(aliases, 2):
+                write(key, lambda i: save(db, i, "鐵"))
+            both = [b for key in aliases for b, _id in rows(_id_of(db, key))]
+            _merge(db)
+            (left,) = {k for (k,) in db._q("SELECT key FROM entry")} & {OLD, NEW}
+            assert [b for b, _id in rows(_id_of(db, left))] == newest(both)
+        elif step in ("save", "undo") and not pending:
+            key = rng.choice((OLD, NEW))
+            if key not in keys:
+                guide(db, key, LICENSE)
+            text = f"{number}"
+            write(key, undo if step == "undo" else lambda i, t=text: save(db, i, t))

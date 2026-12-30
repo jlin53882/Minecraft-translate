@@ -54,7 +54,7 @@ def write_ranks(rows: Sequence[Mapping[str, Any]], numbers: Sequence[int]) -> li
     ranks = list(numbers)
     for indexes in seconds.values():
         indexes.sort(key=lambda index: numbers[index])
-        order = [_revision_rank(rows[index]) for index in indexes]
+        order = [revision_rank(rows[index]) for index in indexes]
         latest = [0, *accumulate(order, max)]
         # 寫入的序號一定大於先前所有的寫入，以及先前清除所清掉的寫入
         if any(
@@ -66,7 +66,7 @@ def write_ranks(rows: Sequence[Mapping[str, Any]], numbers: Sequence[int]) -> li
     return ranks
 
 
-def _revision_rank(row: Mapping[str, Any]) -> int:
+def revision_rank(row: Mapping[str, Any]) -> int:
     """修訂序號換成可比較的數值；清掉譯文的記錄緊接在它清掉的那次寫入之後。"""
     if row["new_revision"] is not None:
         return 2 * row["new_revision"]

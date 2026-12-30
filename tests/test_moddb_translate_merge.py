@@ -169,10 +169,10 @@ def test_rejected_representative_leaves_the_whole_group_unwritten(db_path, monke
     assert rows["item.foo.a"].zh_tw == "" and rows["item.foo.b"].zh_tw == ""
     assert rows["item.foo.c"].zh_tw == "翻:Plate"
     # 同組條目也列進待人工確認，預填同一個 AI 譯文
-    flagged = {int(k): v for k, v in summary["flagged_entries"].items()}
+    flagged = {k: (v.key, v.text) for k, v in summary["flagged_entries"].items()}
     assert flagged == {
-        rows["item.foo.a"].id: "翻:Gear\n",
-        rows["item.foo.b"].id: "翻:Gear\n",
+        rows["item.foo.a"].id: ("item.foo.a", "翻:Gear\n"),
+        rows["item.foo.b"].id: ("item.foo.b", "翻:Gear\n"),
     }
     db.close()
 

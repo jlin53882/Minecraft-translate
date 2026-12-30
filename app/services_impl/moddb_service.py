@@ -83,7 +83,8 @@ from translation_tool.translation_db.cross_version_review import (
     reference_issues,
     target_issues,
 )
-from translation_tool.translation_db.db_status import quick_write_problem
+from translation_tool.translation_db.db_status import quick_limits
+from translation_tool.translation_db.entry_identity import ANY_LOCALE
 from translation_tool.translation_db.history_revert import RevertChanged
 from translation_tool.translation_db.models import QUALITY_TOKEN_CATEGORIES
 from translation_tool.translation_db.quality import token_issues, whitespace_note
@@ -132,6 +133,7 @@ from translation_tool.utils.worker_count import resolve_worker_count
 
 # View 經由本模組取用資料庫型別與常數（View 不直接 import translation_tool 引擎）
 __all__ = [
+    "ANY_LOCALE",
     "CATEGORY_FILL",
     "CATEGORY_INCONSISTENT",
     "MAX_SOURCE_CHARS",
@@ -385,12 +387,14 @@ def summarize_database(settings: DbSettings | None = None) -> dict[str, Any] | N
     """儀表板用的簡要摘要；資料庫不存在時回傳 None（不會建立檔案）。
 
     檔案存在卻不能用（被占用、損壞、其他用途的 SQLite、版本太新）時回傳 ``{"problem": 原因}``，
-    讓畫面說明原因而不是誤顯示「尚未建立」。
+    讓畫面說明原因而不是誤顯示「尚未建立」。讀得到但寫入受限時照常回傳統計，另外附上
+    ``open_problem``（不能以可寫方式開啟）與 ``write_problem``（不能寫入，包含前者）；
+    影響多大由各頁依自己開啟資料庫的方式決定。
     """
     settings = settings or current_settings()
 
-    def read(db: TranslationDB) -> tuple[str, list[VersionStat]]:
-        return quick_write_problem(db._conn, db.path), db.version_stats()
+    def read(db: TranslationDB) -> tuple[str, str, list[VersionStat]]:
+        return *quick_limits(db._conn, db.path), db.version_stats()
 
     try:
         result = query_db(settings, read)
@@ -398,9 +402,7 @@ def summarize_database(settings: DbSettings | None = None) -> dict[str, Any] | N
         return {"problem": str(exc)}
     if result is None:
         return None
-    problem, stats = result
-    if problem:  # 讀得到但不能寫入：任務開始前就要說明
-        return {"problem": problem}
+    open_problem, write_problem, stats = result
     total = sum(s.total for s in stats)
     translated = total - sum(s.untranslated for s in stats)
     return {
@@ -409,6 +411,8 @@ def summarize_database(settings: DbSettings | None = None) -> dict[str, Any] | N
         "translated": translated,
         "progress": round(100 * translated / total) if total else 0,
         "target_version": settings.version,
+        "open_problem": open_problem,
+        "write_problem": write_problem,
     }
 
 

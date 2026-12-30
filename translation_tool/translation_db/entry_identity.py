@@ -7,6 +7,13 @@ import sqlite3
 IDENTITY = ("kind", "mc_version", "mod_id", "key")
 
 
+ANY_LOCALE = "*"  # 寫入時不核對來源語系；None 是「語系不明」，也是要核對的值
+LOCALE_CHANGED_MESSAGE = (
+    "這個條目的來源語系在機翻之後已經改變，沒有儲存；"
+    "請重新整理並對照目前的原文，再決定要不要採用這段譯文"
+)
+
+
 class EntryIdentityChanged(ValueError):
     """編號已經沒有條目，或給了其他條目使用；訊息可直接顯示給使用者。"""
 
@@ -34,4 +41,10 @@ def check_identity(
         )
 
 
-__all__ = ["IDENTITY", "EntryIdentityChanged", "check_identity"]
+__all__ = [
+    "ANY_LOCALE",
+    "IDENTITY",
+    "LOCALE_CHANGED_MESSAGE",
+    "EntryIdentityChanged",
+    "check_identity",
+]
