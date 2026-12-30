@@ -1584,6 +1584,56 @@ def _markdown_literal_regions(text: str) -> list[tuple[int, int]]:
     return merged
 
 
+_MARKDOWN_BRACKET_RE = re.compile(r"\\.|[\[\]]", re.DOTALL)
+
+
+def _markdown_link_spans(text: str) -> list[tuple[int, int]]:
+    """完整 ``[文字](目標)`` 的目標範圍（不含圓括號）；只取含冒號、不含空白的目標。
+
+    行內程式碼與跳脫的括號不算連結的括號；沒有對應左方括號的 ``](目標)`` 不算連結。
+    """
+    if "](" not in text:
+        return []
+    masked = list(text)
+    for start, end in _code_span_regions(text) if "`" in text else ():
+        masked[start:end] = "\0" * (end - start)
+    visible = "".join(masked)
+    closes = dict(_link_target_regions(visible))
+    spans: list[tuple[int, int]] = []
+    opened = resume = 0
+    for match in _MARKDOWN_BRACKET_RE.finditer(visible):
+        start, bracket = match.start(), match.group(0)
+        if start < resume or len(bracket) > 1:
+            continue
+        if bracket == "[":
+            opened += 1
+            continue
+        end = closes.get(start)
+        resume = end or resume
+        if not opened:
+            continue
+        opened -= 1
+        target = text[start + 2 : end - 1] if end else ""
+        if ":" in target and not re.search(r"\s", target):
+            spans.append((start + 2, end - 1))
+    return spans
+
+
+def markdown_link_targets(text: str) -> list[str]:
+    """依序取出 ``[文字](目標)`` 的頁面、物品與網址目標；顏色碼等沒有冒號的不算。"""
+    return [text[start:end] for start, end in _markdown_link_spans(text)]
+
+
+def drop_markdown_link_targets(text: str) -> str:
+    """移除 :func:`markdown_link_targets` 會取出的目標，其他文字不變。"""
+    parts: list[str] = []
+    position = 0
+    for start, end in _markdown_link_spans(text):
+        parts.append(text[position:start])
+        position = end
+    return "".join([*parts, text[position:]])
+
+
 def _mask_markdown_literals(text: str) -> str:
     """把行內程式碼與連結目標換成等長的 ``\0``，位置不變。"""
     regions = _markdown_literal_regions(text)

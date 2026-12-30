@@ -18,11 +18,13 @@ from translation_tool.core.lm_batch_budget import (
     select_batch_size,
 )
 from translation_tool.core.lm_batch_planner import next_batch
+from translation_tool.core.lm_format_policy import lost_link_issues
 from translation_tool.core.lm_translator_shared_cache import (
     CacheRule,
     cache_quality_issues,
     cache_storage_text,
     get_default_cache_rules,
+    restore_cache_hit_text,
 )
 from translation_tool.utils.cache_manager import (
     add_to_cache,
@@ -154,7 +156,11 @@ def _split_blank_items(
 
 def _quality_issues_for_cache(it: dict[str, Any]) -> list[str]:
     """Run the shared quality gate before any plugin can write translation cache."""
-    return cache_quality_issues(it, str(it.get("text") or ""))
+    text = str(it.get("text") or "")
+    return [
+        *cache_quality_issues(it, text),
+        *lost_link_issues(it, restore_cache_hit_text(it)),
+    ]
 
 
 def _lm_config() -> dict[str, Any]:
