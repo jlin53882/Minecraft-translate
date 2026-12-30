@@ -729,6 +729,8 @@ class _BatchRoundOutcome:
     action: BatchAction | None = None
     learned_budget: bool = False
     fallback_reason: str | None = None
+    # 回覆格式不符且不是輸出 token 用盡：不能再縮小時可以原批次重送一次
+    contract_resend: bool = False
 
 
 def _format_remaining(seconds: float) -> str:
@@ -2700,6 +2702,20 @@ def _perform_provider_request(
         raise
 
 
+def _empty_reply_outcome(
+    runtime: _BatchRuntime, round_data: _BatchRound
+) -> _BatchRoundOutcome:
+    """所有模型都試過、其中有模型正常結束卻沒有任何文字：和沒有 JSON 一樣視為回覆格式不符。"""
+    detail = "empty response"
+    runtime.contract_errors.append(detail)
+    _note_contract_error(runtime, round_data, detail)
+    return _BatchRoundOutcome(
+        BatchAction.SHRINK_BATCH,
+        fallback_reason="response_contract",
+        contract_resend=True,
+    )
+
+
 def _attempt_batch(
     runtime: _BatchRuntime, round_data: _BatchRound
 ) -> _BatchRoundOutcome:
@@ -2711,6 +2727,7 @@ def _attempt_batch(
         return _BatchRoundOutcome(BatchAction.EXHAUSTED)
     pinned_round = runtime.pinned_model_index is not None
     skipped_by_quota: set[int] = set()
+    empty_reply = False
     for model_index in model_indices:
         raise_if_cancelled()
         if model_index in runtime.missing_models:
@@ -2737,6 +2754,7 @@ def _attempt_batch(
                 )
             )
             if not raw_text:
+                empty_reply |= api_meta.get("finish_reason") != "MAX_TOKENS"
                 _abandon_model(runtime, quota, model_index, model_indices, pinned_round)
                 continue
             finish_reason = api_meta.get("finish_reason")
@@ -2758,6 +2776,7 @@ def _attempt_batch(
                     fallback_reason=_truncation_fallback_reason(
                         runtime, round_data, finish_reason
                     ),
+                    contract_resend=finish_reason != "MAX_TOKENS",
                 )
 
             result, missing = _merge_batch_response(
@@ -2780,6 +2799,7 @@ def _attempt_batch(
                     BatchAction.SHRINK_BATCH,
                     learned_budget=True,
                     fallback_reason="response_contract",
+                    contract_resend=finish_reason != "MAX_TOKENS",
                 )
             return _finish_successful_batch(
                 runtime,
@@ -2819,6 +2839,8 @@ def _attempt_batch(
 
     # Model pool exhausted: the outer loop must shrink/skip this prefix,
     # rather than treating the exhausted pool as an endless next-model retry.
+    if empty_reply:
+        return _empty_reply_outcome(runtime, round_data)
     return _BatchRoundOutcome(BatchAction.SHRINK_BATCH)
 
 
@@ -2845,10 +2867,7 @@ def _claim_contract_resend(
     直接放棄會連同已答對的項目一起留下原文；漏答、id 錯誤或 JSON 不完整多半重送就會恢復。
     """
     head = runtime.remaining_item_ids[0]
-    if (
-        outcome.fallback_reason != "response_contract"
-        or runtime.contract_retry_head == head
-    ):
+    if not outcome.contract_resend or runtime.contract_retry_head == head:
         return False
     runtime.contract_retry_head = head
     log_warning(f"[↻] 回覆格式不符且批次已是最小（{size} 筆），原批次重送一次")
@@ -2886,6 +2905,7 @@ def _apply_batch_shrink(
 
     at_limit = new_size <= 0 or new_size == basis
     if at_limit and _claim_contract_resend(runtime, outcome, basis):
+        interruptible_sleep(runtime.batch_interval_sec)
         return
 
     _note_contract_progress(runtime, basis, new_size)

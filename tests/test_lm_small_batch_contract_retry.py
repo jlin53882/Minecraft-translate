@@ -9,6 +9,9 @@ import pytest
 
 from translation_tool.core import lm_translator
 from translation_tool.core.lm_translator_main import translate_batch_smart
+from translation_tool.core.lm_translator_shared_loop import (
+    translate_items_with_cache_loop,
+)
 
 GEMINI = "translation_tool.core.lm_translator_main.call_gemini_requests"
 
@@ -34,6 +37,8 @@ BAD_REPLIES = {
     "錯誤 id": lambda ok: json.dumps({"items": [{**ok[0], "id": "zz"}, *ok[1:]]}),
     "重複 id": lambda ok: json.dumps({"items": [*ok, ok[0]]}),
     "不是 JSON": lambda ok: "抱歉，我無法回答",
+    "空字串": lambda ok: "",
+    "只有空白": lambda ok: " \n ",
     "JSON 不完整": lambda ok: '{"items":[{"id":"0","val',
 }
 
@@ -41,7 +46,9 @@ BAD_REPLIES = {
 @pytest.fixture
 def gemini(monkeypatch):
     """假的 Gemini：``bad_calls`` 指定第幾次請求回傳壞回覆。"""
-    state = SimpleNamespace(calls=[], bad=None, bad_calls=lambda n: False)
+    state = SimpleNamespace(
+        calls=[], bad=None, bad_calls=lambda n: False, finish="STOP"
+    )
     config = {
         "lm_translator": {
             "initial_batch_size_lang": 300,
@@ -63,7 +70,9 @@ def gemini(monkeypatch):
     def fake(*, payload, meta_out=None, **_kw):
         state.calls.append([i["id"] for i in payload["items"]])
         if meta_out is not None:
-            meta_out.update(finish_reason="STOP", prompt_tokens=1, candidates_tokens=1)
+            meta_out.update(
+                finish_reason=state.finish, prompt_tokens=1, candidates_tokens=1
+            )
         ok = _good(payload)
         if state.bad_calls(len(state.calls)):
             return state.bad(ok)
@@ -108,6 +117,42 @@ def test_each_minimum_batch_has_its_own_single_resend(gemini):
 
     assert [len(c) for c in gemini.calls] == [40, 20, 20, 20, 20]
     assert [bool(r.get("_untranslated")) for r in results] == [True] * 20 + [False] * 20
+
+
+@pytest.mark.parametrize(
+    "reply", ['{"items":[]}', "抱歉，我無法回答", "", '{"items":[{"id":"0","val']
+)
+def test_output_limit_is_not_resent(gemini, reply):
+    """輸出 token 用盡時重送同一批沒有幫助，也會重複縮減跨批次共用的預算。"""
+    gemini.finish = "MAX_TOKENS"
+    gemini.bad, gemini.bad_calls = lambda ok: reply, lambda n: True
+
+    results, _status = translate_batch_smart(_items(13), 13)
+
+    assert len(gemini.calls) == 1
+    assert all(r["_untranslated"] for r in results)
+
+
+def test_shared_loop_counts_and_caches_only_translated_items(gemini):
+    """一批保留原文、一批成功、夾一筆空白原文：筆數與快取都只算真正翻好的。"""
+    cached: list[str] = []
+    gemini.bad, gemini.bad_calls = BAD_REPLIES["漏答一筆"], lambda n: n <= 3
+    items = _items(40)
+    items.insert(5, {**items[0], "path": "blank", "text": " ", "source_text": " "})
+
+    result = translate_items_with_cache_loop(
+        items,
+        translate_batch_smart=translate_batch_smart,
+        batch_size_by_type={"lang": 40},
+        cache_add=lambda _type, path, *_a, **_k: cached.append(path) or True,
+        cache_save=lambda *_a, **_k: True,
+        reload_cache=False,
+        sleep_seconds_between_batches=0,
+    )
+
+    assert result.processed == 41
+    assert lm_translator._kept_source_count(result, items) == 20
+    assert cached == [f"k{i}" for i in range(20, 40)]
 
 
 def test_final_message_reports_items_kept_in_source_language():
