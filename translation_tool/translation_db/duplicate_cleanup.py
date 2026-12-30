@@ -16,6 +16,12 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
+from translation_tool.translation_db.history_chain import (
+    content,
+    has_revision,
+    renumber_note,
+    write_ranks,
+)
 from translation_tool.translation_db.history_retention import prune_history_for_entries
 from translation_tool.translation_db.identity import canonical_entry_key
 from translation_tool.translation_db.operation_progress import (
@@ -331,6 +337,9 @@ class DuplicateCleanupMixin:
                     for entry in group.entries
                     if entry.entry_id != survivor.entry_id
                 ]
+                self._merge_history_rows(
+                    survivor.entry_id, duplicate_ids, history_floor
+                )
                 for duplicate_id in duplicate_ids:
                     self._merge_duplicate_entry(survivor.entry_id, duplicate_id)
                     tracker.tick()
@@ -343,6 +352,7 @@ class DuplicateCleanupMixin:
                             [group.kind, version, group.mod_id, entry.key]
                             for entry in group.entries
                         ],
+                        "archive_bounds": self._archive_bounds(),
                     }
                 )
             tracker.complete()
@@ -608,7 +618,6 @@ class DuplicateCleanupMixin:
 
     def _merge_duplicate_entry(self, survivor_id: int, duplicate_id: int) -> None:
         self._merge_translation_rows(survivor_id, duplicate_id)
-        self._copy_history_rows(survivor_id, duplicate_id)
         self._copy_source_changes(survivor_id, duplicate_id)
         merge_variants(self._conn, survivor_id, duplicate_id)
         self._delete_entry_with_source_changes(duplicate_id)
@@ -673,20 +682,90 @@ class DuplicateCleanupMixin:
                 (row["revision"], cursor.lastrowid),
             )
 
-    def _copy_history_rows(self, survivor_id: int, duplicate_id: int) -> None:
-        cursor = self._conn.execute(
-            "SELECT * FROM history WHERE entry_id=?", (duplicate_id,)
+    def _merge_history_rows(
+        self, survivor_id: int, duplicate_ids: list[int], floor: int
+    ) -> None:
+        """把一組被合併條目的歷史依時間併入保留的條目。
+
+        歷史的先後與保留筆數都依編號判斷：保留的條目在併入的紀錄之後還有紀錄時，那些紀錄要一起
+        換成更大的編號，否則較新的紀錄會被當成最舊的移出。整組一次排好，才能都用原編號比較。
+        新編號一律大於 ``floor``（交易開始時的最大編號），保留筆數的整理才找得到這個條目。
+        """
+        rows: list[dict[str, Any]] = []
+        known: dict[tuple, int] = {}
+        copies: dict[int, list[dict[str, Any]]] = defaultdict(list)
+        for entry_id in (survivor_id, *duplicate_ids):
+            for row in self._history_rows(entry_id):
+                key = content(row) if has_revision(row) else None
+                if key in known and entry_id != survivor_id:
+                    copies[known[key]].append(row)  # 先前合併過的同一次操作不重複占位
+                    continue
+                if key is not None:
+                    known.setdefault(key, row["id"])
+                rows.append(row)
+        ids = [row["id"] for row in rows]
+        owners = [row["entry_id"] for row in rows]
+        ranks = dict(zip(ids, write_ranks(rows, ids, owners), strict=True))
+        ordered = sorted(rows, key=lambda r: (r["at"], ranks[r["id"]]))
+        # 開頭編號已經遞增的保留條目紀錄不用換；保留的條目本身也可能是亂的
+        first = next(
+            (
+                i
+                for i, r in enumerate(ordered)
+                if r["entry_id"] != survivor_id
+                or (i and r["id"] < ordered[i - 1]["id"])
+            ),
+            None,
         )
-        columns = [description[0] for description in cursor.description]
-        for row in cursor.fetchall():
-            values = dict(zip(columns, row, strict=True))
-            values["entry_id"] = survivor_id
-            values.pop("id", None)
-            names = list(values)
+        if first is None:
+            return
+        # 前一組刪掉的副本可能正好占著最大編號，不能只看目前的最大值
+        last = max(
+            floor, self._conn.execute("SELECT MAX(id) FROM history").fetchone()[0]
+        )
+        # 依原條目分開：備註只會指向同一個條目的記錄
+        numbers: dict[int, dict[int, int]] = defaultdict(dict)
+        for row in ordered[:first]:
+            for same in (row, *copies[row["id"]]):
+                numbers[same["entry_id"]][same["id"]] = row["id"]
+        for number, row in enumerate(ordered[first:], last + 1):
+            old = row["id"]
+            note = renumber_note(row["note"], numbers[row["entry_id"]])
+            for same in (row, *copies[old]):
+                numbers[same["entry_id"]][same["id"]] = number
+            if row["entry_id"] == survivor_id:
+                self._conn.execute(
+                    "UPDATE history SET id=?, note=? WHERE id=?", (number, note, old)
+                )
+                continue
+            values = row | {"id": number, "entry_id": survivor_id, "note": note}
             self._conn.execute(
-                f"INSERT INTO history ({','.join(names)}) VALUES ({_marks(len(names))})",
-                tuple(values[name] for name in names),
+                f"INSERT INTO history ({','.join(values)}) VALUES ({_marks(len(values))})",
+                tuple(values.values()),
             )
+
+    def _history_rows(self, entry_id: int) -> list[dict[str, Any]]:
+        cursor = self._conn.execute(
+            "SELECT * FROM history WHERE entry_id=? ORDER BY id", (entry_id,)
+        )
+        columns = [item[0] for item in cursor.description]
+        return [dict(zip(columns, row, strict=True)) for row in cursor]
+
+    def _archive_bounds(self) -> dict[str, int]:
+        """兩個封存表目前最大的編號；沒有封存表或沒有內容時是 0。
+
+        被合併的鍵之後可能重建成別的條目，之後封存的紀錄編號一定更大。
+        """
+        return {
+            table: self._conn.execute(
+                f"SELECT COALESCE(MAX(archive_id), 0) FROM {table}"
+            ).fetchone()[0]
+            if self._conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
+            ).fetchone()
+            else 0
+            for table in ("history_archive", "variant_history_archive")
+        }
 
     def _copy_source_changes(self, survivor_id: int, duplicate_id: int) -> None:
         duplicate = self._conn.execute(

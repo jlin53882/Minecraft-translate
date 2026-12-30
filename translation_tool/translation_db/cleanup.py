@@ -48,6 +48,8 @@ from translation_tool.core.text_sniffer import (
     lang_non_text_reason,
     value_shape_reason,
 )
+from translation_tool.translation_db.history_chain import noted_number, renumber_note
+from translation_tool.translation_db.identity import canonical_entry_key
 from translation_tool.translation_db.operation_progress import (
     OperationProgress,
     ProgressCallback,
@@ -1155,6 +1157,21 @@ class CleanupMixin:
             )
         return set(ids) - used
 
+    def _with_aliases(self, chosen: set[int], candidates: set[int]) -> set[int]:
+        """``chosen`` 加上 ``candidates`` 之中和它們是同一個鍵的不同寫法的條目。"""
+        if not chosen:
+            return set()
+        groups: dict[tuple[str, ...], set[int]] = defaultdict(set)
+        for chunk in _chunks(sorted(candidates)):
+            for entry_id, kind, version, mod_id, key in self._conn.execute(
+                "SELECT id, kind, mc_version, mod_id, key FROM entry "
+                f"WHERE id IN ({_marks(len(chunk))})",
+                tuple(chunk),
+            ):
+                name = canonical_entry_key(kind, key)
+                groups[kind, version, mod_id, name].add(entry_id)
+        return chosen.union(*(ids for ids in groups.values() if ids & chosen))
+
     def _insert_rows(
         self,
         table: str,
@@ -1162,10 +1179,23 @@ class CleanupMixin:
         rows: Sequence[Sequence],
         progress: OperationProgress | None = None,
     ) -> dict[int, int]:
-        """寫入列；原編號沒被用掉就沿用，被用掉就換新編號。回傳 原編號 → 實際編號。"""
+        """寫入列；原編號沒被用掉就沿用，被用掉就換新編號。回傳 原編號 → 實際編號。
+
+        歷史的先後與保留筆數都依編號判斷，所以條目只要有一筆要換編號，就和同一批裡可能與它合併的
+        別名一起依原順序換新編號，之後合併同一秒的記錄時才分得出先後。其他條目沿用原編號。
+        """
         id_index = list(columns).index("id")
         free = self._free_ids(table, [int(r[id_index]) for r in rows])
+        is_history = table == "history"
+        if is_history:
+            rows = sorted(rows, key=lambda r: int(r[id_index]))
+            owner, note = columns.index("entry_id"), columns.index("note")
+            clashed = {r[owner] for r in rows if int(r[id_index]) not in free}
+            moving = self._with_aliases(clashed, {r[owner] for r in rows})
+            free = {int(r[id_index]) for r in rows if r[owner] not in moving}
         kept = [r for r in rows if int(r[id_index]) in free]
+        if is_history:
+            kept = self._mark_lost_targets(kept, id_index, owner, note)
         moved = [r for r in rows if int(r[id_index]) not in free]
         mapping: dict[int, int] = {}
         for (
@@ -1176,16 +1206,41 @@ class CleanupMixin:
             if progress is not None:
                 progress.tick()
         names = [c for c in columns if c != "id"]
+        by_owner: dict[int, dict[int, int]] = defaultdict(dict)
         for values in moved:
+            if is_history:
+                values = list(values)
+                numbers = by_owner[values[owner]]
+                values[note] = renumber_note(values[note], numbers)
             rest = [v for c, v in zip(columns, values, strict=True) if c != "id"]
             cursor = self._conn.execute(
                 f"INSERT INTO {table} ({','.join(names)}) VALUES ({_marks(len(names))})",
                 tuple(rest),
             )
             mapping[int(values[id_index])] = int(cursor.lastrowid)
+            if is_history:  # 備註只會指向同一個條目的記錄
+                numbers[int(values[id_index])] = int(cursor.lastrowid)
             if progress is not None:
                 progress.tick()
         return mapping
+
+    def _mark_lost_targets(
+        self, rows: list[Sequence], number: int, owner: int, note: int
+    ) -> list[Sequence]:
+        """沿用原編號的歷史：備註指向的記錄已移出、編號又給了別的條目時，寫明那是原編號。
+
+        其餘三個參數是編號、條目與備註的欄位位置。
+        """
+        owners = {int(row[number]): row[owner] for row in rows}
+        targets = {noted_number(row[note]) for row in rows} - {None}
+        taken = (targets - self._free_ids("history", sorted(targets))) | set(owners)
+        marked = []
+        for row in rows:
+            target = noted_number(row[note])
+            if target in taken and owners.get(target) != row[owner]:
+                row = [*row[:note], renumber_note(row[note], {}), *row[note + 1 :]]
+            marked.append(row)
+        return marked
 
     def _restored_identities(self, batch_id: str) -> set[tuple[str, str, str, str]]:
         """已還原條目的 ``(類型, 版本, 模組, 鍵值)``；用身分而不是編號，編號之後可能被重用。"""

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 from translation_tool.translation_db import KIND_LANG, ScanItem
 from translation_tool.translation_db.history_evidence import ABSENT, SourceState
 from translation_tool.translation_db.schema import SRC_MANUAL
@@ -46,3 +48,36 @@ def restore(db, entry_id, event, side):
     preview = db.preview_history_restore(event, side)
     db.apply_history_restore(preview, actor="乙")
     return preview
+
+
+def clean(db, report):
+    batch = clean_listed(db, report)
+    assert db._q("SELECT id FROM entry") == []
+    return batch
+
+
+def clean_all_but(db, report, entry_id):
+    batch = clean_listed(db, report)
+    assert db._q("SELECT id FROM entry") == [(entry_id,)]
+    return batch
+
+
+def clean_listed(db, report):
+    """在檢查檔把所有項目標成刪除，再預覽與確認。"""
+    db.export_protected_report(VERSION, report)
+    data = json.loads(report.read_text(encoding="utf-8"))
+    for item in data["items"]:
+        item["delete"] = True
+    report.write_text(json.dumps(data), encoding="utf-8")
+    return db.apply_cleanup(report, db.preview_cleanup(report).token).batch_id
+
+
+def guide(db, key, english):
+    """直接建立條目：掃描會把新舊路徑整理成同一個鍵。"""
+    db._conn.execute(
+        "INSERT INTO entry (kind, mc_version, mod_id, key, en_us) "
+        "VALUES ('guide', ?, 'foo', ?, ?)",
+        (VERSION, key, english),
+    )
+    db._conn.commit()
+    return db._one("SELECT id FROM entry WHERE key=?", (key,))[0]
