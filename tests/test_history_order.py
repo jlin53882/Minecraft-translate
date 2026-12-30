@@ -22,6 +22,7 @@ from tests.history_restore_support import (
 from translation_tool.translation_db import TranslationDB
 from translation_tool.translation_db import history_archive as archive
 from translation_tool.translation_db.history_evidence import ABSENT
+from translation_tool.translation_db.variants import ensure_variant
 
 LICENSE = "Permission is hereby granted, free of charge, to any person."
 SECOND = "2026-01-01 00:00:00"
@@ -723,29 +724,50 @@ def test_restoring_a_batch_again_does_not_count_one_update_twice(db, tmp_path):
             assert int(note.rpartition("#")[2]) in range(1, number)
 
 
-def test_dropping_a_copy_does_not_skip_retention_of_the_next_group(db, tmp_path):
-    """第一組併入的全是副本、又占著最大編號：刪掉後，下一組超出保留筆數的仍要移出。"""
+@pytest.mark.parametrize("others", [["zoo"], ["aaa"], ["zoo", "zzz"], ["aaa", "zoo"]])
+def test_dropping_a_copy_does_not_skip_retention_of_other_groups(db, tmp_path, others):
+    """一組併入的全是副本、又占著最大編號：不論其他組排在前後，超出保留筆數的都要移出。"""
     first, second = (guide(db, key, LICENSE) for key in (OLD, NEW))
     save(db, first, "甲1", "甲2", "甲3", "甲4", "鐵")
     save(db, guide(db, "g/c.md#0", LICENSE), "丙")
     save(db, second, "鐵")
     batch = _clean_only(db, tmp_path / "r.json", {NEW, "g/c.md#0"})
-    save(
-        db, guide(db, "g/c.md#0", LICENSE), "占用", "占用二"
-    )  # 這一筆衝突，整批還沒還原完
+    # 其中一筆衝突，整批還沒還原完
+    save(db, guide(db, "g/c.md#0", LICENSE), "占用", "占用二")
     assert not db.revert_cleanup(batch).complete
     _merge(db)
-    kept, alias = (guide(db, key.replace("foo", "zoo"), LICENSE) for key in (OLD, NEW))
-    save(db, kept, "丁1", "丁2", "丁3", "丁4", "金")
-    save(db, alias, "金")
+    groups = {
+        name: [guide(db, key.replace("foo", name), LICENSE) for key in (OLD, NEW)]
+        for name in others
+    }
+    for kept, alias in groups.values():
+        save(db, kept, "丁1", "丁2", "丁3", "丁4", "金")
+        save(db, alias, "金")
+        variant = ensure_variant(db._conn, alias, "Spare Motor")
+        _sql(
+            db,
+            "INSERT INTO variant_history (variant_id, batch, action, source, new_zh_tw) "
+            "VALUES (?, 'b', 'manual', 1, '備用')",
+            variant,
+        )
     db.revert_cleanup(batch)  # 被併掉的別名又放回來，原編號已被占用，拿到最大的編號
     owner = db._one("SELECT entry_id FROM history ORDER BY id DESC LIMIT 1")[0]
     assert owner == _id_of(db, NEW)
-    before = db._q("SELECT * FROM history ORDER BY id")
+    before = _all_history(db)
     merged = _merge(db)
-    assert _live(db, kept) == ["丁2", "丁3", "丁4", "金", "金"]
-    db.revert_duplicate_cleanup(merged)
-    assert db._q("SELECT * FROM history ORDER BY id") == before
+    assert _live(db, first) == ["甲2", "甲3", "甲4", "鐵", "鐵"]
+    for kept, _alias in groups.values():
+        assert _live(db, kept) == ["丁2", "丁3", "丁4", "金", "金"]
+    assert db.revert_duplicate_cleanup(merged).complete
+    assert _all_history(db) == before
+
+
+def _all_history(db):
+    # 其他原文的編號在復原時會重新配置，只比對所屬條目與內容
+    return db._q("SELECT * FROM history ORDER BY id"), db._q(
+        "SELECT v.entry_id, v.en_us, h.batch, h.action, h.new_zh_tw FROM entry_variant v "
+        "JOIN variant_history h ON h.variant_id=v.id ORDER BY v.entry_id, h.id"
+    )
 
 
 def _alias_id(db):
