@@ -3,27 +3,45 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from functools import lru_cache
 
 from translation_tool.utils.cache_registry import register_cache
 
 _TERM_SEPARATOR_RE = re.compile(r"[-_]+")
 _TERM_WHITESPACE_RE = re.compile(r"\s+")
-# ``[文字](目標)`` 的目標：不含空白，可含最多兩層成對括號（例如 Wiki 的 ``Item_(mod)``）。
-_LINK_TARGET_RE = re.compile(r"\]\(((?:[^()\s]|\((?:[^()\s]|\([^()\s]*\))*\))*)\)")
+# 連結的括號：``[``、``]``，或 ``](目標)``。目標不含空白，可含最多兩層成對括號
+# （例如 Wiki 的 ``Item_(mod)``）。
+_LINK_BRACKET_RE = re.compile(
+    r"\[|\](?:\(((?:[^()\s]|\((?:[^()\s]|\([^()\s]*\))*\))*)\))?"
+)
+
+
+def _link_target_matches(text: str) -> Iterator[re.Match[str]]:
+    """逐一取出完整 ``[文字](目標)`` 的結尾；沒有對應左方括號或目標不含冒號的不算。"""
+    opened = 0
+    for match in _LINK_BRACKET_RE.finditer(text):
+        if match.group(0) == "[":
+            opened += 1
+        elif opened:
+            opened -= 1
+            if ":" in (match.group(1) or ""):
+                yield match
 
 
 def link_targets(text: str) -> list[str]:
     """依序取出 ``[文字](目標)`` 裡含冒號的目標（頁面、物品、網址）；顏色碼等不算。"""
-    return [target for target in _LINK_TARGET_RE.findall(text) if ":" in target]
+    return [match.group(1) for match in _link_target_matches(text)]
 
 
 def drop_link_targets(text: str) -> str:
     """移除 :func:`link_targets` 會取出的目標，保留方括號與其他文字。"""
-    return _LINK_TARGET_RE.sub(
-        lambda match: "]" if ":" in match.group(1) else match.group(0), text
-    )
+    parts: list[str] = []
+    end = 0
+    for match in _link_target_matches(text):
+        parts.append(text[end : match.start() + 1])
+        end = match.end()
+    return "".join([*parts, text[end:]])
 
 
 @lru_cache(maxsize=200_000)

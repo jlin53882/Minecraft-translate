@@ -62,6 +62,9 @@ def test_link_rules_are_only_described_when_the_batch_uses_them(source, tag, mar
         (REWRITTEN, True),
         ("請先看符文頁面。", True),
         ("請先看[符文頁面](category://符文)。", True),
+        ("請先看符文頁面](category://runes)。", True),
+        ("[提示] 請先看符文頁面](category://runes)。", True),
+        ("請先看[[重要] 符文頁面](category://runes)。", False),
         ("請先看[符文頁面](category://runes)與[符文](category://runes)。", False),
     ],
 )
@@ -188,8 +191,9 @@ def test_reviewed_sentence_with_an_adjusted_link_is_reused(gemini):
     assert len(cached) == 1 and adjusted in str(cached[0])
 
 
-def test_link_that_stays_broken_is_not_cached(gemini):
-    gemini.replies = [REWRITTEN]
+@pytest.mark.parametrize("retry", [REWRITTEN, "請先看符文頁面](category://runes)。"])
+def test_link_that_stays_broken_is_not_cached(gemini, retry):
+    gemini.replies = [REWRITTEN, retry]
     cached: list = []
 
     result = _run(cached)
