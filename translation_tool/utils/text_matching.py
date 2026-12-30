@@ -10,6 +10,20 @@ from translation_tool.utils.cache_registry import register_cache
 
 _TERM_SEPARATOR_RE = re.compile(r"[-_]+")
 _TERM_WHITESPACE_RE = re.compile(r"\s+")
+# ``[文字](目標)`` 的目標：不含空白，可含最多兩層成對括號（例如 Wiki 的 ``Item_(mod)``）。
+_LINK_TARGET_RE = re.compile(r"\]\(((?:[^()\s]|\((?:[^()\s]|\([^()\s]*\))*\))*)\)")
+
+
+def link_targets(text: str) -> list[str]:
+    """依序取出 ``[文字](目標)`` 裡含冒號的目標（頁面、物品、網址）；顏色碼等不算。"""
+    return [target for target in _LINK_TARGET_RE.findall(text) if ":" in target]
+
+
+def drop_link_targets(text: str) -> str:
+    """移除 :func:`link_targets` 會取出的目標，保留方括號與其他文字。"""
+    return _LINK_TARGET_RE.sub(
+        lambda match: "]" if ":" in match.group(1) else match.group(0), text
+    )
 
 
 @lru_cache(maxsize=200_000)

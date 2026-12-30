@@ -90,6 +90,18 @@ def test_existing_translations_are_not_judged_by_the_ai_rule():
     assert lost_link_issues(repair, REWRITTEN) == []
 
 
+@pytest.mark.parametrize("target", ["https://e.org/wiki/Item_(mod)", "a:b(c(d))e"])
+def test_targets_with_paired_parentheses_are_checked_and_not_terms(target):
+    source = f"See [help]({target})."
+    reviewed = [{"en_us": "Item", "zh_tw": "物品", "key": "item.name"}]
+
+    assert lost_link_issues(_item(source), "請看物品。") == [
+        f"少了 1 個連結目標「{target}」"
+    ]
+    assert lost_link_issues(_item(source), f"請看[說明]({target})。") == []
+    assert terminology_terms_for_item(_item(source, _reviewed_glossary=reviewed)) == []
+
+
 def test_words_inside_a_link_target_are_not_required_terms():
     """``item://`` 裡的 item 要原樣保留，不可要求譯文出現「物品」；文字部分照常比對。"""
     reviewed = [{"en_us": "Item", "zh_tw": "物品", "key": "item.name"}]
@@ -137,9 +149,9 @@ def gemini(monkeypatch):
     return state
 
 
-def _run(cached: list):
+def _run(cached: list, item: dict | None = None):
     return translate_items_with_cache_loop(
-        [_item()],
+        [item or _item()],
         translate_batch_smart=translate_batch_smart,
         cache_add=lambda *a, **_k: cached.append(a) or True,
         cache_save=lambda *_a, **_k: True,
@@ -157,6 +169,23 @@ def test_rewritten_link_is_retried_and_the_fixed_reply_is_kept(gemini):
     assert len(gemini.prompts) == 2
     assert "少了 1 個連結目標" in str(gemini.prompts[1][1])
     assert result.untranslated == 0 and len(cached) == 1 and GOOD in str(cached[0])
+
+
+def test_reviewed_sentence_with_an_adjusted_link_is_reused(gemini):
+    """已審核的整句譯文刻意改了連結目標：直接重用，不送 AI，也不當成遺失連結。"""
+    adjusted = "請先看[符文頁面](category://runes_v2)。"
+    item = _item(
+        _reviewed_exact_glossary=[
+            {"en_us": SOURCE, "zh_tw": adjusted, "key": "book.page.text"}
+        ]
+    )
+    cached: list = []
+
+    result = _run(cached, item)
+
+    assert gemini.prompts == []
+    assert result.quality_rejected == 0 and result.untranslated == 0
+    assert len(cached) == 1 and adjusted in str(cached[0])
 
 
 def test_link_that_stays_broken_is_not_cached(gemini):

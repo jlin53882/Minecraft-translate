@@ -12,6 +12,7 @@ from translation_tool.core.format_diagnostics import runtime_printf_text
 from translation_tool.core.format_tokens import FormatDialect
 from translation_tool.core.guide_format import format_spec
 from translation_tool.core.printf_contract import parse_printf
+from translation_tool.utils.text_matching import link_targets
 
 # These are stable DB wire values.  Keep this low-level policy module free of
 # ``translation_db`` imports: that package eagerly imports its repository and
@@ -283,13 +284,10 @@ def _source_of(item: dict[str, Any]) -> str:
     return str(item.get("source_text") or item.get("text") or "")
 
 
-_LINK_TARGET_RE = re.compile(r"\]\(([^()\s]*:[^()\s]*)\)")
-
-
 def lost_link_issues(item: dict[str, Any], translated: str) -> list[str]:
     """AI 譯文缺少的 ``[文字](目標)`` 連結目標；只檢查含冒號的頁面、物品與網址目標。
 
-    只用在 AI 的新譯文。已存在的人工譯文可能刻意調整連結，不在這裡判斷；
+    只用在 AI 的新譯文。已審核或官方的整句譯文可能刻意調整連結，不在這裡判斷；
     Guide／Patchouli 的連結由結構檢查負責，``_quality_gate`` 覆寫的修復流程沿用自己的規則。
     """
     source = _source_of(item)
@@ -297,10 +295,12 @@ def lost_link_issues(item: dict[str, Any], translated: str) -> list[str]:
         "](" not in source
         or structured_kind(kind_for_item(item))
         or callable(item.get("_quality_gate"))
+        or item.get("_reviewed_exact")
+        or item.get("_official_exact")
     ):
         return []
-    lost = Counter(_LINK_TARGET_RE.findall(source))
-    lost.subtract(Counter(_LINK_TARGET_RE.findall(translated)))
+    lost = Counter(link_targets(source))
+    lost.subtract(Counter(link_targets(translated)))
     return [
         f"少了 {count} 個連結目標「{target}」"
         for target, count in lost.items()

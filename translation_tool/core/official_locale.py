@@ -43,6 +43,7 @@ from translation_tool.utils.text_matching import (
     build_term_prefix_index,
     contains_target_term,
     contains_term,
+    drop_link_targets,
     matching_terms,
     normalize_term_text,
     term_canonical_key,
@@ -552,16 +553,13 @@ def normalize_terminology_text(value: str) -> str:
     return normalize_term_text(_strip_minecraft_format_codes(value))
 
 
-_LINK_TARGET_RE = re.compile(r"\]\([^()\s]*:[^()\s]*\)")
-
-
 def _normalize_source(source_text: str) -> str:
     """正規化要比對術語的原文，略過 ``[文字](目標)`` 的目標。
 
     目標是頁面、物品或網址，模型必須原樣保留；``item://minecraft:iron_ore`` 裡的
     ``item`` 不是要翻成「物品」的詞。
     """
-    return normalize_terminology_text(_LINK_TARGET_RE.sub("]", source_text))
+    return normalize_terminology_text(drop_link_targets(source_text))
 
 
 def _terminology_term_allowed(
