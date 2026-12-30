@@ -272,6 +272,39 @@ def test_output_limit_is_remembered_across_a_rate_limit_retry(gemini, monkeypatc
     assert all(r["_untranslated"] for r in results)
 
 
+@pytest.mark.parametrize("finish", ["MAX_TOKENS", None])
+def test_batch_shrunk_after_a_resend_gets_its_own_resend(gemini, monkeypatch, finish):
+    """10 筆重送後才截斷而縮成 6 筆：6 筆是新的一批，漏答時仍可重送一次。"""
+    gemini.config["lm_translator"].update(
+        max_output_tokens=1024, token_estimate_mode="character"
+    )
+    items = _items(10)
+    for item in items:
+        item["text"] = item["source_text"] = "Copper Sieve " * 12
+    truncated = '{"items":[{"id":"0","val'
+    replies = [("STOP", '{"items":[]}'), (finish, truncated), ("STOP", '{"items":[]}')]
+    sizes: list[int] = []
+
+    def fake(*, payload, meta_out=None, **_kw):
+        sizes.append(len(payload["items"]))
+        if len(sizes) <= len(replies):
+            reason, text = replies[len(sizes) - 1]
+        else:
+            reason, text = "STOP", json.dumps({"items": _good(payload)})
+        if reason:
+            meta_out.update(finish_reason=reason)
+        return text
+
+    monkeypatch.setattr(GEMINI, fake)
+
+    results, status = translate_batch_smart(items, 10)
+
+    assert status == "AUTO"
+    assert sizes[:2] == [10, 10] and sizes[2] < 10 and sizes[3] == sizes[2]
+    assert sum(sizes[3:]) == 10
+    assert not any(r.get("_untranslated") for r in results)
+
+
 def test_short_rate_limit_after_a_resend_still_recovers(gemini, monkeypatch):
     replies = ['{"items":[]}', (429, b'{"error":{"message":"RPM limit"}}'), "ok"]
     calls: list[int] = []

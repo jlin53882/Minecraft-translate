@@ -690,8 +690,8 @@ class _BatchRuntime:
     gemini_503_attempted_models: set[int] = field(default_factory=set)
     contract_errors: list[str] = field(default_factory=list)
     pending_contract_event: dict | None = None
-    # 已在最小批次重送過一次的批次開頭 id；同一批不會重送第二次。
-    contract_retry_head: str | None = None
+    # 已原樣重送過一次的批次（第一筆 id, 筆數）；同一批不會重送第二次，縮小後算新的一批
+    contract_retry_batch: tuple[str, int] | None = None
     # 重送之後又因限流或連線錯誤重試的輪數；有上限，持續不順時保留原文而不是一直重送
     contract_retry_rounds: int = 0
     # 回報過輸出 token 用盡的批次（第一筆 id, 筆數）；縮小或前進之後就不再相符
@@ -2874,6 +2874,15 @@ def _batch_identity(runtime: _BatchRuntime, round_data: _BatchRound) -> tuple[st
     return runtime.remaining_item_ids[0], len(round_data.current_batch)
 
 
+def _already_resent(runtime: _BatchRuntime, identity: tuple[str, int]) -> bool:
+    """這一批是否用過重送機會。
+
+    同一個開頭只有筆數變少才算新的一批；筆數相同或變多都不再重送，所以重送次數有上限。
+    """
+    resent = runtime.contract_retry_batch
+    return resent is not None and resent[0] == identity[0] and identity[1] >= resent[1]
+
+
 def _claim_contract_resend(
     runtime: _BatchRuntime, round_data: _BatchRound, outcome: _BatchRoundOutcome
 ) -> bool:
@@ -2883,22 +2892,21 @@ def _claim_contract_resend(
     這一批只要有模型回報過輸出 token 用盡就不重送，原樣再送只會得到同樣的結果。
     """
     identity = _batch_identity(runtime, round_data)
-    head, size = identity
     if (
         not outcome.contract_resend
-        or runtime.contract_retry_head == head
+        or _already_resent(runtime, identity)
         or runtime.output_limited_batch == identity
     ):
         return False
-    runtime.contract_retry_head = head
+    runtime.contract_retry_batch = identity
     runtime.contract_retry_rounds = 0
-    log_warning(f"[↻] 回覆格式不符且批次已是最小（{size} 筆），原批次重送一次")
+    log_warning(f"[↻] 回覆格式不符且批次已是最小（{identity[1]} 筆），原批次重送一次")
     return True
 
 
-def _contract_resend_exhausted(runtime: _BatchRuntime) -> bool:
+def _contract_resend_exhausted(runtime: _BatchRuntime, round_data: _BatchRound) -> bool:
     """重送過的批次又要因限流或連線錯誤重試時計一輪；超過上限就不再重試。"""
-    if runtime.contract_retry_head != runtime.remaining_item_ids[0]:
+    if not _already_resent(runtime, _batch_identity(runtime, round_data)):
         return False
     runtime.contract_retry_rounds += 1
     return runtime.contract_retry_rounds > CONTRACT_RESEND_MAX_RETRY_ROUNDS
@@ -2991,7 +2999,7 @@ def _run_batch_state_machine(
                 BatchAction.ROTATE_KEY,
                 BatchAction.NEXT_MODEL,
             }:
-                if not _contract_resend_exhausted(runtime):
+                if not _contract_resend_exhausted(runtime, round_data):
                     continue
                 outcome = _BatchRoundOutcome(
                     BatchAction.SHRINK_BATCH, fallback_reason="response_contract"
