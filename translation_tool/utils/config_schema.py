@@ -410,6 +410,18 @@ SETTINGS: tuple[Setting, ...] = (
         timing_note="下一批次讀取。",
     ),
     Setting(
+        "lm_translator.gemini_thinking_level",
+        "choice",
+        "Gemini flash-lite 思考強度",
+        "translation_behavior",
+        C_LM_BASIC,
+        "只用於 Gemini 3 系列的 flash-lite；high 翻譯品質最好，每批多等幾秒，思考用量也計入輸出 token。",
+        default="high",
+        choices=("minimal", "low", "medium", "high"),
+        timing="next_batch",
+        timing_note="下一批次讀取。",
+    ),
+    Setting(
         "lm_translator.retry_same_as_source",
         "bool",
         "翻譯與原文相同時重新確認",
@@ -574,7 +586,7 @@ SETTINGS: tuple[Setting, ...] = (
         "Patchouli 提示詞 (System Prompt)",
         "prompts",
         C_PROMPTS,
-        "用於：Patchouli翻譯請求",
+        "用於：Patchouli翻譯請求。保留預設內容時，Gemini 與 ChatGPT 會各自改用專用提示詞；修改過就照這裡的內容送出。",
         default=(
             "你是專業的 Minecraft Patchouli 手冊翻譯員。\n"
             "\n"
@@ -612,7 +624,7 @@ SETTINGS: tuple[Setting, ...] = (
         "Lang 提示詞 (System Prompt)",
         "prompts",
         C_PROMPTS,
-        "用於：Lang檔案翻譯請求",
+        "用於：Lang檔案翻譯請求。保留預設內容時，Gemini 與 ChatGPT 會各自改用專用提示詞；修改過就照這裡的內容送出。",
         default=(
             "你正在翻譯 Minecraft 語言檔案（JSON 格式）。\n"
             "\n"
@@ -730,6 +742,17 @@ SETTINGS: tuple[Setting, ...] = (
         C_BATCH,
         "用於：批次翻譯請求",
         default=100,
+    ),
+    Setting(
+        "lm_translator.gemini_lite_batch_size",
+        "int",
+        "Gemini flash-lite 每批上限",
+        "batch_limits",
+        C_BATCH,
+        "啟用 flash-lite 時，各類型每批最多幾筆；品質優先可改成 10，請求次數會變多。0 = 不另外限制",
+        default=40,
+        minimum=0,
+        blank="default",
     ),
     Setting(
         "lm_translator.min_batch_size",

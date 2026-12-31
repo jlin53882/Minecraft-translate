@@ -8,6 +8,7 @@ from typing import Any
 
 from translation_tool.core.lm_batch_budget import BudgetConfig
 from translation_tool.core.lm_session import TranslationSessionState
+from translation_tool.core.provider_prompts import session_history_token_limit
 from translation_tool.core.source_locale import effective_source_locale
 from translation_tool.translation_db.schema import (
     KIND_FTB_QUESTS,
@@ -167,12 +168,11 @@ def attach_moddb_context(
     mix in one request.
     """
     lm_config = load_config().get("lm_translator", {})
-    estimator = BudgetConfig.from_config(
-        lm_config if isinstance(lm_config, dict) else {}
-    ).token_estimator
-    if isinstance(lm_config, dict) and not lm_config.get(
-        "moddb_reviewed_glossary", True
-    ):
+    if not isinstance(lm_config, dict):
+        lm_config = {}
+    estimator = BudgetConfig.from_config(lm_config).token_estimator
+    history_limit = session_history_token_limit(lm_config)
+    if not lm_config.get("moddb_reviewed_glossary", True):
         _clear_reviewed_context(items)
         reviewed_glossary_loader = None
         reviewed_exact_loader = None
@@ -193,7 +193,9 @@ def attach_moddb_context(
         sessions.setdefault(
             session_key,
             TranslationSessionState(
-                f"moddb:{operation_id}:{session_key}", estimator=estimator
+                f"moddb:{operation_id}:{session_key}",
+                max_history_tokens=history_limit,
+                estimator=estimator,
             ),
         )
         item["_translation_session"] = sessions[session_key]

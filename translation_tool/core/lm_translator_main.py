@@ -47,6 +47,7 @@ from translation_tool.core.lm_config_schema import (
 )
 from translation_tool.core.lm_format_policy import (
     build_translation_payload,
+    restore_marker_style,
     with_fragment_edges,
 )
 from translation_tool.core.lm_format_retry import (
@@ -70,11 +71,18 @@ from translation_tool.core.lm_session import (
     estimate_conversation_history_tokens,
 )
 from translation_tool.core.official_locale import (
-    build_translation_prompt,
     official_translation_for_item,
     reviewed_translation_for_item,
     terminology_issues,
-    terminology_terms_for_item,
+)
+from translation_tool.core.provider_prompts import (
+    add_item_keys,
+    batch_size_cap,
+    build_batch_prompt,
+    gemini_thinking_level,
+    item_key_text,
+    required_terms,
+    uses_gemini_prompt,
 )
 from translation_tool.core.retry_after import parse_response_retry_after
 from translation_tool.utils.cancellation import (
@@ -701,6 +709,7 @@ class _BatchRuntime:
     event_callback: object | None = None
     provider_attempts: int = 0
     remaining_item_ids: list[str] = field(default_factory=list)
+    send_item_keys: bool = False  # 每一筆都附上鍵（Gemini 專用提示詞）
     terminology_cache: dict[int, tuple[tuple[str, str], ...]] = field(
         default_factory=dict
     )
@@ -730,6 +739,7 @@ class _BatchPromptContext:
     retry_fixed_input_tokens: float
     quality_retry_fixed_input_tokens: float
     retry_same_as_source: bool
+    gemini_prompt: bool = False
 
 
 @dataclass(frozen=True)
@@ -796,6 +806,13 @@ def _estimate_retry_input_tokens(
     )
 
 
+def _estimate_item_key_tokens(items: list[dict], estimator) -> float:
+    """每一筆都附上鍵時多出的輸入 Token。"""
+    return estimate_prompt_tokens(
+        item_key_text(items), estimator=estimator, include_request_bias=False
+    )
+
+
 def _refresh_runtime_prompt_budget(
     runtime: _BatchRuntime,
     *,
@@ -809,9 +826,10 @@ def _refresh_runtime_prompt_budget(
             if uses_lang_prompt(runtime.batch_profile)
             else runtime.patchouli_prompt
         )
-        runtime.effective_prompt = build_translation_prompt(
+        runtime.effective_prompt = build_batch_prompt(
             base_prompt,
             prompt_items,
+            provider=runtime.provider,
             profile=runtime.batch_profile,
             include_official=bool(runtime.lm_cfg.get("official_glossary", True)),
             include_moddb_reviewed=bool(
@@ -823,6 +841,8 @@ def _refresh_runtime_prompt_budget(
     history_input_tokens = _estimate_conversation_history_tokens(
         runtime.conversation_history, estimator=estimator
     )
+    if runtime.send_item_keys:
+        history_input_tokens += _estimate_item_key_tokens(prompt_items or [], estimator)
     prompt_tokens = estimate_prompt_tokens(
         runtime.effective_prompt, estimator=estimator
     )
@@ -941,9 +961,11 @@ def _build_batch_prompt_context(
         None,
     )
     conversation_history = session_state.snapshot() if session_state is not None else []
-    effective_prompt = build_translation_prompt(
+    provider = lm_cfg.get("provider", "gemini")
+    effective_prompt = build_batch_prompt(
         fixed_prompt,
         batch_items,
+        provider=provider,
         profile=profile,
         include_official=bool(lm_cfg.get("official_glossary", True)),
         include_moddb_reviewed=bool(lm_cfg.get("moddb_reviewed_glossary", True)),
@@ -954,6 +976,9 @@ def _build_batch_prompt_context(
     history_input_tokens = _estimate_conversation_history_tokens(
         conversation_history, estimator=estimator
     )
+    gemini_prompt = uses_gemini_prompt(fixed_prompt, provider=provider, profile=profile)
+    if gemini_prompt:
+        history_input_tokens += _estimate_item_key_tokens(batch_items, estimator)
     fixed_input_tokens = (
         estimate_prompt_tokens(effective_prompt, estimator=estimator)
         + history_input_tokens
@@ -986,6 +1011,7 @@ def _build_batch_prompt_context(
         retry_fixed_input_tokens=retry_fixed_input_tokens,
         quality_retry_fixed_input_tokens=quality_retry_fixed_input_tokens,
         retry_same_as_source=retry_same_as_source,
+        gemini_prompt=gemini_prompt,
     )
 
 
@@ -1003,13 +1029,17 @@ def estimate_batch_fixed_input_tokens(
 
 def _profile_max_batch_sizes(lm_cfg: dict) -> dict[str, int | str | None]:
     """各批次 profile 的初始批次上限；設定缺漏時使用 schema 預設值。"""
-    return {
+    sizes = {
         profile_name: lm_cfg.get(
             f"initial_batch_size_{key}",
             get_schema_default(f"lm_translator.initial_batch_size_{key}"),
         )
         for profile_name, key in _BATCH_PROFILE_SIZE_KEYS.items()
     }
+    cap = batch_size_cap(lm_cfg)
+    if cap is None:
+        return sizes
+    return {name: min(int(size or cap), cap) for name, size in sizes.items()}
 
 
 # 內部隱藏設定（不在設定頁，需手動編輯 config.json）的等待秒數上限；超出或非有限值時退回預設。
@@ -1156,10 +1186,12 @@ def _build_batch_runtime(
         reasoning_effort=reasoning_effort,
         chatgpt_profile_id=chatgpt_profile_id,
         remaining_item_ids=[str(index) for index in range(len(batch_items))],
+        send_item_keys=prompt_context.gemini_prompt,
         terminology_cache={
             id(item): tuple(
-                terminology_terms_for_item(
+                required_terms(
                     item,
+                    official_required=not prompt_context.gemini_prompt,
                     include_official=bool(lm_cfg.get("official_glossary", True)),
                     include_moddb_reviewed=bool(
                         lm_cfg.get("moddb_reviewed_glossary", True)
@@ -1216,12 +1248,15 @@ def _prepare_batch(runtime: _BatchRuntime) -> _BatchRound:
             runtime.fixed_input_tokens,
             item_ids=current_ids,
         ),
-        payload=build_translation_payload(
-            current_batch,
-            item_ids=current_ids,
-        ),
+        payload=_batch_payload(runtime, current_batch, current_ids),
         id_to_item=dict(zip(current_ids, current_batch, strict=True)),
     )
+
+
+def _batch_payload(runtime: _BatchRuntime, items: list[dict], ids: list[str]) -> dict:
+    """本批要送出的項目；Gemini 專用提示詞靠鍵判斷詞義，每一筆都附上。"""
+    payload = build_translation_payload(items, item_ids=ids)
+    return add_item_keys(payload, items) if runtime.send_item_keys else payload
 
 
 def _is_explicit_quota_exhaustion(quota_id: str, remote_message: str) -> bool:
@@ -1952,14 +1987,14 @@ def _merge_batch_response(
     _note_contract_resolved(runtime, round_data)
     merged: list[dict] = []
     for temp_id, original_item in round_data.id_to_item.items():
-        translated_text = with_fragment_edges(
-            original_item, normalized.get(temp_id, original_item["text"])
+        source_text = original_item["text"]
+        translated_text = restore_marker_style(
+            source_text, normalized.get(temp_id, source_text)
         )
+        translated_text = with_fragment_edges(original_item, translated_text)
         if not translated_text or not str(translated_text).strip():
             log_warning("[⚠️ 空翻譯] path=%s", original_item["path"])
-        if len(original_item["text"]) > 0 and (
-            len(str(translated_text)) / len(original_item["text"]) > 3
-        ):
+        if source_text and len(str(translated_text)) / len(source_text) > 3:
             log_warning("[⚠️ 異常長度] path=%s", original_item["path"])
         merged.append({**original_item, "text": translated_text})
     return merged, False
@@ -2234,6 +2269,8 @@ def _run_quality_retry_round(
     )
     if not candidates.positions:
         return result
+    if runtime.send_item_keys:
+        add_item_keys(candidates.payload, candidates.items)
     candidate_positions = tuple(candidates.positions)
 
     retry_prompt = f"{prompt.rstrip()}\n\n{QUALITY_RETRY_INSTRUCTION}"
@@ -2642,6 +2679,8 @@ def _provider_request_kwargs(
         profile_id = getattr(runtime, "chatgpt_profile_id", None)
         if profile_id:
             kwargs["profile_id"] = profile_id
+    elif level := gemini_thinking_level(runtime.lm_cfg, model_name):
+        kwargs["reasoning_effort"] = level
     return kwargs
 
 
@@ -2931,6 +2970,22 @@ def _contract_resend_exhausted(runtime: _BatchRuntime, round_data: _BatchRound) 
     return runtime.contract_retry_rounds > CONTRACT_RESEND_MAX_RETRY_ROUNDS
 
 
+def _min_batch_sizes(lm_cfg: dict) -> tuple[int, int]:
+    """失敗縮批的下限（一般, 語言檔）。
+
+    flash-lite 的每批上限通常已低於一般下限；照用原本的下限就完全不能縮批，所以改用上限的四分之一。
+    """
+    min_size = int(
+        lm_cfg.get("min_batch_size")
+        or get_schema_default("lm_translator.min_batch_size")
+    )
+    cap = batch_size_cap(lm_cfg)
+    if cap is None:
+        return min_size, MIN_LANG_BATCH_SIZE
+    floor = max(1, cap // 4)
+    return min(min_size, floor), min(MIN_LANG_BATCH_SIZE, floor)
+
+
 def _apply_batch_shrink(
     runtime: _BatchRuntime, round_data: _BatchRound, outcome: _BatchRoundOutcome
 ) -> None:
@@ -2951,12 +3006,9 @@ def _apply_batch_shrink(
     shrink_factor = _batch_shrink_factor(runtime.lm_cfg)
     basis = min(runtime.batch_size, len(round_data.current_batch))
     new_size = int(basis * shrink_factor)
-    min_size = int(
-        runtime.lm_cfg.get("min_batch_size")
-        or get_schema_default("lm_translator.min_batch_size")
-    )
-    if runtime.batch_profile == "lang" and new_size < MIN_LANG_BATCH_SIZE:
-        new_size = MIN_LANG_BATCH_SIZE if basis > MIN_LANG_BATCH_SIZE else 0
+    min_size, min_lang_size = _min_batch_sizes(runtime.lm_cfg)
+    if runtime.batch_profile == "lang" and new_size < min_lang_size:
+        new_size = min_lang_size if basis > min_lang_size else 0
     elif new_size < min_size:
         new_size = min_size if basis > min_size else 0
 
@@ -2989,7 +3041,7 @@ def _apply_batch_shrink(
         runtime.chatgpt_retry_count = 0  # 重試次數屬於放棄的這一批，不留給下一批
         runtime.batch_size = min(
             len(runtime.remaining_items),
-            MIN_LANG_BATCH_SIZE if runtime.batch_profile == "lang" else min_size,
+            min_lang_size if runtime.batch_profile == "lang" else min_size,
         )
         return
     log_info(f"[↓] 調整 Batch：{basis} → {new_size}")

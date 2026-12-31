@@ -1,0 +1,364 @@
+"""依翻譯服務切換提示詞，以及 Gemini flash-lite 的思考強度與批次大小。"""
+
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from translation_tool.core import lm_moddb_context
+from translation_tool.core import lm_translator_main as main
+from translation_tool.core import lm_translator_shared_loop as shared_loop
+from translation_tool.core import provider_prompts as prompts
+from translation_tool.core.lm_batch_budget import BudgetConfig
+from translation_tool.core.lm_format_policy import restore_marker_style
+from translation_tool.core.official_locale import build_translation_prompt
+from translation_tool.utils.config_schema import get_default
+
+LANG_DEFAULT = get_default("lm_translator.lang_system_prompt")
+PATCHOULI_DEFAULT = get_default("lm_translator.patchouli_system_prompt")
+LITE = "gemini-3.1-flash-lite"
+PROFILES = ("lang", "kubejs", "ftb", "patch")
+
+
+def _item(text: str, path: str = "item.demo.a", **extra) -> dict:
+    return {
+        "path": path,
+        "text": text,
+        "source_text": text,
+        "cache_type": "lang",
+        **extra,
+    }
+
+
+def _prompt(provider: str, configured: str, items, profile: str = "lang") -> str:
+    return prompts.build_batch_prompt(
+        configured, items, provider=provider, profile=profile
+    )
+
+
+# --- 提示詞的選擇 ---------------------------------------------------------
+
+
+@pytest.mark.parametrize("profile", PROFILES)
+def test_each_provider_gets_its_own_prompt_while_the_setting_is_a_default(profile):
+    gemini = _prompt("gemini", LANG_DEFAULT, [_item("Hi")], profile)
+    chatgpt = _prompt("chatgpt", LANG_DEFAULT, [_item("Hi")], profile)
+
+    assert gemini.startswith("你是資深的 Minecraft 模組在地化譯者")
+    assert chatgpt.startswith("你把 Minecraft 模組的文字翻譯成繁體中文")
+    assert len(chatgpt) < len(gemini)
+
+
+@pytest.mark.parametrize("provider", ["gemini", "chatgpt"])
+@pytest.mark.parametrize("profile", PROFILES)
+def test_a_customised_prompt_is_sent_exactly_as_before(provider, profile):
+    custom = LANG_DEFAULT + "12. 本整合包的 Core 一律翻成「核心」\n"
+    items = [_item("Dark Oak Stairs"), _item("Copper Core", "item.demo.b")]
+
+    assert _prompt(provider, custom, items, profile) == build_translation_prompt(
+        custom, items, profile=profile
+    )
+
+
+@pytest.mark.parametrize("provider", ["gemini", "chatgpt"])
+def test_markdown_batches_keep_the_shared_prompt(provider):
+    items = [_item("# Title", "blocks[0]", cache_type="md")]
+
+    assert _prompt(
+        provider, PATCHOULI_DEFAULT, items, "md"
+    ) == build_translation_prompt(PATCHOULI_DEFAULT, items, profile="md")
+
+
+@pytest.mark.parametrize("configured", [LANG_DEFAULT, PATCHOULI_DEFAULT])
+def test_current_defaults_are_recognised_whatever_the_line_endings(configured):
+    """改了 schema 的預設提示詞，就要把新內容的雜湊加進 ``_SHIPPED_PROMPT_HASHES``。"""
+    variants = (configured, configured.replace("\n", " \r\n"), f"\n{configured}\n\n")
+
+    assert all(prompts._is_shipped_prompt(text) for text in variants)
+    assert prompts._is_shipped_prompt("  \n")
+    assert not prompts._is_shipped_prompt(configured + "多一條規則")
+
+
+def test_source_locale_supplement_is_kept_in_dedicated_prompts():
+    items = [_item("Escada de Pedra", source_locale="pt_br")]
+
+    for provider in ("gemini", "chatgpt"):
+        assert "`pt_br`" in _prompt(provider, LANG_DEFAULT, items)
+
+
+# --- 術語 -----------------------------------------------------------------
+
+
+def test_official_terms_are_a_reference_for_gemini_and_mandatory_for_chatgpt():
+    items = [_item("Place the Dark Oak Stairs")]
+
+    gemini = _prompt("gemini", LANG_DEFAULT, items)
+    chatgpt = _prompt("chatgpt", LANG_DEFAULT, items)
+
+    assert "黑橡木階梯" in gemini and "黑橡木階梯" in chatgpt
+    assert "【逐筆必用術語" not in gemini and prompts._TERMS_NOTE in gemini
+    assert "【逐筆必用術語" in chatgpt and prompts._TERMS_NOTE not in chatgpt
+
+
+def test_colour_codes_and_plurals_do_not_hide_official_terms_from_gemini():
+    prompt = _prompt("gemini", LANG_DEFAULT, [_item("Bring &6Blaze Rods&r here")])
+
+    assert "Blaze Rod → 烈焰桿" in prompt
+
+
+def test_reviewed_names_stay_mandatory_for_gemini():
+    reviewed = [
+        {"en_us": "Copper Sieve", "zh_tw": "銅篩子", "key": "block.demo.copper_sieve"}
+    ]
+    item = _item(
+        "Use the Copper Sieve with Dark Oak Stairs", _reviewed_glossary=reviewed
+    )
+
+    terms = prompts.required_terms(item, official_required=False)
+    prompt = _prompt("gemini", LANG_DEFAULT, [item])
+
+    assert terms == [("Copper Sieve", "銅篩子")]
+    assert "【逐筆必用術語" in prompt and "銅篩子" in prompt
+
+
+# --- 思考強度與批次上限 ----------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("model", "expected"),
+    [
+        ("gemini-3.1-flash-lite", "high"),
+        ("gemini-3.5-flash-lite-preview", "high"),
+        ("models/gemini-3.1-flash-lite", "high"),
+        ("gemini-2.5-flash-lite", None),
+        ("gemini-3.6-flash", None),
+    ],
+)
+def test_only_gemini_3_flash_lite_gets_a_thinking_level(model, expected):
+    assert prompts.gemini_thinking_level({}, model) == expected
+
+
+def test_thinking_level_follows_the_setting_and_ignores_invalid_values():
+    assert prompts.gemini_thinking_level({"gemini_thinking_level": "low"}, LITE) == (
+        "low"
+    )
+    for bad in ("最高", None, 3):
+        assert (
+            prompts.gemini_thinking_level({"gemini_thinking_level": bad}, LITE)
+            == "high"
+        )
+
+
+def _lm_cfg(**extra) -> dict:
+    return {
+        "provider": "gemini",
+        "models": {LITE: {"enabled": True}},
+        "initial_batch_size_lang": 300,
+        "initial_batch_size_patchouli": 100,
+        "batch_shrink_factor": 0.5,
+        "min_batch_size": 50,
+        "temperature": 0.8,
+        "lang_system_prompt": LANG_DEFAULT,
+        "patchouli_system_prompt": PATCHOULI_DEFAULT,
+        **extra,
+    }
+
+
+@pytest.mark.parametrize(
+    ("extra", "expected"),
+    [
+        ({}, 40),
+        ({"gemini_lite_batch_size": 10}, 10),
+        ({"gemini_lite_batch_size": 0}, 300),
+        ({"gemini_lite_batch_size": -5}, 40),
+        ({"initial_batch_size_lang": 20}, 20),
+        ({"provider": "chatgpt"}, 300),
+        ({"models": {LITE: {"enabled": False}}}, 300),
+        ({"models": {"gemini-3.6-flash": {"enabled": True}}}, 300),
+    ],
+)
+def test_planner_and_live_batches_use_the_same_cap(monkeypatch, extra, expected):
+    lm_cfg = _lm_cfg(**extra)
+    monkeypatch.setattr(shared_loop, "load_config", lambda: {"lm_translator": lm_cfg})
+
+    assert shared_loop._get_default_batch_size("lang", None) == expected
+    assert main._profile_max_batch_sizes(lm_cfg)["lang"] == expected
+
+
+@pytest.mark.parametrize(
+    ("extra", "limit"), [({}, 4_000), ({"provider": "chatgpt"}, 32_000)]
+)
+def test_capped_batches_resend_less_module_history(monkeypatch, extra, limit):
+    lm_cfg = _lm_cfg(**extra)
+    monkeypatch.setattr(
+        lm_moddb_context, "load_config", lambda: {"lm_translator": lm_cfg}
+    )
+    items = [_item("Copper Sieve", mod_id="demo")]
+
+    lm_moddb_context.attach_moddb_context(items, operation_id="op")
+
+    assert items[0]["_translation_session"].max_history_tokens == limit
+
+
+def test_item_keys_are_counted_in_the_token_estimate():
+    lm_cfg = _lm_cfg()
+    items = [_item(f"Copper Sieve {i}", "category.demo." + "x" * 100) for i in range(9)]
+    estimator = BudgetConfig.from_config(lm_cfg).token_estimator
+
+    context = main._build_batch_prompt_context(items, lm_cfg)
+
+    assert context.gemini_prompt
+    assert context.history_input_tokens == main._estimate_item_key_tokens(
+        items, estimator
+    )
+    assert context.history_input_tokens > 0
+
+
+# --- 從送出到合併的整條流程 -------------------------------------------------
+
+
+@pytest.fixture
+def run(monkeypatch):
+    """用假的供應商執行 ``translate_batch_smart``；``reply(原文, 第幾次)`` 決定譯文。"""
+    state = SimpleNamespace(calls=[], cfg=_lm_cfg(), reply=lambda text, n: "譯文")
+    monkeypatch.setattr(main, "load_config", lambda: {"lm_translator": state.cfg})
+    monkeypatch.setattr(
+        "translation_tool.core.lm_config_rules._get_all_keys", lambda: ["k"]
+    )
+    monkeypatch.setattr(main, "interruptible_sleep", lambda *_: None)
+    monkeypatch.setattr(
+        main, "chatgpt_account_status", lambda: {"active_profile_id": "p1"}
+    )
+
+    def fake(*, payload, meta_out=None, **kwargs):
+        state.calls.append({"payload": payload, **kwargs})
+        if meta_out is not None:
+            meta_out.update(finish_reason="STOP")
+        n = len(state.calls)
+        reply = [
+            {"id": entry["id"], "value": state.reply(entry["value"], n)}
+            for entry in payload["items"]
+        ]
+        return state.broken if n in state.broken_calls else json.dumps({"items": reply})
+
+    state.broken, state.broken_calls = "不是 JSON", ()
+    monkeypatch.setattr(main, "call_gemini_requests", fake)
+
+    def execute(items):
+        return main.translate_batch_smart(items, len(items))
+
+    state.execute = execute
+    return state
+
+
+CHATGPT = {
+    "provider": "chatgpt",
+    "chatgpt_model": "codex-test",
+    "chatgpt_model_profile_id": "p1",
+}
+
+
+def test_gemini_flash_lite_requests(run):
+    items = [_item(f"Copper Sieve {i}", f"item.demo.k{i}") for i in range(90)]
+
+    results, status = run.execute(items)
+
+    assert status == "AUTO" and len(results) == 90
+    assert [len(call["payload"]["items"]) for call in run.calls] == [40, 40, 10]
+    assert {call["reasoning_effort"] for call in run.calls} == {"high"}
+    sent = [entry for call in run.calls for entry in call["payload"]["items"]]
+    assert [entry["key"] for entry in sent] == [item["path"] for item in items]
+    assert all("key" not in result for result in results)
+
+
+def test_long_keys_are_trimmed_from_the_front(run):
+    run.execute([_item("Copper Sieve", "a/" * 200 + "item.demo.sieve")])
+
+    key = run.calls[0]["payload"]["items"][0]["key"]
+    assert len(key) == prompts.GEMINI_KEY_MAX_CHARS and key.endswith("item.demo.sieve")
+
+
+def test_chatgpt_requests_have_no_gemini_only_settings(run):
+    run.cfg = _lm_cfg(**CHATGPT)
+    run.reply = lambda _text, _n: "銅篩"
+
+    run.execute([_item(f"Copper Sieve {i}", f"item.demo.k{i}") for i in range(90)])
+
+    assert [len(call["payload"]["items"]) for call in run.calls] == [90]
+    assert run.calls[0]["reasoning_effort"] != "high"
+    assert all("key" not in entry for entry in run.calls[0]["payload"]["items"])
+    assert run.calls[0]["system_prompt"].startswith("你把 Minecraft 模組的文字")
+
+
+@pytest.mark.parametrize(("extra", "expected"), [({}, 1), (CHATGPT, 2)])
+def test_missing_official_term_is_only_resent_for_chatgpt(run, extra, expected):
+    run.cfg = _lm_cfg(**extra)
+    run.reply = lambda _text, _n: "放置那個東西"
+
+    run.execute([_item("Place the Dark Oak Stairs")])
+
+    assert len(run.calls) == expected
+
+
+def test_quality_resend_for_gemini_also_carries_the_key(run):
+    run.reply = lambda text, n: text if n == 1 else "銅篩"
+
+    results, _status = run.execute([_item("Copper Sieve", "item.demo.sieve")])
+
+    assert len(run.calls) == 2 and results[0]["text"] == "銅篩"
+    assert run.calls[1]["payload"]["items"][0]["key"] == "item.demo.sieve"
+    assert run.calls[1]["reasoning_effort"] == "high"
+
+
+@pytest.mark.parametrize(("cache_type", "sizes"), [("lang", 20), ("ftbquests", 20)])
+def test_a_capped_batch_can_still_shrink_after_a_bad_reply(run, cache_type, sizes):
+    run.broken_calls = (1,)
+    items = [
+        _item(f"Copper Sieve {i}", f"item.demo.k{i}", cache_type=cache_type)
+        for i in range(40)
+    ]
+
+    results, status = run.execute(items)
+
+    assert status == "AUTO"
+    assert [len(c["payload"]["items"]) for c in run.calls] == [40, sizes, sizes]
+    assert not any(result.get("_untranslated") for result in results)
+
+
+def test_shrinking_a_capped_batch_always_ends(run):
+    run.broken_calls = range(1, 1000)
+
+    results, _status = run.execute(
+        [_item(f"Copper Sieve {i}", f"item.demo.k{i}") for i in range(80)]
+    )
+
+    assert all(result["_untranslated"] for result in results)
+    assert len(run.calls) < 30
+
+
+def test_uncapped_batches_keep_their_shrink_limits():
+    assert main._min_batch_sizes(_lm_cfg(**CHATGPT)) == (50, main.MIN_LANG_BATCH_SIZE)
+    assert main._min_batch_sizes(_lm_cfg()) == (10, 10)
+    assert main._min_batch_sizes(_lm_cfg(gemini_lite_batch_size=2)) == (1, 1)
+
+
+# --- 還原格式記號 -----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("source", "translated", "expected"),
+    [
+        (r"Dry!\n\nBoat.", "乾燥！\n\n船。", r"乾燥！\n\n船。"),
+        ("&aGo&r now", "§a出發§r吧", "&a出發&r吧"),
+        # 數量、順序或寫法對不上時不猜
+        (r"Dry!\n\nBoat.", "乾燥！\n船。", "乾燥！\n船。"),
+        (r"A\nB" + "\nC", "甲\n乙\n丙", "甲\n乙\n丙"),
+        ("&aGo&r now", "§r出發§a吧", "§r出發§a吧"),
+        ("&aGo §rnow", "§a出發§r吧", "§a出發§r吧"),
+        ("Salt & Pepper", "鹽和胡椒", "鹽和胡椒"),
+    ],
+)
+def test_restore_marker_style(source, translated, expected):
+    assert restore_marker_style(source, translated) == expected

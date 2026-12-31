@@ -20,6 +20,21 @@
 三個切批位置共用同一份估算與學到的預算：`lm_translator_shared_loop`（外層）、
 `lm_translator.translate_directory_generator`、`lm_translator_main.translate_batch_smart`（內層 state machine）。
 
+### Gemini flash-lite 的每批上限與思考強度
+
+flash-lite 一批塞太多筆時品質會下降，而且它預設幾乎不思考。設定檔啟用了 Gemini 3 系列的 flash-lite 時
+（`translation_tool/core/provider_prompts.py`）：
+
+| 設定 | 預設 | 作用 |
+|---|---|---|
+| `lm_translator.gemini_lite_batch_size` | 40 | 各類型每批最多幾筆；與 `initial_batch_size_*` 取較小者。品質優先可改成 10，請求次數約為四倍；`0` 不另外限制 |
+| `lm_translator.gemini_thinking_level` | `high` | 送出 `generationConfig.thinkingConfig.thinkingLevel`；其他模型不送這個欄位 |
+
+- 只要有一個啟用的模型是 flash-lite 就套用每批上限，因為換模型重試時沿用同一批。
+- 失敗縮批的下限改為上限的四分之一（不高於 `min_batch_size`），否則 40 筆的批次低於 `min_batch_size` 就無法再縮。
+- Mod DB 同一模組各批共用的對話歷史上限由 32,000 改為 4,000 token；批次變小、請求變多，完整歷史會重送很多次。
+- 思考 token 計入 `maxOutputTokens`，也會納入上面的輸出係數校正。
+
 ### 估算方式（純本地，不呼叫 `countTokens`）
 
 - 預設 `algorithm=tiktoken_calibrated`，以 `o200k_base` 計算 prompt 與序列化 payload，
@@ -120,6 +135,21 @@ ChatGPT tokenizer 的準確度。
 `lm_translator.rate_limit.sleep_seconds_between_batches` 是 provider／model 共用的請求最小間隔，預設為 `4` 秒，對每分鐘 15 次（RPM 15）的模型提供基本節流。正常批次、同一次翻譯因 token 或截斷而縮成的內部批次，以及品質 retry 都經過同一個可取消的 request slot；等待中的任務取消時會歸還尚未送出的 slot，已送出的請求不會回收。設定為 `0` 才會停用這個間隔。API 回傳的 `Retry-After` 會推遲同一 provider／model 的共用時鐘，不會讓品質 retry 直接進入第二輪重試；換 Key 緩衝或其他錯誤退避仍由各自流程負責。
 
 request slot 在真正發送前仍可取消，但一旦提交就固定保留，不能被另一個等待者重用。中間等待者取消時，後續未提交的等待者會重新排列；新的 `Retry-After` 也會重新推遲尚未送出的等待者。正式 Gemini／OpenAI 路線將 shared loop 的額外 sleep 設為 `0`，避免與 request slot 雙重等待；shared loop 的 sleep 參數只保留給自訂或測試 translator。
+
+## 依供應商切換的提示詞
+
+設定頁的兩份提示詞維持預設內容時，`provider_prompts.build_batch_prompt` 會依供應商改用專用提示詞；內容改過就照設定送出。
+是否為預設值以正規化後的 SHA-256 判斷，涵蓋曾經提供過的每一版預設值，所以設定檔存著舊版預設值也會套用。
+修改 schema 的預設提示詞時，要把新內容的雜湊加進 `_SHIPPED_PROMPT_HASHES`（有測試把關）。
+
+| | Gemini | ChatGPT |
+|---|---|---|
+| 內容 | 逐步說明加範例，依 lang／KubeJS／FTB／Patchouli 附加規則 | 精簡規則，lang 與 Patchouli 各有換行補充 |
+| 官方術語 | 只當參考；查詢前去掉色碼與複數，缺少時不重送 | 逐筆必用，缺少時重送 |
+| 同模組已審核譯名 | 逐筆必用，缺少時重送 | 逐筆必用，缺少時重送 |
+| 項目的鍵 | 每一筆都附上末 120 字 | 只有需要判斷用途的短字串附上 |
+
+兩者都保留來源語系補充；`md` 批次有自己的結構規則，一律使用設定頁的提示詞與格式契約。智慧校對有自己的提示詞，不受影響。
 
 ## 譯文與原文相同時重新確認
 

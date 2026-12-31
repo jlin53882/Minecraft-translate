@@ -55,6 +55,7 @@
             }
         },
         "temperature": 0.3,
+        "gemini_thinking_level": "high",
         "retry_same_as_source": true,
         "fast": false,
         "official_glossary": true,
@@ -126,6 +127,7 @@
         "initial_batch_size_ftb": 200,
         "initial_batch_size_kubejs": 200,
         "initial_batch_size_md": 100,
+        "gemini_lite_batch_size": 40,
         "min_batch_size": 50,
         "batch_shrink_factor": 0.5,
         "rpm_cooldown_sec": 0,

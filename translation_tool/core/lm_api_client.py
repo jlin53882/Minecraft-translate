@@ -424,6 +424,9 @@ def call_gemini_requests(
     if output_cap is not None:
         data["generationConfig"]["maxOutputTokens"] = output_cap
 
+    if reasoning_effort:
+        data["generationConfig"]["thinkingConfig"] = {"thinkingLevel": reasoning_effort}
+
     request_timeout = _request_timeout(lm_cfg)
     connect_timeout = min(request_timeout, NETWORK_CONNECT_TIMEOUT_SEC)
 
