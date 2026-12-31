@@ -265,7 +265,8 @@ _SECTION_CODE_RE = re.compile(r"§([0-9a-fk-or])")
 def restore_marker_style(source: str, translated: str) -> str:
     r"""把模型換了寫法、但可以確定原樣的格式記號改回來。
 
-    原文只有文字形式的 ``\n``、譯文全變成同樣數量的實際換行時改回文字形式；原文只用 ``&`` 色碼、
+    原文只有文字形式的 ``\n``、譯文全變成同樣數量的實際換行，而且沒有哪一行變成空的（漏譯）時
+    改回文字形式；原文只用 ``&`` 色碼、
     譯文全改用 ``§`` 且順序完全相同時改回 ``&``。數量或順序對不上就不動，交給格式檢查處理。
     """
     literal = source.count("\\n")
@@ -275,7 +276,8 @@ def restore_marker_style(source: str, translated: str) -> str:
         and "\n" not in source
         and "\\n" not in lines
         and "\r" not in lines
-        and lines.count("\n") == literal
+        and [bool(line.strip()) for line in lines.split("\n")]
+        == [bool(line.strip()) for line in source.split("\\n")]
     ):
         translated = lines.replace("\n", "\\n")
     codes = _AMPERSAND_CODE_RE.findall(source)

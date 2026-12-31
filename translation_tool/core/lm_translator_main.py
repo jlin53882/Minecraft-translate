@@ -79,6 +79,7 @@ from translation_tool.core.provider_prompts import (
     add_item_keys,
     batch_size_cap,
     build_batch_prompt,
+    dedicated_prompt,
     dedicated_provider,
     gemini_thinking_level,
     required_terms,
@@ -710,6 +711,7 @@ class _BatchRuntime:
     provider_attempts: int = 0
     remaining_item_ids: list[str] = field(default_factory=list)
     send_item_keys: bool = False  # 每一筆都附上鍵（Gemini 專用提示詞）
+    dedicated_prompt: bool = False  # 套用專用提示詞時才還原模型換過寫法的格式記號
     terminology_cache: dict[int, tuple[tuple[str, str], ...]] = field(
         default_factory=dict
     )
@@ -740,6 +742,7 @@ class _BatchPromptContext:
     quality_retry_fixed_input_tokens: float
     retry_same_as_source: bool
     gemini_prompt: bool = False
+    dedicated_prompt: bool = False
 
 
 @dataclass(frozen=True)
@@ -1013,6 +1016,10 @@ def _build_batch_prompt_context(
         quality_retry_fixed_input_tokens=quality_retry_fixed_input_tokens,
         retry_same_as_source=retry_same_as_source,
         gemini_prompt=gemini_prompt,
+        dedicated_prompt=dedicated_prompt(
+            fixed_prompt, provider=provider, profile=profile
+        )
+        is not None,
     )
 
 
@@ -1188,6 +1195,7 @@ def _build_batch_runtime(
         chatgpt_profile_id=chatgpt_profile_id,
         remaining_item_ids=[str(index) for index in range(len(batch_items))],
         send_item_keys=prompt_context.gemini_prompt,
+        dedicated_prompt=prompt_context.dedicated_prompt,
         terminology_cache={
             id(item): tuple(
                 required_terms(
@@ -1989,9 +1997,9 @@ def _merge_batch_response(
     merged: list[dict] = []
     for temp_id, original_item in round_data.id_to_item.items():
         source_text = original_item["text"]
-        translated_text = restore_marker_style(
-            source_text, normalized.get(temp_id, source_text)
-        )
+        translated_text = normalized.get(temp_id, source_text)
+        if getattr(runtime, "dedicated_prompt", False):
+            translated_text = restore_marker_style(source_text, translated_text)
         translated_text = with_fragment_edges(original_item, translated_text)
         if not translated_text or not str(translated_text).strip():
             log_warning("[⚠️ 空翻譯] path=%s", original_item["path"])
