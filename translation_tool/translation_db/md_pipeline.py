@@ -24,7 +24,11 @@ from translation_tool.core.guide_blocks import (
     has_translatable_text,
 )
 from translation_tool.core.guide_translation import render_guide
-from translation_tool.core.md_output_guard import MANIFEST_NAME, OutputGuard
+from translation_tool.core.md_output_guard import (
+    MANIFEST_NAME,
+    STALE_EDITED,
+    OutputGuard,
+)
 from translation_tool.core.oracle_index import (
     is_translatable_meta,
     is_translatable_page,
@@ -138,6 +142,7 @@ class MdOutputReport:
     blocks_rejected: int = 0  # 譯文特殊字元或指南標記與原文不一致，輸出保留原文
     skipped_untranslated: int = 0
     skipped_manual_edit: int = 0
+    stale_files: int = 0  # 這次沒有產生、但輸出資料夾裡還留著的舊檔
     issues: list[dict[str, str]] = field(default_factory=list)
 
 
@@ -183,6 +188,7 @@ class MdPipelineReport:
             "blocks_missing": out.blocks_missing if out else 0,
             "blocks_rejected": out.blocks_rejected if out else 0,
             "skipped_manual_edit": out.skipped_manual_edit if out else 0,
+            "stale_files": out.stale_files if out else 0,
             "issues": self.issues[:_MAX_ISSUES],
             "timing_sec": dict(self.timing_sec),
         }
@@ -491,10 +497,14 @@ def export_md_overlay(
         for count, source in enumerate(scan.files):
             if count % 50 == 0:
                 _raise_if_cancelled(session)
+            rejected = report.blocks_rejected
             current, translated = _resolve_blocks(resolver, source, report)
             report.blocks_translated += translated
             if translated == 0:
                 report.skipped_untranslated += 1
+                _note_stale_output(
+                    output, source, guard, report, report.blocks_rejected > rejected
+                )
                 continue
             report.files_planned += 1
             if not write_files or guard is None:
@@ -509,6 +519,34 @@ def export_md_overlay(
     if wrote_resource_pack:
         _ensure_pack_mcmeta(output, options.version)
     return report
+
+
+def _note_stale_output(
+    output: Path,
+    source: MdSourceFile,
+    guard: OutputGuard | None,
+    report: MdOutputReport,
+    rejected: bool,
+) -> None:
+    """整份沒有可用譯文時，之前輸出的檔案不刪除，但要列出來，避免當成這次的成品。"""
+    target = output / source.out_rel
+    if guard is None or not _inside(target.resolve(), output.resolve()):
+        return
+    state = guard.stale_state(source.out_rel, target)
+    if state is None:
+        return
+    reason = "譯文與原文不一致，全部沒有採用" if rejected else "目前沒有譯文"
+    guard.mark_stale(source.out_rel, reason)
+    report.stale_files += 1
+    if len(report.issues) < _MAX_ISSUES:
+        edited = "，而且被手動修改過" if state == STALE_EDITED else ""
+        report.issues.append(
+            {
+                "path": source.out_rel,
+                "reason": "stale_output",
+                "detail": f"{reason}；輸出資料夾裡的是舊檔{edited}，沒有更新也沒有刪除",
+            }
+        )
 
 
 def _inside(path: Path, parent: Path) -> bool:

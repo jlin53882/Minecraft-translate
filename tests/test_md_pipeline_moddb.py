@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from translation_tool.core.output_bundler import bundle_outputs_generator
 from translation_tool.translation_db import md_pipeline
 from translation_tool.translation_db.md_pipeline import (
     MdPipelineError,
@@ -256,6 +257,115 @@ def test_manually_edited_output_is_not_overwritten(tmp_path, db):
 
     assert target.read_text(encoding="utf-8") == "我手動修好的\n"
     assert report.output.skipped_manual_edit == 1
+
+
+def _stale_setup(tmp_path, db):
+    """發布 a、b 兩份指南後撤掉譯文；回傳來源、輸出與再次發布的函式。"""
+    src, out = tmp_path / "in", tmp_path / "out"
+    for name in ("a", "b"):
+        _write(
+            src / f"assets/demo/guide/{name}.md",
+            f"# Title\n\nThe {name} box holds 8 gears and you can read more about how it works here.\n",
+        )
+    options = MdPipelineOptions(
+        version="1.21.1", dry_run=False, publish=True, output_root=str(out)
+    )
+    scan = scan_md_sources(src)
+    db.ingest("1.21.1", scan.items)
+    for item in scan.items:
+        if "holds" in item.en_us:
+            db.write_back("1.21.1", [_wb(item, f"{item.en_us[4]} 容納 8 個齒輪。")])
+    guides = out / "assets/demo/guide/_zh_tw"
+    return guides, options, lambda opt=options: run_md_pipeline(db, src, opt)
+
+
+def _reject(db, name="", text="容納 4 個齒輪。"):
+    db._conn.execute(
+        "UPDATE effective SET zh_tw=? WHERE entry_id IN "
+        "(SELECT id FROM entry WHERE en_us LIKE ?)",
+        (text, f"The {name}%holds%"),
+    )
+    db._conn.commit()
+
+
+def _bundle_logs(out, tmp_path):
+    steps = bundle_outputs_generator(str(out), str(tmp_path / "p.zip"), pack_format=34)
+    return [step["log"] for step in steps if "舊檔" in str(step.get("log"))]
+
+
+def test_old_output_is_reported_when_every_translation_is_rejected(tmp_path, db):
+    guides, options, run = _stale_setup(tmp_path, db)
+    out = Path(options.output_root)
+    assert run().as_dict()["stale_files"] == 0
+    assert _bundle_logs(out, tmp_path) == []
+    before = (guides / "a.md").read_bytes()
+    _reject(db)
+
+    preview = run(MdPipelineOptions(version="1.21.1", output_root=str(out))).as_dict()
+    assert preview["stale_files"] == 2 and _bundle_logs(out, tmp_path) == []
+
+    summary = run().as_dict()
+
+    assert summary["status"] == "DONE_WITH_WARNINGS"
+    assert (summary["output_files"], summary["stale_files"]) == (0, 2)
+    stale = [i for i in summary["issues"] if i["reason"] == "stale_output"]
+    assert [Path(i["path"]).name for i in stale] == ["a.md", "b.md"]
+    assert "全部沒有採用" in stale[0]["detail"]
+    assert (guides / "a.md").read_bytes() == before
+    for _again in range(2):  # 沿用上次的 ZIP 時也要提醒
+        (message,) = _bundle_logs(out, tmp_path)
+        assert "2 個指南檔" in message and "a.md" in message
+
+
+def test_old_output_list_follows_each_publish(tmp_path, db):
+    guides, options, run = _stale_setup(tmp_path, db)
+    out = Path(options.output_root)
+    run()
+    _reject(db)
+    run()
+
+    _reject(db, "a", "a 容納 8 個齒輪。")  # a 恢復可用，b 仍被拒
+    (guides / "b.md").write_text("我改過的\n", encoding="utf-8")
+    summary = run().as_dict()
+    assert (summary["output_files"], summary["stale_files"]) == (1, 1)
+    assert "手動修改" in summary["issues"][-1]["detail"]
+    assert (guides / "b.md").read_text(encoding="utf-8") == "我改過的\n"
+    (message,) = _bundle_logs(out, tmp_path)
+    assert "1 個指南檔" in message and "b.md" in message
+
+    (guides / "b.md").unlink()  # 使用者刪掉舊檔後就不再提醒
+    assert run().as_dict()["stale_files"] == 0
+    assert _bundle_logs(out, tmp_path) == []
+
+
+def test_old_output_without_a_record_is_listed_but_untouched(tmp_path, db):
+    guides, _options, run = _stale_setup(tmp_path, db)
+    _reject(db)
+    _write(guides / "a.md", "別人放的\n")
+
+    assert run().as_dict()["stale_files"] == 1
+    assert (guides / "a.md").read_text(encoding="utf-8") == "別人放的\n"
+
+
+def test_interrupted_publish_keeps_the_old_file_list(tmp_path, db, monkeypatch):
+    _guides, options, run = _stale_setup(tmp_path, db)
+    out = Path(options.output_root)
+    run()
+    _reject(db)
+    run()
+    _reject(db, "b", "b 容納 8 個齒輪。")
+
+    def fail(*_args, **_kwargs):
+        raise OSError("中斷")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(md_pipeline, "_write_output", fail)
+        with pytest.raises(OSError, match="中斷"):
+            run()
+    assert "2 個指南檔" in _bundle_logs(out, tmp_path)[0]
+
+    assert run().as_dict()["stale_files"] == 1
+    assert "1 個指南檔" in _bundle_logs(out, tmp_path)[0]
 
 
 def test_output_inside_source_is_rejected(tmp_path, db):

@@ -31,6 +31,7 @@ from translation_tool.core.guide_translation import (
     select_guideme_canonical_candidates,
 )
 from translation_tool.core.locale_path import carries_source_locale
+from translation_tool.core.md_output_guard import stale_outputs
 from translation_tool.core.pack_mcmeta import (
     DEFAULT_PACK_FORMAT,
     build_pack_mcmeta,
@@ -628,6 +629,23 @@ def _source_locale_skip_message(skipped: list[str]) -> str:
     )
 
 
+def _stale_guide_message(resource_folders: list[tuple[str, str, str]]) -> str:
+    """指南輸出裡最近一次發布沒有重新產生的舊檔；照樣打包，只提醒。沒有時回傳空字串。"""
+    stale = [
+        path
+        for _label, folder, _base in resource_folders
+        for path in stale_outputs(Path(folder).parent)
+        if path.lower().startswith("assets/")
+    ]
+    if not stale:
+        return ""
+    more = " 等" if len(stale) > 3 else ""
+    return (
+        f"警告：{len(stale)} 個指南檔是之前輸出的舊檔（最近一次發布沒有可用的譯文），"
+        f"仍會打包：{'、'.join(stale[:3])}{more}；不需要時請先刪除"
+    )
+
+
 def _plan_resource_pack_writes(
     resource_folders: list[tuple[str, str, str]],
     exclude: frozenset[str] | None = None,
@@ -1060,6 +1078,10 @@ def bundle_outputs_generator(
                 f"ZIP 目標={source.target or '（來源名稱／檔案根目錄）'}"
             ),
         }
+
+    if stale_message := _stale_guide_message(resource_folders):
+        yield {"progress": 0.0, "log": stale_message}
+        log_warning(stale_message)
 
     seen_files: dict = {}
     tmp_zip_path = output_zip_path + ".tmp"

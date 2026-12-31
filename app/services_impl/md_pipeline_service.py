@@ -168,6 +168,20 @@ def _merge_summaries(summaries: list[dict[str, Any]]) -> dict[str, Any]:
     return merged
 
 
+def _stale_message(summary: dict[str, Any]) -> str:
+    """舊檔提醒：數量與前幾個路徑。"""
+    paths = [
+        issue["path"]
+        for issue in summary.get("issues", [])
+        if issue.get("reason") == "stale_output"
+    ]
+    more = " 等" if summary["stale_files"] > 3 else ""
+    return (
+        f"輸出資料夾裡有 {summary['stale_files']:,} 個舊檔這次沒有可用的譯文，"
+        f"不是這次的成品：{'、'.join(paths[:3])}{more}；不需要時請自行刪除"
+    )
+
+
 def run_md_pipeline_service(
     source: str | Sequence[str],
     version: str,
@@ -228,7 +242,10 @@ def run_md_pipeline_service(
             reason = (getattr(report, "translation", None) or {}).get("reason")
             if reason:
                 add_log_unmirrored(session, f"LM 翻譯已跳過：{reason}", "warning")
-        session.set_summary(_merge_summaries([r.as_dict() for r in reports]))
+        summary = _merge_summaries([r.as_dict() for r in reports])
+        if summary.get("stale_files"):
+            add_log_unmirrored(session, _stale_message(summary), "warning")
+        session.set_summary(summary)
         return reports
     except TaskCancelled:
         add_log_unmirrored(session, "⏹️ 流水線已取消，未發布未完成的輸出", "warning")

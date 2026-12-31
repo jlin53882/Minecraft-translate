@@ -5,6 +5,9 @@ Step 3 每寫一個完成檔就記下內容雜湊；下次要覆寫同一個檔�
 （刪除該檔即可讓它重新產生）。
 
 沒有紀錄的既有檔案（舊版產生的）視為工具產物，照常覆寫並開始記錄。
+
+同一份紀錄也列出「舊檔」：檔案還在，但最近一次發布沒有可用的譯文、沒有重新產生它。
+舊檔不刪除，只供報告與打包時提醒。
 """
 
 from __future__ import annotations
@@ -17,6 +20,12 @@ from pathlib import Path
 MANIFEST_NAME = ".md_output_hashes.json"
 
 
+# 舊檔與上次寫入內容的關係
+STALE_UNCHANGED = "unchanged"
+STALE_EDITED = "edited"
+STALE_UNKNOWN = "unknown"  # 沒有寫入紀錄，無法確認是不是本工具產生的
+
+
 def _digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
@@ -26,18 +35,41 @@ def _key(out_rel: str) -> str:
     return out_rel.replace("\\", "/").lower()
 
 
+def _stale_items(data: object) -> list[dict[str, str]]:
+    """紀錄檔裡格式正確的舊檔清單。"""
+    raw = data.get("stale") if isinstance(data, dict) else None
+    return [
+        {"path": item["path"], "reason": str(item.get("reason") or "")}
+        for item in (raw if isinstance(raw, list) else [])
+        if isinstance(item, dict) and isinstance(item.get("path"), str)
+    ]
+
+
+def stale_outputs(folder: Path) -> list[str]:
+    """資料夾裡仍存在、但最近一次發布沒有重新產生的檔案（相對路徑）。"""
+    try:
+        data = json.loads((folder / MANIFEST_NAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    return [
+        item["path"] for item in _stale_items(data) if (folder / item["path"]).is_file()
+    ]
+
+
 class OutputGuard:
     """記錄並檢查 final 資料夾內由 Step 3 寫出的檔案。"""
 
     def __init__(self, final_dir: Path) -> None:
         self._path = final_dir / MANIFEST_NAME
         self._hashes: dict[str, str] = {}
+        self._stale: dict[str, dict[str, str]] = {}
         self._dirty = False
         try:
             data = json.loads(self._path.read_text(encoding="utf-8"))
             raw = data.get("files") if isinstance(data, dict) else None
             if isinstance(raw, dict):
                 self._hashes = {str(k): v for k, v in raw.items() if isinstance(v, str)}
+            self._stale = {_key(item["path"]): item for item in _stale_items(data)}
         except (OSError, ValueError):
             self._hashes = {}  # 紀錄不存在或損毀：全部視為沒有紀錄
 
@@ -51,15 +83,37 @@ class OutputGuard:
         except OSError:
             return False
 
+    def stale_state(self, out_rel: str, out_path: Path) -> str | None:
+        """這次沒有產生的輸出檔若還在，回傳它與上次寫入內容的關係；不存在時回傳 None。"""
+        if not out_path.is_file():
+            return None
+        if _key(out_rel) not in self._hashes:
+            return STALE_UNKNOWN
+        return (
+            STALE_EDITED
+            if self.is_manually_edited(out_rel, out_path)
+            else STALE_UNCHANGED
+        )
+
+    def mark_stale(self, out_rel: str, reason: str) -> None:
+        """記下舊檔，讓之後的打包能提醒；檔案本身不動。"""
+        item = {"path": out_rel.replace("\\", "/"), "reason": reason}
+        if self._stale.get(_key(out_rel)) != item:
+            self._stale[_key(out_rel)] = item
+            self._dirty = True
+
     def record(self, out_rel: str, out_path: Path) -> None:
         """記錄剛寫完的檔案（讀回實際位元組：換行轉換由平台決定）。"""
         self._hashes[_key(out_rel)] = _digest(out_path.read_bytes())
+        self._stale.pop(_key(out_rel), None)
         self._dirty = True
 
     def save(self) -> None:
         if not self._dirty:
             return
         payload = {"schema": "md_output_hashes_v1", "files": self._hashes}
+        if self._stale:
+            payload["stale"] = [self._stale[key] for key in sorted(self._stale)]
         tmp = self._path.with_suffix(".tmp")
         tmp.write_text(
             json.dumps(payload, ensure_ascii=False, indent=1, sort_keys=True),
