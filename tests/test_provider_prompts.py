@@ -11,14 +11,18 @@ from translation_tool.core import lm_moddb_context
 from translation_tool.core import lm_translator_main as main
 from translation_tool.core import lm_translator_shared_loop as shared_loop
 from translation_tool.core import provider_prompts as prompts
-from translation_tool.core.lm_batch_budget import BudgetConfig
-from translation_tool.core.lm_format_policy import restore_marker_style
+from translation_tool.core.lm_batch_budget import BudgetConfig, estimate_payload_tokens
+from translation_tool.core.lm_format_policy import (
+    build_translation_payload,
+    restore_marker_style,
+)
 from translation_tool.core.official_locale import build_translation_prompt
 from translation_tool.utils.config_schema import get_default
 
 LANG_DEFAULT = get_default("lm_translator.lang_system_prompt")
 PATCHOULI_DEFAULT = get_default("lm_translator.patchouli_system_prompt")
 LITE = "gemini-3.1-flash-lite"
+DETAILED = {"gemini_prompt_strategy": "detailed-v1"}
 PROFILES = ("lang", "kubejs", "ftb", "patch")
 
 
@@ -137,23 +141,25 @@ def test_reviewed_names_stay_mandatory_for_gemini():
     ],
 )
 def test_only_gemini_3_flash_lite_gets_a_thinking_level(model, expected):
-    assert prompts.gemini_thinking_level({}, model) == expected
+    assert prompts.gemini_thinking_level(DETAILED, model) == expected
 
 
 def test_thinking_level_follows_the_setting_and_ignores_invalid_values():
-    assert prompts.gemini_thinking_level({"gemini_thinking_level": "low"}, LITE) == (
-        "low"
-    )
-    for bad in ("最高", None, 3):
-        assert (
-            prompts.gemini_thinking_level({"gemini_thinking_level": bad}, LITE)
-            == "high"
-        )
+    for value, expected in (
+        ("low", "low"),
+        ("最高", "high"),
+        (None, "high"),
+        (3, "high"),
+    ):
+        cfg = {**DETAILED, "gemini_thinking_level": value}
+        assert prompts.gemini_thinking_level(cfg, LITE) == expected
 
 
 def _lm_cfg(**extra) -> dict:
     return {
         "provider": "gemini",
+        "gemini_prompt_strategy": "detailed-v1",
+        "chatgpt_prompt_strategy": "compact-v1",
         "models": {LITE: {"enabled": True}},
         "initial_batch_size_lang": 300,
         "initial_batch_size_patchouli": 100,
@@ -175,6 +181,7 @@ def _lm_cfg(**extra) -> dict:
         ({"gemini_lite_batch_size": -5}, 40),
         ({"initial_batch_size_lang": 20}, 20),
         ({"provider": "chatgpt"}, 300),
+        ({"gemini_prompt_strategy": "current"}, 300),
         ({"models": {LITE: {"enabled": False}}}, 300),
         ({"models": {"gemini-3.6-flash": {"enabled": True}}}, 300),
     ],
@@ -208,12 +215,24 @@ def test_item_keys_are_counted_in_the_token_estimate():
     estimator = BudgetConfig.from_config(lm_cfg).token_estimator
 
     context = main._build_batch_prompt_context(items, lm_cfg)
+    sent = prompts.add_item_keys(build_translation_payload(items), items)
 
     assert context.gemini_prompt
-    assert context.history_input_tokens == main._estimate_item_key_tokens(
-        items, estimator
-    )
+    assert context.history_input_tokens + estimate_payload_tokens(
+        build_translation_payload(items), estimator=estimator
+    ) == pytest.approx(estimate_payload_tokens(sent, estimator=estimator))
     assert context.history_input_tokens > 0
+
+
+def test_keys_that_were_already_sent_are_not_counted_twice():
+    lm_cfg = _lm_cfg()
+    items = [
+        _item("Lead", f"config.demo.{'x' * 100}.{i}", _kind="lang") for i in range(9)
+    ]
+
+    assert all("key" in entry for entry in build_translation_payload(items)["items"])
+    context = main._build_batch_prompt_context(items, lm_cfg)
+    assert context.history_input_tokens == 0
 
 
 # --- 從送出到合併的整條流程 -------------------------------------------------
@@ -273,6 +292,31 @@ def test_gemini_flash_lite_requests(run):
     assert all("key" not in result for result in results)
 
 
+@pytest.mark.parametrize("strategy", ["current", None, "沒有這個版本", 3])
+@pytest.mark.parametrize("provider", ["gemini", "chatgpt"])
+def test_current_strategy_sends_what_was_sent_before(run, provider, strategy):
+    extra = CHATGPT if provider == "chatgpt" else {}
+    run.cfg = _lm_cfg(**extra, **{f"{provider}_prompt_strategy": strategy})
+    run.reply = lambda _text, _n: "銅篩"
+    items = [_item(f"Copper Sieve {i}", f"item.demo.k{i}") for i in range(90)]
+
+    run.execute(items)
+
+    assert len(run.calls) == 1
+    call = run.calls[0]
+    assert call["system_prompt"] == build_translation_prompt(
+        LANG_DEFAULT, items, profile="lang"
+    )
+    assert all("key" not in entry for entry in call["payload"]["items"])
+    assert (call.get("reasoning_effort") is None) or provider == "chatgpt"
+
+
+def test_new_settings_default_to_the_current_behaviour():
+    for provider in ("gemini", "chatgpt"):
+        assert get_default(f"lm_translator.{provider}_prompt_strategy") == "current"
+        assert prompts.dedicated_provider({"provider": provider}) is None
+
+
 def test_long_keys_are_trimmed_from_the_front(run):
     run.execute([_item("Copper Sieve", "a/" * 200 + "item.demo.sieve")])
 
@@ -300,6 +344,24 @@ def test_missing_official_term_is_only_resent_for_chatgpt(run, extra, expected):
     run.execute([_item("Place the Dark Oak Stairs")])
 
     assert len(run.calls) == expected
+
+
+@pytest.mark.parametrize("reviewed_name", ["黑橡木階梯", "深橡木樓梯"])
+def test_reviewed_name_is_resent_even_when_it_is_also_an_official_term(
+    run, reviewed_name
+):
+    run.reply = lambda _text, n: "放置那個東西" if n == 1 else f"放置{reviewed_name}"
+    entry = {
+        "en_us": "Dark Oak Stairs",
+        "zh_tw": reviewed_name,
+        "key": "item.demo.stairs",
+    }
+
+    results, _status = run.execute(
+        [_item("Place the Dark Oak Stairs", _reviewed_glossary=[entry])]
+    )
+
+    assert len(run.calls) == 2 and results[0]["text"] == f"放置{reviewed_name}"
 
 
 def test_quality_resend_for_gemini_also_carries_the_key(run):
@@ -357,6 +419,7 @@ def test_uncapped_batches_keep_their_shrink_limits():
         (r"A\nB" + "\nC", "甲\n乙\n丙", "甲\n乙\n丙"),
         ("&aGo&r now", "§r出發§a吧", "§r出發§a吧"),
         ("&aGo §rnow", "§a出發§r吧", "§a出發§r吧"),
+        ("&aSee section 2&r", "§a參見 § 2§r", "&a參見 § 2&r"),
         ("Salt & Pepper", "鹽和胡椒", "鹽和胡椒"),
     ],
 )

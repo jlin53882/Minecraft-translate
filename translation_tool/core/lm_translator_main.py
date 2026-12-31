@@ -79,8 +79,8 @@ from translation_tool.core.provider_prompts import (
     add_item_keys,
     batch_size_cap,
     build_batch_prompt,
+    dedicated_provider,
     gemini_thinking_level,
-    item_key_text,
     required_terms,
     uses_gemini_prompt,
 )
@@ -807,10 +807,11 @@ def _estimate_retry_input_tokens(
 
 
 def _estimate_item_key_tokens(items: list[dict], estimator) -> float:
-    """每一筆都附上鍵時多出的輸入 Token。"""
-    return estimate_prompt_tokens(
-        item_key_text(items), estimator=estimator, include_request_bias=False
-    )
+    """每一筆都附上鍵時，比一般 payload 多出的輸入 Token（原本就附鍵的項目不重複計算）。"""
+    payload = build_translation_payload(items)
+    plain = estimate_payload_tokens(payload, estimator=estimator)
+    keyed = estimate_payload_tokens(add_item_keys(payload, items), estimator=estimator)
+    return keyed - plain
 
 
 def _refresh_runtime_prompt_budget(
@@ -829,7 +830,7 @@ def _refresh_runtime_prompt_budget(
         runtime.effective_prompt = build_batch_prompt(
             base_prompt,
             prompt_items,
-            provider=runtime.provider,
+            provider=dedicated_provider(runtime.lm_cfg),
             profile=runtime.batch_profile,
             include_official=bool(runtime.lm_cfg.get("official_glossary", True)),
             include_moddb_reviewed=bool(
@@ -961,7 +962,7 @@ def _build_batch_prompt_context(
         None,
     )
     conversation_history = session_state.snapshot() if session_state is not None else []
-    provider = lm_cfg.get("provider", "gemini")
+    provider = dedicated_provider(lm_cfg)
     effective_prompt = build_batch_prompt(
         fixed_prompt,
         batch_items,

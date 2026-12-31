@@ -415,7 +415,7 @@ SETTINGS: tuple[Setting, ...] = (
         "Gemini flash-lite 思考強度",
         "translation_behavior",
         C_LM_BASIC,
-        "只用於 Gemini 3 系列的 flash-lite；high 翻譯品質最好，每批多等幾秒，思考用量也計入輸出 token。",
+        "Gemini 提示詞策略為 detailed-v1 時用於 flash-lite；high 翻譯品質最好，每批多等幾秒，思考用量也計入輸出 token。",
         default="high",
         choices=("minimal", "low", "medium", "high"),
         timing="next_batch",
@@ -581,12 +581,36 @@ SETTINGS: tuple[Setting, ...] = (
         blank="zero",
     ),
     Setting(
+        "lm_translator.gemini_prompt_strategy",
+        "choice",
+        "Gemini 提示詞策略",
+        "prompts",
+        C_PROMPTS,
+        "current = 使用下方的提示詞；detailed-v1 = 專用提示詞，flash-lite 另外提高思考強度並縮小批次。下方提示詞改過時仍照用你的內容。",
+        default="current",
+        choices=("current", "detailed-v1"),
+        timing="next_batch",
+        timing_note="下一批次讀取。",
+    ),
+    Setting(
+        "lm_translator.chatgpt_prompt_strategy",
+        "choice",
+        "ChatGPT 提示詞策略",
+        "prompts",
+        C_PROMPTS,
+        "current = 使用下方的提示詞；compact-v1 = 精簡提示詞，輸入用量較少。下方提示詞改過時仍照用你的內容。",
+        default="current",
+        choices=("current", "compact-v1"),
+        timing="next_batch",
+        timing_note="下一批次讀取。",
+    ),
+    Setting(
         "lm_translator.patchouli_system_prompt",
         "text",
         "Patchouli 提示詞 (System Prompt)",
         "prompts",
         C_PROMPTS,
-        "用於：Patchouli翻譯請求。保留預設內容時，Gemini 與 ChatGPT 會各自改用專用提示詞；修改過就照這裡的內容送出。",
+        "用於：Patchouli翻譯請求",
         default=(
             "你是專業的 Minecraft Patchouli 手冊翻譯員。\n"
             "\n"
@@ -624,7 +648,7 @@ SETTINGS: tuple[Setting, ...] = (
         "Lang 提示詞 (System Prompt)",
         "prompts",
         C_PROMPTS,
-        "用於：Lang檔案翻譯請求。保留預設內容時，Gemini 與 ChatGPT 會各自改用專用提示詞；修改過就照這裡的內容送出。",
+        "用於：Lang檔案翻譯請求",
         default=(
             "你正在翻譯 Minecraft 語言檔案（JSON 格式）。\n"
             "\n"
@@ -749,7 +773,7 @@ SETTINGS: tuple[Setting, ...] = (
         "Gemini flash-lite 每批上限",
         "batch_limits",
         C_BATCH,
-        "啟用 flash-lite 時，各類型每批最多幾筆；品質優先可改成 10，請求次數會變多。0 = 不另外限制",
+        "Gemini 提示詞策略為 detailed-v1 且啟用 flash-lite 時，各類型每批最多幾筆；品質優先可改成 10，請求次數會變多。0 = 不另外限制",
         default=40,
         minimum=0,
         blank="default",

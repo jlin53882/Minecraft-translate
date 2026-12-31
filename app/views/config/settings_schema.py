@@ -228,6 +228,10 @@ LAYOUT: dict[str, tuple[Card, ...]] = {
         Card(
             C_PROMPTS,
             (
+                R(
+                    "lm_translator.gemini_prompt_strategy",
+                    "lm_translator.chatgpt_prompt_strategy",
+                ),
                 Side(
                     "lm_translator.patchouli_system_prompt",
                     "lm_translator.lang_system_prompt",

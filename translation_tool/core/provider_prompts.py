@@ -1,8 +1,9 @@
 """翻譯服務專用的系統提示詞，以及 Gemini flash-lite 的思考強度與批次大小。
 
 Gemini 與 ChatGPT 適合的提示詞不同：flash-lite 需要逐步說明與範例才不會看錯多義詞、漏掉格式，
-ChatGPT 用精簡的規則反而更準。所以設定頁的提示詞維持預設值時，依供應商改用這裡的版本；
-使用者改過的提示詞一律照用。Markdown 批次有自己的結構規則，仍用共用提示詞。
+ChatGPT 用精簡的規則反而更準。設定頁的「提示詞策略」選了專用版本，而且提示詞維持預設值時，
+改用這裡的版本；策略為 ``current``、或使用者改過提示詞時，送出的內容與沒有這個模組時相同。
+Markdown 批次有自己的結構規則，仍用共用提示詞。
 """
 
 from __future__ import annotations
@@ -164,6 +165,16 @@ _DEDICATED_PROMPTS = {
 }
 
 
+def dedicated_provider(lm_cfg: dict) -> str | None:
+    """目前供應商啟用了專用策略時回傳供應商名稱；維持現行做法（或設定值無效）時回傳 None。"""
+    provider = lm_cfg.get("provider", "gemini")
+    if provider not in _DEDICATED_PROMPTS:
+        return None
+    path = f"{provider}_prompt_strategy"
+    versions = SETTINGS_BY_PATH[f"lm_translator.{path}"].choices[1:]
+    return provider if lm_cfg.get(path) in versions else None
+
+
 def _is_shipped_prompt(prompt: str) -> bool:
     """設定的提示詞是否為空白或任何一版預設值（只差換行符號或行尾空白也算）。"""
     lines = prompt.replace("\r\n", "\n").strip().split("\n")
@@ -174,16 +185,23 @@ def _is_shipped_prompt(prompt: str) -> bool:
 
 
 def dedicated_prompt(
-    configured_prompt: str, *, provider: str, profile: str
+    configured_prompt: str, *, provider: str | None, profile: str
 ) -> str | None:
-    """這個供應商與批次類型專用的提示詞；使用者自訂過或沒有專用版本時回傳 None。"""
-    core, by_profile, separator = _DEDICATED_PROMPTS.get(provider, ("", {}, ""))
+    """這個供應商與批次類型專用的提示詞；沒有啟用、使用者自訂過或沒有專用版本時回傳 None。
+
+    ``provider`` 是 ``dedicated_provider`` 的結果。
+    """
+    if provider is None:
+        return None
+    core, by_profile, separator = _DEDICATED_PROMPTS[provider]
     if profile not in by_profile or not _is_shipped_prompt(configured_prompt):
         return None
     return separator.join(part for part in (core, by_profile[profile]) if part)
 
 
-def uses_gemini_prompt(configured_prompt: str, *, provider: str, profile: str) -> bool:
+def uses_gemini_prompt(
+    configured_prompt: str, *, provider: str | None, profile: str
+) -> bool:
     """這一批是否會套用 Gemini 專用提示詞。"""
     return (
         provider == "gemini"
@@ -210,13 +228,13 @@ def build_batch_prompt(
     configured_prompt: str,
     items: list[dict[str, Any]],
     *,
-    provider: str,
+    provider: str | None,
     profile: str,
     include_official: bool = True,
     include_moddb_reviewed: bool = True,
     item_ids: Sequence[str] | None = None,
 ) -> str:
-    """組出一批要送出的系統提示詞：預設值用供應商專用版本，自訂過的照原本方式組合。"""
+    """組出一批要送出的系統提示詞；``provider`` 是 ``dedicated_provider`` 的結果。"""
     base = dedicated_prompt(configured_prompt, provider=provider, profile=profile)
     if base is None:
         return build_translation_prompt(
@@ -269,15 +287,11 @@ def required_terms(
     Gemini 專用提示詞把官方術語當成參考（同一個英文詞在句中可能是別的意思），只要求
     同模組已審核的譯名；其他情況官方術語與已審核譯名都必須出現。
     """
-    terms = terminology_terms_for_item(
+    return terminology_terms_for_item(
         item,
-        include_official=include_official,
+        include_official=include_official and official_required,
         include_moddb_reviewed=include_moddb_reviewed,
     )
-    if official_required or not terms:
-        return terms
-    official = set(terminology_terms_for_item(item, include_moddb_reviewed=False))
-    return [term for term in terms if term not in official]
 
 
 def add_item_keys(payload: dict, items: Sequence[dict[str, Any]]) -> dict:
@@ -289,22 +303,14 @@ def add_item_keys(payload: dict, items: Sequence[dict[str, Any]]) -> dict:
     return payload
 
 
-def item_key_text(items: Sequence[dict[str, Any]]) -> str:
-    """``add_item_keys`` 會附上的文字，供估算輸入 token。"""
-    return "\n".join(
-        str(item.get("path") or item.get("key") or "")[-GEMINI_KEY_MAX_CHARS:]
-        for item in items
-    )
-
-
 def is_flash_lite(model_name: str) -> bool:
     """是否為 Gemini 3 系列的 flash-lite（預設幾乎不思考，需要明確要求）。"""
     return _FLASH_LITE_RE.match(model_name.removeprefix("models/")) is not None
 
 
 def gemini_thinking_level(lm_cfg: dict, model_name: str) -> str | None:
-    """flash-lite 要送出的思考強度；其他模型回傳 None，沿用模型自己的預設。"""
-    if not is_flash_lite(model_name):
+    """flash-lite 要送出的思考強度；其他模型或未啟用專用策略時回傳 None，沿用模型自己的預設。"""
+    if dedicated_provider(lm_cfg) != "gemini" or not is_flash_lite(model_name):
         return None
     setting = SETTINGS_BY_PATH["lm_translator.gemini_thinking_level"]
     level = lm_cfg.get("gemini_thinking_level")
@@ -312,8 +318,8 @@ def gemini_thinking_level(lm_cfg: dict, model_name: str) -> str | None:
 
 
 def batch_size_cap(lm_cfg: dict) -> int | None:
-    """啟用了 flash-lite 時每批最多幾筆；其他模型與供應商，或設定為 0 時不另外限制。"""
-    if lm_cfg.get("provider", "gemini") != "gemini":
+    """專用策略加上 flash-lite 時每批最多幾筆；其他情況，或設定為 0 時不另外限制。"""
+    if dedicated_provider(lm_cfg) != "gemini":
         return None
     models = get_models_config({"lm_translator": lm_cfg})
     if not any(cfg["enabled"] and is_flash_lite(name) for name, cfg in models.items()):
@@ -347,9 +353,9 @@ __all__ = [
     "build_batch_prompt",
     "capped_batch_size",
     "dedicated_prompt",
+    "dedicated_provider",
     "gemini_thinking_level",
     "is_flash_lite",
-    "item_key_text",
     "required_terms",
     "session_history_token_limit",
     "uses_gemini_prompt",

@@ -283,7 +283,7 @@ def restore_marker_style(source: str, translated: str) -> str:
         and "&" not in translated
         and _SECTION_CODE_RE.findall(translated) == codes
     ):
-        translated = translated.replace("§", "&")
+        translated = _SECTION_CODE_RE.sub(r"&\1", translated)
     return translated
 
 
