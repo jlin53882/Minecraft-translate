@@ -54,6 +54,7 @@ from translation_tool.core.lm_translator_main import (
 from translation_tool.core.lm_translator_shared import invoke_translation_batch
 from translation_tool.core.lm_translator_shared_cache import get_default_cache_rules
 from translation_tool.core.lm_translator_shared_loop import _get_default_batch_size
+from translation_tool.core.meaning_conflicts import meaning_conflicts
 from translation_tool.translation_db import TranslationDB
 from translation_tool.translation_db.models import SameSourceAIEntry
 from translation_tool.translation_db.quality import (
@@ -1166,15 +1167,17 @@ def _count_quality_retry(report, result: dict[str, Any]) -> None:
 def _repair_validation_issues(
     report, kind: str, source_text: str, translated_text: str
 ) -> list[str]:
-    """寫回前的格式驗證；翻譯端的品質重試使用同一個函式，兩邊判定一致。"""
+    """寫回前的格式與語意衝突驗證；翻譯端的品質重試使用同一個函式，兩邊判定一致。"""
     if report.mode == "quality_mismatch":
-        return repair_output_issues_for_kind(
+        issues = repair_output_issues_for_kind(
             source_text,
             translated_text,
             kind=kind,
             allow_actual_newlines=not report.strict_newline,
         )
-    return translation_issues(source_text, translated_text, kind=kind)
+    else:
+        issues = translation_issues(source_text, translated_text, kind=kind)
+    return [*issues, *meaning_conflicts(source_text, translated_text)]
 
 
 def _attach_repair_quality_gate(items: list[dict[str, Any]], report) -> None:

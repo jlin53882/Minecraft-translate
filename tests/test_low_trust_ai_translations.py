@@ -10,12 +10,14 @@ import pytest
 from translation_tool.core import lm_translator, lm_translator_db
 from translation_tool.core.lang_merge_db import MergeDbFill
 from translation_tool.core.lm_format_retry import build_quality_retry_batch
+from translation_tool.core.lm_translator_shared_cache import cache_quality_issues
 from translation_tool.translation_db import (
     KIND_LANG,
     DbSettings,
     ScanItem,
     TranslationDB,
 )
+from translation_tool.translation_db.resolver import TranslationResolver
 from translation_tool.translation_db.schema import SRC_AI, SRC_JAR_TW
 
 VERSION = "1.21.1"
@@ -241,3 +243,76 @@ def test_variant_translation_follows_the_same_rule(flow):
     db.close()
     flow.cache.clear()
     assert flow.run({"k.slow": SLOW})["k.slow"] == SLOW_WRONG
+
+
+@pytest.mark.parametrize("reviewed", ["main", "variant"])
+def test_review_state_is_not_shared_between_originals_with_the_same_text(
+    flow, reviewed
+):
+    """主原文與其他原文的中文相同時，各看自己的審核狀態。"""
+    old, new = "Restores 4 hunger", "Restores 8 hunger"
+    wrong_source = new if reviewed == "main" else old
+    text = "恢復 4 點飢餓值" if reviewed == "main" else "恢復 8 點飢餓值"
+    flow.answers = {old: "恢復 4 點飢餓值", new: "恢復 8 點飢餓值"}
+    flow.seed(("foo", "k.food", old, "恢復 4 點飢餓值", SRC_AI))
+    flow.run({"k.food": new})  # 另存為其他原文的譯文
+    db = TranslationDB(flow.db_path)
+    main_state = "reviewed" if reviewed == "main" else "unreviewed"
+    variant_state = "reviewed" if reviewed == "variant" else "unreviewed"
+    for table, state in (
+        ("translation", main_state),
+        ("effective", main_state),
+        ("variant_translation", variant_state),
+    ):
+        db._conn.execute(f"UPDATE {table} SET zh_tw=?, review_status=?", (text, state))
+    db._conn.commit()
+    resolver = TranslationResolver(db, VERSION, cross_version=True)
+    for original in (old, new):
+        ident = (KIND_LANG, "foo", "k.food", original)
+        hit = resolver.lookup(*ident)
+        assert hit.zh_tw == text
+        conflicts = resolver.untrusted_conflicts(*ident, hit)
+        assert bool(conflicts) == (original == wrong_source)
+    db.close()
+
+
+@pytest.mark.parametrize("flag", ["_reviewed_exact", "_official_exact"])
+def test_whole_sentence_from_a_trusted_source_is_not_rejected(flag):
+    item = {"path": "k", "cache_type": "lang", "source_text": SLOW, "text": SLOW_WRONG}
+
+    assert cache_quality_issues(item, SLOW_WRONG)
+    assert cache_quality_issues({**item, flag: True}, SLOW_WRONG) == []
+
+
+@pytest.mark.parametrize("trusted", ["", "reviewed_ai", "jar"])
+def test_cross_version_copy_follows_the_same_rule(flow, trusted):
+    """未審核且衝突的譯文不複製到新版本；預覽筆數與實際一致，已審核的保留審核狀態。"""
+    source = SRC_JAR_TW if trusted == "jar" else SRC_AI
+    flow.seed(("foo", "k.slow", SLOW, SLOW_WRONG, source), version="1.20.1")
+    flow.seed(("foo", "k.good", "Good", "良好", SRC_AI), version="1.20.1")
+    if trusted == "reviewed_ai":
+        _review(flow, "k.slow")
+    flow.seed(
+        ("foo", "k.slow", SLOW, "", SRC_AI), ("foo", "k.good", "Good", "", SRC_AI)
+    )
+    db = TranslationDB(flow.db_path)
+    try:
+        expected = 2 if trusted else 1
+        assert db.count_reusable(VERSION) == expected
+        assert db.reuse_from_other_versions(VERSION) == expected
+        assert db.count_untranslated(VERSION) == 2 - expected
+        rows = db._q(
+            "SELECT e.key, f.zh_tw, f.review_status FROM entry e "
+            "JOIN effective f ON f.entry_id=e.id WHERE e.mc_version=?",
+            (VERSION,),
+        )
+        stored = {key: (text, state) for key, text, state in rows}
+        assert stored["k.good"] == ("良好", None)
+        if trusted:
+            state = "reviewed" if trusted == "reviewed_ai" else None
+            assert stored["k.slow"] == (SLOW_WRONG, state)
+            ident = (KIND_LANG, "foo", "k.slow", SLOW)
+            resolver = TranslationResolver(db, VERSION, cross_version=True)
+            assert not resolver.untrusted_conflicts(*ident, resolver.lookup(*ident))
+    finally:
+        db.close()

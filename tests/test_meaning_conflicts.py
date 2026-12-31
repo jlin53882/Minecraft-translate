@@ -62,6 +62,18 @@ def test_clear_conflicts_are_reported(source, translated, found) -> None:
         ("AE2 needs 4 channels", "AE2 需要 4 個頻道"),
         ("[Page 3](book://a/12)", "[第 3 頁](book://a/12)"),
         ("Mix 3 dust with 5 water", "用 5 份水混合 3 份粉末"),
+        # 量詞後的「半」、毫秒、能源單位前綴、幾成
+        ("Reach: 1.5 blocks", "觸及距離：1 格半"),
+        ("Lasts 2.5 seconds", "持續 2 秒半"),
+        ("Restores 1.5 hearts", "恢復 1 顆半的心"),
+        ("Restores 3.5 hearts", "恢復 3 顆半心"),
+        ("0.5s cooldown", "冷卻時間 500 毫秒"),
+        ("Generates 1 kFE/t", "每刻產生 1000 FE"),
+        ("Stores 2000 RF", "儲存 2 kRF"),
+        ("10% chance", "有 1 成機率"),
+        ("adding 2 000 RF/t", "增加 2000 RF/t"),
+        ("50%% chance", "有 5 成機率"),
+        ("Lasts 2 weeks", "持續 14 天"),
         # 方向
         ("5 uses left", "剩下 5 次，右側顯示"),
         ("Left-click or right-click", "右鍵或左鍵"),
@@ -87,3 +99,17 @@ def test_long_text_is_checked_in_linear_time() -> None:
 
     assert meaning_conflicts(source, translated) == []
     assert meaning_conflicts(source + "Lasts 8 turns", translated + "持續 4 回合")
+
+    # 全部數字都不同、數字後面有大量空白：不做兩兩比對，也不反覆回溯
+    many = " ".join(f"{n} mana" for n in range(1000, 5000))
+    assert meaning_conflicts(many, many.replace(" mana", "7 點")) == []
+    assert meaning_conflicts("1 heart 2" + " " * 40000, "2 顆心") == []
+
+
+@pytest.mark.parametrize("digits", ["9" * 4500, "9" * 400 + ".5"])
+def test_absurdly_long_number_is_skipped(digits) -> None:
+    assert meaning_conflicts("Restores 8 hunger", f"恢復 {digits} 點") == []
+    assert meaning_conflicts("Restores 8 hearts", f"恢復 {digits} 顆心") == []
+    assert meaning_conflicts(f"Restores {digits} hearts", "恢復 8 顆心") == []
+    # 其他數字仍照常判斷
+    assert meaning_conflicts("Uses 8 mana", f"{digits}，消耗 4 點魔力")

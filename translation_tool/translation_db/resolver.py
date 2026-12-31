@@ -56,6 +56,7 @@ class Hit:
     source: int
     mc_version: str
     cross: bool  # 來自其他版本
+    original: str  # 資料庫裡這筆譯文自己的原文（寬鬆命中時與查詢的原文不同）
 
 
 @dataclass
@@ -200,13 +201,15 @@ class TranslationResolver:
         own = next((c for c in exact if c[1] == self.version), None)
         if own is not None:
             self._bump("hit_target")
-            return Hit(own[2], own[3], own[1], False)
+            return Hit(own[2], own[3], own[1], False, own[0])
         loose = [c for c in cands if c[0] != en_us and same_original(kind, c[0], en_us)]
         own = next((c for c in loose if c[1] == self.version), None)
         if own is not None:
             self._bump("hit_target")
             self._bump("hit_loose")
-            return Hit(_match_edges(en_us, own[0], own[2]), own[3], own[1], False)
+            return Hit(
+                _match_edges(en_us, own[0], own[2]), own[3], own[1], False, own[0]
+            )
         others = exact or loose
         if not others:
             self._bump("en_mismatch")
@@ -217,9 +220,11 @@ class TranslationResolver:
         best = min(others, key=lambda c: abs(version_number(c[1]) - self._target))
         self._bump("hit_cross")
         if others is exact:
-            return Hit(best[2], best[3], best[1], True)
+            return Hit(best[2], best[3], best[1], True, best[0])
         self._bump("hit_loose")
-        return Hit(_match_edges(en_us, best[0], best[2]), best[3], best[1], True)
+        return Hit(
+            _match_edges(en_us, best[0], best[2]), best[3], best[1], True, best[0]
+        )
 
     def untrusted_conflicts(
         self, kind: str, mod_id: str, key: str, en_us: str, hit: Hit
@@ -233,7 +238,7 @@ class TranslationResolver:
             return []
         issues = meaning_conflicts(en_us, hit.zh_tw)
         if not issues or self.db.ai_translation_reviewed(
-            kind, mod_id, key, hit.mc_version, hit.zh_tw
+            kind, mod_id, key, hit.mc_version, hit.original
         ):
             return []
         self._bump("meaning_conflict")

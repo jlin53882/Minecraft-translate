@@ -286,6 +286,11 @@ def _source_of(item: dict[str, Any]) -> str:
     return str(item.get("source_text") or item.get("text") or "")
 
 
+def is_trusted_exact(item: dict[str, Any]) -> bool:
+    """整句譯文直接取自已審核資料庫或官方語系，不是模型產生的。"""
+    return bool(item.get("_reviewed_exact") or item.get("_official_exact"))
+
+
 def lost_link_issues(item: dict[str, Any], translated: str) -> list[str]:
     """AI 譯文缺少的 ``[文字](目標)`` 連結目標；只檢查含冒號的頁面、物品與網址目標。
 
@@ -296,8 +301,7 @@ def lost_link_issues(item: dict[str, Any], translated: str) -> list[str]:
     if (
         "](" not in source
         or callable(item.get("_quality_gate"))
-        or item.get("_reviewed_exact")
-        or item.get("_official_exact")
+        or is_trusted_exact(item)
     ):
         return []
     lost = Counter(markdown_link_targets(source))

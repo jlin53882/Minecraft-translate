@@ -37,6 +37,7 @@ from translation_tool.core.lm_format_policy import (
     lang_fragment_edges,
     usage_key,
 )
+from translation_tool.core.meaning_conflicts import meaning_conflicts
 from translation_tool.core.source_locale import reviewed_locale_compatible
 from translation_tool.translation_db import (
     change_tracker,
@@ -5660,10 +5661,10 @@ class TranslationDB(
     # 其他版本已有「類型／模組／鍵值／原文都相同」的生效譯文（可直接沿用，不必呼叫 AI）
     # 其他版本的譯文必須一致才算（有衝突時不自動沿用，交給 AI 或人工，避免任意挑一版）
     @staticmethod
-    def _reusable_peers_sql() -> str:
-        """建立帶來源語系邊界的跨版本重用查詢。"""
+    def _reusable_peers_sql(value: str = "COUNT(DISTINCT f2.zh_tw)") -> str:
+        """建立帶來源語系邊界的跨版本重用查詢；``value`` 是對這些譯文取的彙總值。"""
         return (
-            "(SELECT COUNT(DISTINCT f2.zh_tw) "
+            f"(SELECT {value} "
             "FROM entry e2 JOIN effective f2 ON f2.entry_id=e2.id "
             f"WHERE {same_content_sql('u', 'e2')} "
             "AND ("
@@ -5731,9 +5732,25 @@ class TranslationDB(
         cte, params = self._untranslated_candidates_cte(
             version, mod_ids, ordered=False, kind=kind
         )
-        reusable_peers = self._reusable_peers_sql()
-        sql = f"{cte}SELECT COUNT(*) FROM u WHERE {reusable_peers} = 1"
-        return self._cached_count(sql, params)
+        review = effective_review_sql("f2", self.has_review_state)
+        trusted = self._reusable_peers_sql(
+            f"SUM(f2.source<>{SRC_AI} OR {review} IN ('reviewed','legacy_unknown'))"
+        )
+        # 只有未審核 AI 譯文的條目另外讀出內容：與原文衝突的不會沿用（見 reuse_from_other_versions）
+        sql = (
+            f"{cte}SELECT CASE WHEN {trusted}>0 THEN '' ELSE u.en_us END AS en, "
+            f"CASE WHEN {trusted}>0 THEN '' "
+            f"ELSE {self._reusable_peers_sql('MIN(f2.zh_tw)')} END AS zh "
+            f"FROM u WHERE {self._reusable_peers_sql()} = 1"
+        )
+        key = "reusable:" + json.dumps(params, ensure_ascii=False)
+        key += f":{len(mod_ids or ())}:{bool(kind)}"
+        return self._cached(
+            key,
+            lambda: sum(
+                not meaning_conflicts(en, zh) for en, zh in self._q(sql, params)
+            ),
+        )
 
     def count_untranslated(
         self,
@@ -6075,7 +6092,8 @@ class TranslationDB(
     ) -> int:
         """其他版本已有「類型／模組／鍵值／原文都相同」的譯文時直接沿用（不呼叫 AI）。
 
-        來源版本的譯文特殊字元與原文不一致時不沿用（那筆照常交給 AI）。
+        來源版本的譯文特殊字元與原文不一致，或未審核 AI 譯文的數字、方向與原文衝突時不沿用
+        （那筆照常交給 AI）。已審核的 AI 譯文雖有衝突仍沿用，並保留審核狀態，讀取時才不會被當成未確認。
 
         只填沒有任何譯文的條目（可限定模組與類型）；沿用時保留原本的來源，「同文統一」抄來的譯文
         連同標記與審核狀態一起保留。回傳補上的條目數。
@@ -6087,7 +6105,7 @@ class TranslationDB(
                 f"CASE WHEN f2.checker='{SAME_TEXT_CHECKER}' THEN f2.checker "
                 "ELSE '' END, "
                 f"CASE WHEN f2.checker='{SAME_TEXT_CHECKER}' "
-                "THEN f2.review_status END FROM entry e "
+                "THEN f2.review_status END, f2.review_status FROM entry e "
                 "LEFT JOIN effective f ON f.entry_id = e.id "
                 f"JOIN entry e2 ON {same_content_sql('e', 'e2')} "
                 "AND e2.mc_version <> e.mc_version "
@@ -6100,9 +6118,22 @@ class TranslationDB(
             # 譯文已確認一致；來源標記取目前優先序最高者（不可用代碼大小，人工不該被降成 AI）
             order = {s: i for i, s in enumerate(self._stored_priority(conn))}
             best: dict[int, tuple[int, int, str, str, str | None]] = {}
-            for eid, source, zh_tw, en_us, entry_kind, copied, review in rows:
+            for (
+                eid,
+                source,
+                zh_tw,
+                en_us,
+                entry_kind,
+                copied,
+                review,
+                own_review,
+            ) in rows:
                 if en_us and translation_issues(en_us, zh_tw, kind=entry_kind):
                     continue  # 來源版本的譯文格式已壞：不沿用，讓這筆留給 AI 重翻
+                if source == SRC_AI and meaning_conflicts(en_us, zh_tw):
+                    if not is_effectively_reviewed(source, own_review):
+                        continue
+                    review = own_review
                 rank = order.get(source, 99)
                 if eid not in best or rank < best[eid][0]:
                     best[eid] = (rank, source, zh_tw, copied, review)
@@ -6132,28 +6163,34 @@ class TranslationDB(
         ) + self._load_variant_rows(mod_id, None)
 
     def ai_translation_reviewed(
-        self, kind: str, mod_id: str, key: str, mc_version: str, zh_tw: str
+        self, kind: str, mod_id: str, key: str, mc_version: str, original: str
     ) -> bool:
-        """這份 AI 譯文（主原文或其他原文的）是否已審核；找不到對應的列時視為已審核。
+        """這個原文（主原文或其他原文）的 AI 譯文是否已審核；找不到對應的列時視為已審核。
+
+        只看 ``original`` 自己的譯文列：主原文與其他原文可能有相同的中文，審核狀態各自獨立。
 
         只給 ``TranslationResolver`` 判斷能不能退回譯文，不確定時保留既有譯文。
         """
-        tables = ["translation t ON t.entry_id = e.id"]
+        tables = [("translation t ON t.entry_id = e.id", "e.en_us")]
         if variants.tables_available(self._conn):
             tables.append(
-                "entry_variant v ON v.entry_id = e.id "
-                "JOIN variant_translation t ON t.variant_id = v.id"
+                (
+                    (
+                        "entry_variant v ON v.entry_id = e.id "
+                        "JOIN variant_translation t ON t.variant_id = v.id"
+                    ),
+                    "v.en_us",
+                )
             )
         states = [
             row[0]
-            for joined in tables
+            for joined, original_column in tables
             for row in self._q(
-                f"SELECT {translation_review_sql('t', self.has_review_state)}, t.zh_tw "
+                f"SELECT {translation_review_sql('t', self.has_review_state)} "
                 f"FROM entry e JOIN {joined} WHERE e.kind=? AND e.mod_id=? "
-                "AND e.key=? AND e.mc_version=? AND t.source=?",
-                (kind, mod_id, key, mc_version, SRC_AI),
+                f"AND e.key=? AND e.mc_version=? AND t.source=? AND {original_column}=?",
+                (kind, mod_id, key, mc_version, SRC_AI, original),
             )
-            if row[1].strip() == zh_tw.strip()
         ]
         return not states or any(
             is_effectively_reviewed(SRC_AI, state) for state in states

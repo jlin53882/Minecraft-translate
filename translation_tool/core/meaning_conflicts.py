@@ -15,17 +15,23 @@ from fractions import Fraction
 # 不是內容數字的部分：程式碼、連結目標、手冊巨集、網址、標籤、格式碼、色碼、資源 ID、版本號
 _NOISE = re.compile(
     r"`[^`]*`|\]\([^)]*\)|\$\([^)]*\)|https?://\S+|</?[^<>\n]{1,80}>"
-    r"|%(?:\d+\$)?[-#+ 0,(]*\d*(?:\.\d+)?[a-zA-Z%]|\{[^{}\n]{0,60}\}"
+    r"|(?<!\d)% [a-zA-Z]|%(?:\d+\$)?[-#+0,(]*\d*(?:\.\d+)?[a-zA-Z]|\{[^{}\n]{0,60}\}"
     r"|[§&][0-9a-fk-orA-FK-OR]|#[0-9A-Fa-f]{6}\b|\b[a-z0-9_.-]+:[a-z0-9_./-]+|\\n"
     r"|\bv?\d+(?:\.\d+){2,}\b|(?i:\b(?:version|minecraft|mc|java|forge)\s*v?\d+(?:\.\d+)+)"
 )
+_SPACED_THOUSANDS = re.compile(r"(?<=\d)[ \u00a0\u202f](?=000\b)")  # 2 000 RF
 # 前後緊接字母、底線或另一個數字的（AE2、1/4、3-5、Y-64）是名稱、分數或範圍，不比對
 _NUMBER = re.compile(
     r"(?<![A-Za-z0-9_.,#/\-−–^])(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)"
     r"(\s+and\s+a\s+half\b|\s*(?:[千萬億京]|百萬|thousand\b|million\b|billion\b)"
-    r"|[kKMGTB](?![A-Za-z]))?(?![\d_^]|[.,/:\-]\d|[A-Za-z]+\d)",
+    r"|[kKMGTB](?![A-Za-z])|\s?[kKMGT](?=(?:FE|RF|EU|AE|J|W)\b))?(?![\d_^]|[.,/:\-]\d|[A-Za-z]+\d)",
     re.IGNORECASE,
 )
+# 量詞後面的「半」：1 格半、2 秒半、1 顆半的心
+_HALF_AFTER_UNIT = re.compile(r"\s{0,2}[\u4e00-\u9fff]{0,2}半")
+# 更長的數字與更多項的差異不是正常譯文，也會讓解析與兩兩比對變慢，直接不判斷
+_MAX_DIGITS = 18
+_MAX_DIFFERENCES = 20
 _SCALE = {
     "k": 10**3,
     "千": 10**3,
@@ -91,10 +97,11 @@ _CONVERSIONS = tuple(
     (re.compile(source, re.IGNORECASE), re.compile(target), frozenset(ratios))
     for source, target, ratios in (
         (r"ticks?\b", r"秒|分", (20, 1200)),
+        (r"(?:seconds?|secs?|\ds|ms|milliseconds?)\b", r"毫秒|秒|ms\b", (1000,)),
         (
-            r"(?:seconds?|secs?|minutes?|mins?|hours?|days?|\ds)\b",
+            r"(?:seconds?|secs?|minutes?|mins?|hours?|days?|weeks?|\ds)\b",
             r"秒|分|時|天|日|刻|tick",
-            (20, 24, 60, 1200, 1440, 3600),
+            (7, 20, 24, 60, 1200, 1440, 3600),
         ),
         (r"(?:hearts?|health|hp|damage)\b", r"心|生命|血|傷", (2,)),
         (r"%|\bpercent|\bx\b|\dx\b|times\b", r"倍|%|％|成", (10, 100)),
@@ -109,13 +116,15 @@ _COMPARISON = re.compile(r"不|以上|以下|超過|低於|高於|至少|未滿"
 
 
 def _strip_noise(text: str) -> str:
-    return _NOISE.sub(" ", text)
+    return _SPACED_THOUSANDS.sub("", _NOISE.sub(" ", text))
 
 
 def _numbers(text: str) -> list[tuple[frozenset[Fraction], int, int]]:
     """內容數字：``(可能的數值, 起點, 終點)``；``64K`` 同時接受 64 與 64000。"""
     found = []
     for match in _NUMBER.finditer(text):
+        if len(match[1]) > _MAX_DIGITS:
+            continue
         value = Fraction(match[1].replace(",", ""))
         suffix = (match[2] or "").strip().lower()
         if suffix.endswith("half"):
@@ -126,6 +135,8 @@ def _numbers(text: str) -> list[tuple[frozenset[Fraction], int, int]]:
             values = {value}
         if re.fullmatch(r"\d{1,3}\.\d{3}", match[1]):
             values.add(value * 1000)  # 有些語言用句點當千分位（15.000）
+        if _HALF_AFTER_UNIT.match(text, match.end()):
+            values.add(value + Fraction(1, 2))
         found.append((frozenset(values), match.start(), match.end(1)))
     return found
 
@@ -135,15 +146,28 @@ def _english_number_words(text: str) -> set[Fraction]:
     return {_ENGLISH_NUMBERS[word] for word in words if word in _ENGLISH_NUMBERS}
 
 
-def _converted(source: str, target: str, wanted: Fraction, actual: Fraction) -> bool:
+def _allowed_ratios(source: str, target: str) -> frozenset[int]:
+    """兩邊的單位之間合法的換算倍數。"""
+    return frozenset().union(
+        *(
+            ratios
+            for unit, target_unit, ratios in _CONVERSIONS
+            if unit.search(source) and target_unit.search(target)
+        )
+    )
+
+
+def _converted(
+    source: str,
+    target: str,
+    ratios: frozenset[int],
+    wanted: Fraction,
+    actual: Fraction,
+) -> bool:
     """譯文的數字是原文換單位、換成倍率或換成反面說法得到的。"""
     if not wanted or not actual:
         return False
-    ratio = max(wanted / actual, actual / wanted)
-    if any(
-        ratio in ratios and unit.search(source) and target_unit.search(target)
-        for unit, target_unit, ratios in _CONVERSIONS
-    ):
+    if max(wanted / actual, actual / wanted) in ratios:
         return True
     if "%" in source + target or "倍" in target:
         relative = {wanted * 100 - 100, 100 - wanted * 100, 100 - wanted}
@@ -167,12 +191,17 @@ def _changed_numbers(source: str, target: str) -> str | None:
     }
     missing = {max(item[0]) for item in wanted if not item[0] & in_target}
     extra = {max(item[0]) for item in actual if not item[0] & in_source}
-    lost = {
-        m for m in missing if not any(_converted(source, target, m, x) for x in extra)
-    }
-    new = {
-        x for x in extra if not any(_converted(source, target, m, x) for m in missing)
-    }
+    if max(len(missing), len(extra)) > _MAX_DIFFERENCES:
+        return None
+    ratios = _allowed_ratios(source, target)
+    pairs = [
+        (m, x)
+        for m in missing
+        for x in extra
+        if _converted(source, target, ratios, m, x)
+    ]
+    lost = missing - {m for m, _ in pairs}
+    new = extra - {x for _, x in pairs}
     if not lost or len(lost) != len(new):
         return None
     return f"數字不同：原文是 {_listed(lost)}，譯文寫成 {_listed(new)}"
@@ -185,12 +214,12 @@ def _listed(values: set[Fraction]) -> str:
 
 
 _SOURCE_HEALTH = re.compile(
-    r"(?<![\d.,/])(\d+(?:\.\d+)?)\s*(?:extra |full |additional |max |bonus )?"
+    r"(?<![\d.,/])(\d{1,12}(?:\.\d{1,6})?)\s{0,3}(?:extra |full |additional |max |bonus )?"
     r"(half[- ])?(hearts?|health|hp|hit points?|damage)\b",
     re.IGNORECASE,
 )
 _TARGET_HEARTS = re.compile(
-    r"(?<![\d.,/])(\d+(?:\.\d+)?)\s*(?:顆|個|格)?\s*(半)?(?:愛心|紅心|心)(?![情智靈臟])"
+    r"(?<![\d.,/])(\d{1,12}(?:\.\d{1,6})?)\s{0,3}(?:顆|個|格)?\s{0,3}(半)?(?:愛心|紅心|心)(?![情智靈臟])"
 )
 
 
@@ -208,7 +237,9 @@ def _changed_hearts(source: str, target: str) -> str | None:
     known |= _english_number_words(source)
     for match in _TARGET_HEARTS.finditer(target):
         amount = Fraction(match[1])
-        if amount not in known and amount * (1 if match[2] else 2) not in points:
+        # 「3 顆半心」可以是 3 個半顆，也可以是 3.5 顆
+        allowed = {amount, amount * 2 + 1} if match[2] else {amount * 2}
+        if amount not in known and not allowed & points:
             return f"生命值換算不同：原文是 {_listed(points)} 點，譯文寫成 {match[0]}"
     return None
 

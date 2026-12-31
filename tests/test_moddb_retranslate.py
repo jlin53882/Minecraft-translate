@@ -3355,3 +3355,14 @@ def test_repair_report_counts_quality_retry_outcomes():
         report.quality_retry_unresolved,
     ) == (2, 1, 1)
     assert report.as_dict()["quality_retry_candidates"] == 2
+
+
+@pytest.mark.parametrize("mode", ["same_source", "quality_mismatch"])
+def test_repair_validation_rejects_changed_numbers(mode):
+    """重翻與格式修復和一般翻譯用同一套語意衝突檢查，錯的回覆不會寫回。"""
+    report = SimpleNamespace(mode=mode, strict_newline=False)
+    check = moddb_retranslate_service._repair_validation_issues
+    source = "Restores 8 hunger"
+
+    assert check(report, KIND_LANG, source, "恢復 8 點飢餓值") == []
+    assert "數字不同" in check(report, KIND_LANG, source, "恢復 4 點飢餓值")[0]
