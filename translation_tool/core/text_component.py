@@ -40,6 +40,7 @@ _COMPONENT_FIELDS = frozenset(
 COMPONENT_PATH_MARK = "@json:"
 _MAX_SENTENCES = 40
 _MAX_SENTENCE_CHARS = 400
+_KEY_ID = re.compile(r"\|id:[^|]*$")  # 條目鍵在路徑後面接的任務 ID
 _PATH_TOKEN = re.compile(r"\d+|[^\d.\[\]]+")
 _HOVER_FIELDS = ("hoverEvent", "hover_event")
 _WS = re.compile(r"[ \t\r\n]*")
@@ -155,10 +156,17 @@ def component_texts(raw: str) -> list[ComponentText] | None:
     value = _load(raw)
     if not isinstance(value, (dict, list)):
         return None
-    spans = _string_spans(raw)
-    return [
-        ComponentText(path, text, *spans[path]) for path, text in _visible_paths(value)
-    ]
+    try:
+        spans = _string_spans(raw)
+        found = [
+            ComponentText(path, text, *spans[path])
+            for path, text in _visible_paths(value)
+        ]
+        for item in found:
+            item.text.encode("utf-8")  # 只有半個 emoji 的跳脫碼無法存進資料庫
+    except (RecursionError, UnicodeEncodeError):
+        return None
+    return found
 
 
 def replace_component_texts(raw: str, texts: Mapping[str, str]) -> str | None:
@@ -183,14 +191,19 @@ def component_structure(raw: str) -> str | None:
     masked = raw
     for item in sorted(items, key=lambda i: i.start, reverse=True):
         masked = masked[: item.start] + '""' + masked[item.end :]
-    return json.dumps(json.loads(masked), ensure_ascii=False)
+    try:
+        return json.dumps(json.loads(masked), ensure_ascii=False)
+    except RecursionError:
+        return None
 
 
 def component_lines(text: str) -> list[str]:
     """多行文字裡本身就是文字元件的各行（FTB Quests 語系檔的說明會混用兩種行）。"""
-    if '"' not in text or ("{" not in text and "[" not in text):
+    if '"' not in text or "{" not in text:
         return []
-    return [line for line in text.splitlines() if looks_like_component(line)]
+    return [
+        line for line in text.splitlines() if "{" in line and looks_like_component(line)
+    ]
 
 
 def _fragment_order(path: str) -> list[tuple[int, int, str]]:
@@ -216,6 +229,7 @@ def split_sentence_section(
     groups: dict[tuple[str, str], list[tuple[str, str, str]]] = {}
     for item_id, item in zip(ids, items, strict=True):
         field, mark, path = str(item.get("path") or "").partition(COMPONENT_PATH_MARK)
+        path = _KEY_ID.sub("", path)
         if mark and "with[" not in path:  # with 是翻譯鍵的參數，不是接續的句子
             hover = next(
                 (path.partition(h)[0] + h for h in _HOVER_FIELDS if h in path), ""

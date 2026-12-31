@@ -1264,7 +1264,7 @@ def test_reviewed_lang_glossary_matches_case_and_outer_space_variants(db):
 
 # 規則快照：判斷結果改變時這個測試會失敗。失敗代表已存的 entry.qflags 與新規則不一致，
 # 請遞增 quality_flags.SCHEMA_VERSION，並同步更新下面的版本與預期結果。
-_RULE_SNAPSHOT_VERSION = "22"
+_RULE_SNAPSHOT_VERSION = "23"
 _RULE_SNAPSHOT_CASES = (
     ("$(italic)HOT! DO NOT EAT$()", "$(italic)燙！請勿食用$()", "patchouli", False),
     ("A$(br2)B\n\n", "甲\n$(br2)乙", "patchouli", False),
@@ -1357,6 +1357,9 @@ _FLAG_SNAPSHOT_CASES = (
     # reset 隨語序增減（旗標版本 14）
     ("Use &aMixer", "使用&a混合機&r即可", "ftb_quest_lang", False),
     ("Use &aMixer&r now", "&a現在使用混合機", "ftb_quest_lang", True),
+    # 任務文字裡的文字元件只能翻譯可見文字（旗標版本 23）
+    ('{"text":"A","color":"red"}', '{"text":"甲","color":"red"}', "ftb_quests", False),
+    ('{"text":"A","color":"red"}', '{"text":"甲","color":"紅"}', "ftb_quests", True),
 )
 
 

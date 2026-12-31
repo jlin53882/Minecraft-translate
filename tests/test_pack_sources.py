@@ -995,10 +995,37 @@ def test_ftb_component_json_sends_only_the_visible_text(tmp_path):
     ]
 
 
-def test_ftb_component_that_cannot_be_written_back_is_reported(tmp_path):
-    result = _scan_component(tmp_path, '{"text":"Warning","text":"Danger"}')
+@pytest.mark.parametrize(
+    "component",
+    ['{"text":"Warning","text":"Danger"}', '{"translate":"Click here to open"}'],
+)
+def test_ftb_component_that_cannot_be_written_back_is_reported(tmp_path, component):
+    result = _scan_component(tmp_path, component)
 
     assert not result.items
+    assert [issue["reason"] for issue in result.issues] == [
+        "ftb_component_json_unsupported"
+    ]
+
+
+@pytest.mark.parametrize(
+    "chapter",
+    [
+        '{id:"1",quests:[{title:%s},{id:"2",title:"Q"}]}',
+        '{id:"1",quests:[{id:"3",title:%s},{id:"3",x:1},{id:"2",title:"Q"}]}',
+        '{id:"1",title:[%s],quests:[{id:"2",title:"Q"}]}',
+    ],
+    ids=["no-id", "duplicate-id", "title-list"],
+)
+def test_component_without_a_unique_place_keeps_the_other_texts(tmp_path, chapter):
+    quests = tmp_path / "config" / "ftbquests" / "quests"
+    quests.mkdir(parents=True)
+    literal = json.dumps('{"text":"A","extra":[{"text":"B"}]}')
+    (quests / "chapter.snbt").write_text(chapter % literal, encoding="utf-8")
+
+    result = scan_pack_sources(tmp_path, "1.21.1")
+
+    assert [item.en_us for item in result.items] == ["Q"]
     assert [issue["reason"] for issue in result.issues] == [
         "ftb_component_json_unsupported"
     ]

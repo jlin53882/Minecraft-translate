@@ -14,7 +14,7 @@ import logging
 import os
 import re
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -93,6 +93,8 @@ _SLOW_SOURCE_FILE_SECONDS = 1.0
 # 任務檔是工具不支援的格式：其他來源照常處理，但要讓使用者知道任務沒有翻譯
 FTB_JSON5_UNSUPPORTED = "ftb_json5_unsupported"
 FTB_COMPONENT_UNSUPPORTED = "ftb_component_json_unsupported"
+# 文字直接寫在 translate 裡（含空白，不是語系鍵）；換掉它會改到翻譯鍵，所以只提示
+_LITERAL_TRANSLATE = re.compile(r'"translate"\s*:\s*"[^"\s]+\s[^"]*"')
 
 
 def _log_slow_source_operation(kind: str, path: Path, elapsed: float) -> None:
@@ -1414,7 +1416,9 @@ def _scan_ftb_quest_data_files(
             continue
         _note_dropped_braces(path, dropped, result)
         rel = path.relative_to(root).as_posix()
+        scanned = len(result.items)
         _scan_quest_value(data, rel, version, scope, digest, result, "root")
+        _drop_unwritable_components(data, rel, result, scanned)
         result.mark_source("ftb_quests", rel)
     if json5_files:
         result.issues.append(
@@ -1425,6 +1429,55 @@ def _scan_ftb_quest_data_files(
                 "（放在 lang 資料夾的文字不受影響）：" + "、".join(sorted(json5_files)),
             )
         )
+
+
+def _quest_id_counts(value: Any, counts: Counter[str]) -> Counter[str]:
+    """檔案裡每個 ``id`` 出現幾次（含獎勵、條件等不顯示文字的物件）。"""
+    if isinstance(value, Compound):
+        if isinstance(object_id := value.get("id"), snbt.String):
+            counts[str(object_id)] += 1
+        for child in value.values():
+            _quest_id_counts(child, counts)
+    elif isinstance(value, List):
+        for child in value:
+            _quest_id_counts(child, counts)
+    return counts
+
+
+def _drop_unwritable_components(
+    data: Any, rel: str, result: PackScanResult, start: int
+) -> None:
+    """寫不回原欄位的文字元件改列為不支援，同檔的其他譯文才能照常輸出。
+
+    寫回時靠檔案內唯一的 ``id`` 找欄位，而且只有說明可以是清單。
+    """
+    components = [
+        item
+        for item in result.items[start:]
+        if COMPONENT_PATH_MARK in item.source_selector
+    ]
+    if not components:
+        return
+    counts = _quest_id_counts(data, Counter())
+    fields: dict[str, None] = {}
+    dropped: set[int] = set()
+    for item in components:
+        field = item.source_selector.partition(COMPONENT_PATH_MARK)[0]
+        _place, _mark, object_id = item.key.rpartition("|id:")
+        if (
+            counts[object_id] != 1
+            or field.endswith("]")
+            and not re.search(r"\.description\[\d+\]$", field)
+        ):
+            fields[field] = None
+            dropped.add(id(item))
+    result.items[start:] = [
+        item for item in result.items[start:] if id(item) not in dropped
+    ]
+    result.issues.extend(
+        _issue(Path(rel), FTB_COMPONENT_UNSUPPORTED, f"selector={field}")
+        for field in fields
+    )
 
 
 def _scan_ftb_quests(
@@ -1582,7 +1635,7 @@ def _append_component_items(
 ) -> None:
     """文字元件逐段產生條目；欄位後面的 ``@json:`` 路徑指出是哪一段。"""
     segments = component_texts(text)
-    if segments is None:
+    if segments is None or (not segments and _LITERAL_TRANSLATE.search(text)):
         result.issues.append(
             _issue(Path(rel), FTB_COMPONENT_UNSUPPORTED, f"selector={selector}")
         )

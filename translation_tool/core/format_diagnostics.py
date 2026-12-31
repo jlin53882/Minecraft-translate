@@ -508,6 +508,7 @@ def has_format_structure_marks(text: str) -> bool:
         format_token_spans(text)
         or _MARKUP_TAG_RE.search(text)
         or _COLOR_CODE_RE.search(text)
+        or component_lines(text)
     )
 
 
@@ -809,20 +810,22 @@ def _component_diagnostics(
     """任務文字裡的文字元件行：JSON 必須完整，且只能翻譯可見文字。"""
     if kind not in _COMPONENT_KINDS or not (lines := component_lines(source)):
         return ()
-    found = component_lines(translated)
-    if [component_structure(line) for line in lines] == [
-        component_structure(line) for line in found
-    ]:
+    expected = [component_structure(line) for line in lines]
+    found = [component_structure(line) for line in component_lines(translated)]
+    if expected == found:
         return ()
-    missing = len(found) < len(lines)
+    lost = (Counter(expected) - Counter(found)).total()
+    added = (Counter(found) - Counter(expected)).total()
+    missing = bool(lost) or not added  # 內容相同只是順序不同時，也算有一行不在原位
+    delta = -max(lost, 1) if missing else added
     return (
         FormatDiagnostic(
             identifier="component-json",
             category="markup",
             direction="missing" if missing else "extra",
             source_count=len(lines),
-            target_count=len(found),
-            delta=len(found) - len(lines),
+            target_count=len(lines) + delta,
+            delta=delta,
             display_label="文字元件 JSON",
             note="文字元件 JSON 的結構被改動（只能翻譯 text 等可見文字，"
             "跳頁目標、動作、樣式與括號引號要照原文）",

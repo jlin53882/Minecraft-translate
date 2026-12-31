@@ -12,6 +12,12 @@ from translation_tool.core.text_component import (
     replace_component_texts,
     split_sentence_section,
 )
+from translation_tool.translation_db.models import QualityFilter
+from translation_tool.translation_db.quality import (
+    format_flag_statuses,
+    format_quality_comparison,
+    matches_quality,
+)
 from translation_tool.utils.config_schema import get_default
 
 LINK = (
@@ -58,8 +64,16 @@ def test_structural_fields_cannot_be_replaced(texts):
 
 @pytest.mark.parametrize(
     "raw",
-    ['{"text":"a","text":"b"}', '{"text":', "[" * 100_000, "plain", '"a"'],
-    ids=["duplicate", "broken", "too-deep", "plain", "string"],
+    [
+        '{"text":"a","text":"b"}',
+        '{"text":',
+        "[" * 100_000,
+        '{"text":"a","extra":[' * 600 + '"z"' + "]}" * 600,
+        '{"text":"a\\ud83d"}',
+        "plain",
+        '"a"',
+    ],
+    ids=["duplicate", "broken", "too-deep", "deep", "surrogate", "plain", "string"],
 )
 def test_unsafe_input_is_refused(raw):
     assert component_texts(raw) is None
@@ -87,13 +101,30 @@ def test_plain_text_in_brackets_is_not_a_component():
 def test_component_line_inside_quest_text_must_stay_intact(line, ok, kind):
     result = analyze_format_diagnostics(f"Intro\n{LINK}", f"說明\n{line}", kind=kind)
 
-    assert ok is not any(
-        item.identifier == "component-json" for item in result.diagnostics
+    found = [i.delta for i in result.diagnostics if i.identifier == "component-json"]
+    assert found == ([] if ok else [-1])
+
+
+@pytest.mark.parametrize("link", [LINK, LINK.replace("Click \\", "&aClick \\")])
+def test_every_quality_check_sees_a_damaged_component(link):
+    good, bad = link.replace("Click \\", "點 \\"), link.replace("change_page", "換頁")
+
+    assert format_flag_statuses(link, good, kind="ftb_quest_lang") == {"consistent"}
+    assert format_flag_statuses(link, bad, kind="ftb_quest_lang") == {"mismatch"}
+    assert matches_quality(link, bad, QualityFilter("mismatch"), kind="ftb_quest_lang")
+    before, after, deltas = format_quality_comparison(
+        link, good, bad, kind="ftb_quest_lang"
     )
+    assert not before and after and deltas
 
 
-def _fragment(path: str, text: str, field: str = "quest.a.title") -> dict:
-    return {"path": f"{field}@json:{path}", "text": text, "cache_type": "ftbquests"}
+def _fragment(path: str, text: str, field: str = "root.title") -> dict:
+    # 與掃描產生的條目鍵相同：路徑後面還有任務 ID
+    return {
+        "path": f"a.snbt|{field}@json:{path}|id:3A5F",
+        "text": text,
+        "cache_type": "ftbquests",
+    }
 
 
 def test_fragments_of_one_component_are_shown_as_a_sentence():
@@ -104,7 +135,7 @@ def test_fragments_of_one_component_are_shown_as_a_sentence():
         _fragment("text", "Click "),
         _fragment("extra[2].hoverEvent.contents.extra[0].text", " the page"),
         _fragment("with[0].text", "Sword"),
-        _fragment("text", "Other field", "quest.b.title"),
+        _fragment("text", "Other field", "root.quests[0].title"),
         {"path": "plain", "text": "Plain", "cache_type": "ftbquests"},
     ]
 
