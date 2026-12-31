@@ -81,7 +81,7 @@ def test_current_defaults_are_recognised_whatever_the_line_endings(configured):
     variants = (configured, configured.replace("\n", " \r\n"), f"\n{configured}\n\n")
 
     assert all(prompts._is_shipped_prompt(text) for text in variants)
-    assert prompts._is_shipped_prompt("  \n")
+    assert not prompts._is_shipped_prompt("  \n")
     assert not prompts._is_shipped_prompt(configured + "多一條規則")
 
 
@@ -413,6 +413,8 @@ def test_uncapped_batches_keep_their_shrink_limits():
     ("source", "translated", "expected"),
     [
         (r"Dry!\n\nBoat.", "乾燥！\n\n船。", r"乾燥！\n\n船。"),
+        (r"Dry!\nBoat.", "乾燥！\r\n船。", r"乾燥！\n船。"),
+        (r"Dry!\nBoat.", "乾燥！\r船。\n", "乾燥！\r船。\n"),
         ("&aGo&r now", "§a出發§r吧", "&a出發&r吧"),
         # 數量、順序或寫法對不上時不猜
         (r"Dry!\n\nBoat.", "乾燥！\n船。", "乾燥！\n船。"),

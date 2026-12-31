@@ -269,13 +269,15 @@ def restore_marker_style(source: str, translated: str) -> str:
     譯文全改用 ``§`` 且順序完全相同時改回 ``&``。數量或順序對不上就不動，交給格式檢查處理。
     """
     literal = source.count("\\n")
+    lines = translated.replace("\r\n", "\n")
     if (
         literal
         and "\n" not in source
-        and "\\n" not in translated
-        and translated.count("\n") == literal
+        and "\\n" not in lines
+        and "\r" not in lines
+        and lines.count("\n") == literal
     ):
-        translated = translated.replace("\n", "\\n")
+        translated = lines.replace("\n", "\\n")
     codes = _AMPERSAND_CODE_RE.findall(source)
     if (
         codes

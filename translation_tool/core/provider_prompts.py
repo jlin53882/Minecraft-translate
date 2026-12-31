@@ -176,12 +176,10 @@ def dedicated_provider(lm_cfg: dict) -> str | None:
 
 
 def _is_shipped_prompt(prompt: str) -> bool:
-    """設定的提示詞是否為空白或任何一版預設值（只差換行符號或行尾空白也算）。"""
+    """設定的提示詞是否為任何一版預設值（只差換行符號或行尾空白也算）。"""
     lines = prompt.replace("\r\n", "\n").strip().split("\n")
     text = "\n".join(line.rstrip() for line in lines)
-    return (
-        not text or hashlib.sha256(text.encode()).hexdigest() in _SHIPPED_PROMPT_HASHES
-    )
+    return hashlib.sha256(text.encode()).hexdigest() in _SHIPPED_PROMPT_HASHES
 
 
 def dedicated_prompt(
