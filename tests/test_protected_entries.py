@@ -16,7 +16,12 @@ from translation_tool.translation_db.protected_entries import (
     ProtectedEntryError,
 )
 from translation_tool.translation_db.same_text_review import SameTextApplyItem
-from translation_tool.translation_db.schema import SRC_AI, SRC_JAR_TW, SRC_MANUAL
+from translation_tool.translation_db.schema import (
+    SRC_AI,
+    SRC_AI_REPAIR,
+    SRC_JAR_TW,
+    SRC_MANUAL,
+)
 
 VERSION = "1.21.1"
 
@@ -262,12 +267,13 @@ def test_priority_change_cannot_swap_the_protected_translation(
     ]
 
 
-def test_write_back_skips_a_conflicting_protected_translation(tmp_path, mode):
+@pytest.mark.parametrize("stored", [SRC_AI, SRC_AI_REPAIR])
+def test_write_back_skips_a_conflicting_protected_translation(tmp_path, mode, stored):
     """重翻結果不換掉清單條目，也不讓同一批的其他條目寫不進去。"""
     path = tmp_path / "conflict.db"
     wrong, source = "加速附近的生物", "Slows nearby mobs"
     db = TranslationDB(path)
-    db.ingest(VERSION, [ScanItem(KIND_LANG, "m", "k", source, wrong, source=SRC_AI)])
+    db.ingest(VERSION, [ScanItem(KIND_LANG, "m", "k", source, wrong, source=stored)])
     entry_id = db._conn.execute("SELECT id FROM entry").fetchone()[0]
     db.close()
     _list_entries(path, mode, entry_id)

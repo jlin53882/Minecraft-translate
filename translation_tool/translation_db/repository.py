@@ -5256,20 +5256,28 @@ class TranslationDB(
                         conn.execute(
                             "UPDATE entry SET en_us=? WHERE id=?", (item.en_us, eid)
                         )
-                replaced = source == SRC_AI and self._replace_conflicting_ai(
-                    conn, eid, item, text
+                written = (
+                    self._replace_conflicting_ai(
+                        conn, eid, item, text, effective_priority
+                    )
+                    if source == SRC_AI
+                    else None
                 )
-                cur = conn.execute(
-                    "INSERT OR IGNORE INTO translation (entry_id, source, zh_tw) "
-                    "VALUES (?,?,?)",
-                    (eid, source, text),
-                )
-                if replaced or cur.rowcount:
+                if written is None:
+                    written = conn.execute(
+                        "INSERT OR IGNORE INTO translation (entry_id, source, zh_tw) "
+                        "VALUES (?,?,?)",
+                        (eid, source, text),
+                    ).rowcount
+                if written:
                     stats.written += 1
                     touched.append(eid)
                 else:
                     stats.skipped += 1
-                if fill_other_versions:
+                if fill_other_versions and not (
+                    source == SRC_AI
+                    and self._is_unconfirmed_conflict(item.mod_id, item.en_us, text)
+                ):
                     blanks = conn.execute(
                         f"SELECT e.id FROM {content_table} LEFT JOIN effective f ON f.entry_id = e.id "
                         f"WHERE e.kind=? AND {content_mod_sql('e')}=? AND {content_key_sql('e')}=? "
@@ -5301,31 +5309,41 @@ class TranslationDB(
         return source_priority.read(conn).codes or self.priority
 
     def _replace_conflicting_ai(
-        self, conn: sqlite3.Connection, entry_id: int, item: WriteBackItem, text: str
-    ) -> bool:
-        """生效的是與原文衝突的未審核 AI 譯文時，把重翻結果寫成「AI 補譯修正」；回傳是否寫入。
+        self,
+        conn: sqlite3.Connection,
+        entry_id: int,
+        item: WriteBackItem,
+        text: str,
+        priority: tuple[int, ...],
+    ) -> bool | None:
+        """生效的是與原文衝突的未審核 AI 譯文時，把重翻結果寫成「AI 補譯修正」。
 
         這種譯文查詢時一律不沿用，重翻結果若因「已有 AI 譯文」而略過，錯譯會一直留在資料庫，
-        下次又要重送。新譯文同樣有衝突，或條目在禁止改寫清單時不寫。舊譯文留在歷史。
+        下次又要重送。新譯文同樣有衝突、已經寫過，或條目在禁止改寫清單時不寫。舊譯文留在歷史。
+
+        回傳是否寫入；``None`` 表示不是這種條目，由呼叫端照一般規則新增。寫入後立刻更新生效
+        譯文，同一批的下一筆才不會再換一次。
         """
         current = conn.execute(
             "SELECT source, zh_tw, review_status FROM effective WHERE entry_id=?",
             (entry_id,),
         ).fetchone()
+        if current is None or not self.is_untrusted_conflict(
+            item.mod_id, current[0], current[2], item.en_us, current[1]
+        ):
+            return None
+        repair = self._ai_repair_row(conn, entry_id)
         if (
-            current is None
-            or current[1] == text
-            or not self.is_untrusted_conflict(
-                item.mod_id, current[0], current[2], item.en_us, current[1]
-            )
-            or meaning_conflicts(item.en_us, text)
+            (repair is not None and repair[0] == text)
+            or self._is_unconfirmed_conflict(item.mod_id, item.en_us, text)
             or (self._protected and self._protected.contains(conn, entry_id))
+            or not self._store_ai_repair(
+                conn, entry_id, current[1], text, repair, "AI 重翻（數字或方向衝突）"
+            )
         ):
             return False
-        repair = self._ai_repair_row(conn, entry_id)
-        return self._store_ai_repair(
-            conn, entry_id, current[1], text, repair, "AI 重翻（數字或方向衝突）"
-        )
+        self._refresh(conn, [entry_id], priority=priority)
+        return True
 
     @staticmethod
     def _ai_repair_row(conn: sqlite3.Connection, entry_id: int) -> tuple | None:

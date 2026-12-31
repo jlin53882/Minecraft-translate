@@ -130,6 +130,16 @@ def test_clear_conflicts_are_reported(source, translated, found) -> None:
         ("Move left", "向左移動"),
         ("Enable to disable particles", "啟用後停用粒子效果"),
         ("Disables the warning", "關閉警告"),
+        ("Enables doors to close automatically", "門會自動關閉"),
+        ("Enable particles", "不要關閉粒子效果"),
+        ("Disables particles when the GUI is open", "開啟介面時粒子效果失效"),
+        # 量級或單位有別的讀法：不判斷
+        ("Stores 1-2M FE", "儲存 100～200 萬 FE"),
+        ("Stores 1-2 million FE", "儲存 100～200 萬 FE"),
+        ("Consumes 100000 FE every 5m", "每 5 分鐘消耗 10 萬 FE"),
+        ("Stores 2M FE, 100,000 per tick", "儲存兩百萬 FE，每刻 10 萬"),
+        ("Lasts 5 seconds, stacks up to 5 times", "疊至 5 時，持續 5s"),
+        ("Lasts 5 seconds after 3 hits", "命中 3 次後持續 5s"),
         # 只少寫、只多寫或還沒翻譯：沒有把握，不回報
         ("Has 3 slots", "有欄位"),
         ("Has slots", "有 3 個欄位"),

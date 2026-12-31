@@ -369,8 +369,23 @@ _RANGE = re.compile(
 )
 
 
+_SCALE_AFTER = re.compile(
+    r"\s{0,3}(?:[億萬KMGB](?![A-Za-z])|百萬|(?:million|billion|thousand)\b)",
+    re.IGNORECASE,
+)
+
+
 def _changed_range(source: str, target: str) -> str | None:
-    """兩邊各只有一個範圍，端點卻不同（``3-5`` 寫成 3～8）。"""
+    """兩邊各只有一個範圍，端點卻不同（``3-5`` 寫成 3～8）。
+
+    範圍後面帶量級（``1-2M``、100～200 萬）時，量級可能由兩端共用，不判斷。
+    """
+    if any(
+        _SCALE_AFTER.match(text, found.end())
+        for text in (source, target)
+        for found in _RANGE.finditer(text)
+    ):
+        return None
     ranges = [_RANGE.findall(text) for text in (source, target)]
     if any(len(found) != 1 for found in ranges):
         return None
@@ -391,9 +406,8 @@ def _changed_range(source: str, target: str) -> str | None:
 
 _SCALED = re.compile(
     r"(?<![A-Za-z0-9_.,#/\-–^])(\d{1,12}(?:,\d{3}){0,5}(?:\.\d{1,6})?)\s{0,3}"
-    r"(億|萬|百萬|million\b|billion\b|thousand\b|[KMGB](?![A-Za-z]))",
-    re.IGNORECASE,
-)
+    r"(億|萬|百萬|(?i:million|billion|thousand)\b|[kKMGB](?![A-Za-z]))"
+)  # 小寫 m、g、b 可能是分鐘、公克或位元，不當成量級
 
 
 def _changed_scale(source: str, target: str) -> str | None:
@@ -412,6 +426,8 @@ def _changed_scale(source: str, target: str) -> str | None:
     ratio = max(before / after, after / before)
     if ratio in _PREFIX_RATIOS or (ratio - 1) * _ROUNDED_WITHIN <= 1:
         return None
+    if after in _mentioned(source) or before in _mentioned(target):
+        return None  # 各自指句子裡的不同數字
     return f"量級不同：原文是 {_shown(before)}，譯文寫成 {_shown(after)}"
 
 
@@ -420,9 +436,9 @@ _SAME_KIND_UNITS = tuple(
     (kind, name, re.compile(source, re.IGNORECASE), re.compile(target, re.IGNORECASE))
     for kind, name, source, target in (
         ("時間", "刻", r"\s?-?ticks?\b", r"\s?(?:刻|個?遊戲刻|ticks?\b)"),
-        ("時間", "秒", r"\s?-?(?:seconds?|secs?)\b", r"\s?秒"),
-        ("時間", "分鐘", r"\s?-?(?:minutes?|mins?)\b", r"\s?分"),
-        ("時間", "小時", r"\s?-?hours?\b", r"\s?個?小?時"),
+        ("時間", "秒", r"\s?-?(?:seconds?|secs?)\b", r"\s?(?:秒|s\b)"),
+        ("時間", "分鐘", r"\s?-?(?:minutes?|mins?)\b", r"\s?分鐘"),
+        ("時間", "小時", r"\s?-?hours?\b", r"\s?個?小時"),
         ("距離", "區塊", r"\s?-?chunks?\b", r"\s?個?區塊"),
         ("距離", "格", r"\s?-?blocks?\b", r"\s?(?:格|個?方塊)"),
     )
@@ -430,23 +446,28 @@ _SAME_KIND_UNITS = tuple(
 
 
 def _changed_unit(source: str, target: str) -> str | None:
-    """數字全部相同，其中一個卻換成同類的另一個單位（``200 ticks`` 寫成 200 秒）。"""
+    """數字全部相同，其中一個卻換成同類的另一個單位（``200 ticks`` 寫成 200 秒）。
+
+    同一個數字出現兩次以上時，分不出誰對誰，不判斷。
+    """
     wanted, actual = _numbers(source), _numbers(target)
-    if Counter(min(i[0]) for i in wanted) != Counter(min(i[0]) for i in actual):
+    counts = Counter(min(i[0]) for i in wanted)
+    if counts != Counter(min(i[0]) for i in actual):
         return None
     before, after = (
         {
-            (min(values), unit[0], unit[1])
+            (min(values), unit[0]): unit[1]
             for values, _, end in numbers
+            if counts[min(values)] == 1
             for unit in _SAME_KIND_UNITS
             if unit[side].match(text, end)
         }
         for text, numbers, side in ((source, wanted, 2), (target, actual, 3))
     )
-    for value, kind, name in sorted(before - after):
-        for other, other_kind, other_name in sorted(after - before):
-            if value == other and kind == other_kind:
-                return f"單位不同：原文是 {_shown(value)} {name}，譯文寫成{other_name}"
+    for (value, kind), name in sorted(before.items()):
+        other = after.get((value, kind), name)
+        if other != name:
+            return f"單位不同：原文是 {_shown(value)} {name}，譯文寫成{other}"
     return None
 
 
@@ -481,27 +502,27 @@ _OPPOSITES = tuple(
         ),
         (
             r"\benabled\b",
-            r"disabl|\boff\b|\bnot\b|n't|\bno\b|unless|toggle|prevent|without|stop|only|when|if\b",
-            "啟|開|允許|能|可|顯示|支援|勾選|激活|生效|作用",
+            r"disabl|\boff\b|\bnot\b|n't|\bno\b|unless|toggle|prevent|without|stop|only|clos|shut|when|while|if\b",
+            "啟|開|允許|能|可|顯示|支援|勾選|激活|生效|作用|不|別|勿|免|無|防止|阻止|取消",
             "停用|禁用|關閉",
         ),
         # 開頭就是動作的設定說明（Enables …／Disables …）
         (
             r"^\W{0,9}(?:enables?|turns? on)\b",
-            r"\bdisabl|turn(?:s|ed)? off|\bnot\b|n't|\bno\b|unless|toggle",
-            "啟|開|允許|能|可|顯示|讓|使|支援|勾選|激活|生效",
+            r"\bdisabl|turn(?:s|ed)? off|\bnot\b|n't|\bno\b|unless|toggle|clos|shut|lock|hid|stop|when|while|if\b",
+            "啟|開|允許|能|可|顯示|讓|使|支援|勾選|激活|生效|不|別|勿|免|無|防止|阻止|取消",
             "停用|禁用|關閉",
         ),
         (
             r"^\W{0,9}(?:disables?|turns? off)\b",
-            r"\benabl|turn(?:s|ed)? on|\bnot\b|n't|\bno\b|unless|toggle",
-            "停|禁|關|不|無|未|取消|解除|移除|隱藏|略過|防止|阻止|沒|廢|免",
+            r"\benabl|turn(?:s|ed)? on|\bnot\b|n't|\bno\b|unless|toggle|open|when|while|if\b",
+            "停|禁|關|不|無|未|取消|解除|移除|隱藏|略過|防止|阻止|沒|廢|免|失效|失去|消失|別|勿",
             "啟用|開啟",
         ),
         (
             r"\bdisabled\b",
-            r"enabl|\bon\b|\bnot\b|n't|\bno\b|unless|toggle|allow|re-|only|when|if\b",
-            "停|禁|關|不|無|未|失效|取消|解除|移除|隱藏|略過|防止|阻止|沒",
+            r"enabl|\bon\b|\bnot\b|n't|\bno\b|unless|toggle|allow|re-|only|open|when|while|if\b",
+            "停|禁|關|不|無|未|失效|失去|消失|別|勿|取消|解除|移除|隱藏|略過|防止|阻止|沒",
             "啟用|開啟",
         ),
         (

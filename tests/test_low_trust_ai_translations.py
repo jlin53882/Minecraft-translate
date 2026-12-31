@@ -182,6 +182,66 @@ def test_write_back_never_replaces_a_trusted_or_consistent_translation(tmp_path)
     db.close()
 
 
+def _slow_db(path, source: int, version: str = VERSION) -> TranslationDB:
+    db = TranslationDB(path)
+    db.ingest(
+        version, [ScanItem(KIND_LANG, "foo", "k", SLOW, SLOW_WRONG, source=source)]
+    )
+    return db
+
+
+def _write(db: TranslationDB, *texts: str):
+    return db.write_back(
+        VERSION, [WriteBackItem(KIND_LANG, "foo", "k", SLOW, text) for text in texts]
+    )
+
+
+def _rows(db: TranslationDB) -> list[tuple]:
+    return db._conn.execute(
+        "SELECT source, zh_tw FROM translation ORDER BY entry_id, source"
+    ).fetchall()
+
+
+def test_repairing_an_ai_repair_does_not_add_another_source(tmp_path):
+    db = _slow_db(tmp_path / "t.db", SRC_AI_REPAIR)
+
+    assert _write(db, SLOW_RIGHT).written == 1
+
+    assert _rows(db) == [(SRC_AI_REPAIR, SLOW_RIGHT)]
+    db.close()
+
+
+def test_the_same_entry_is_repaired_once_per_batch(tmp_path):
+    db = _slow_db(tmp_path / "t.db", SRC_AI)
+
+    stats = _write(db, SLOW_RIGHT, "讓附近的生物變慢", SLOW_RIGHT)
+
+    assert (stats.written, stats.skipped) == (1, 2)
+    assert _rows(db) == [(SRC_AI, SLOW_WRONG), (SRC_AI_REPAIR, SLOW_RIGHT)]
+    assert db._conn.execute("SELECT COUNT(*) FROM history").fetchone() == (1,)
+    db.close()
+
+
+def test_a_repair_hidden_by_the_source_order_is_not_written_again(tmp_path):
+    db = _slow_db(tmp_path / "t.db", SRC_AI)
+    db.set_priority((SRC_AI, SRC_AI_REPAIR, SRC_JAR_TW))
+
+    assert [_write(db, SLOW_RIGHT).written for _ in range(4)] == [1, 0, 0, 0]
+    assert db._conn.execute("SELECT COUNT(*) FROM history").fetchone() == (1,)
+    db.close()
+
+
+@pytest.mark.parametrize("source", [None, SRC_AI, SRC_AI_REPAIR])
+def test_conflicting_result_is_not_copied_to_other_versions(tmp_path, source):
+    path = tmp_path / "t.db"
+    db = TranslationDB(path) if source is None else _slow_db(path, source)
+    db.ingest("1.20.1", [ScanItem(KIND_LANG, "foo", "k", SLOW)])
+
+    assert _write(db, "加快生物").filled_other == 0
+    assert _write(db, SLOW_RIGHT).filled_other == 1
+    db.close()
+
+
 def test_consistent_unreviewed_ai_translation_is_still_reused(flow):
     flow.seed(("foo", "k.slow", SLOW, SLOW_RIGHT, SRC_AI))
 

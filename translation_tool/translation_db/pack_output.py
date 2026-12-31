@@ -413,6 +413,7 @@ def _export_from_view(
             if item.kind in selected_kinds or item.origin.source_kind in selected_kinds
         ]
     report.entries_considered = len(items)
+    candidates = items  # 擋下的條目不寫入，但部署紀錄仍要知道這次考慮過它們
     items = _hold_back_conflicts(db, items, report, progress)
     report.has_deployment_records = bool(pack.managed)
     _note(progress, f"📋 overlay 規劃：候選 {len(items):,} 筆")
@@ -468,7 +469,7 @@ def _export_from_view(
             progress,
             f"✅ 重掃描驗證通過：{report.entries_rescan_verified:,} 筆",
         )
-        _restage_managed_files(pack, stage, items, plans, report, progress)
+        _restage_managed_files(pack, stage, candidates, plans, report, progress)
         report.files_written = sum(
             path.is_file() and MANAGED_DIR not in path.parts
             for path in stage.rglob("*")
@@ -1028,7 +1029,16 @@ def _drop_mod_provided(
             kept.append(plan)
         elif target_key not in dropped:
             unconfirmed.add(target_key)
-            kept.append(_with_mod_translation(plan, translation))
+            if db.is_untrusted_conflict(
+                _kubejs_namespace(plan.target),
+                translation.source,
+                translation.review_status,
+                translation.en_us,
+                translation.zh_tw,
+            ):
+                kept.append(plan)  # 模組譯文與原文衝突，不拿它取代已通過檢查的計畫
+            else:
+                kept.append(_with_mod_translation(plan, translation))
     report.mod_provided_skipped = len(dropped)
     report.mod_provided_unconfirmed = len(unconfirmed)
     if unconfirmed:
