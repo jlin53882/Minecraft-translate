@@ -608,6 +608,7 @@ def _write_output(
         return False
     if guard.is_manually_edited(source.out_rel, target):
         report.skipped_manual_edit += 1
+        guard.clear_stale(source.out_rel)
         report.issues.append(
             {
                 "path": source.out_rel,

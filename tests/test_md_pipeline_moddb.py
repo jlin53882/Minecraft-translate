@@ -336,6 +336,12 @@ def test_old_output_list_follows_each_publish(tmp_path, db):
     (message,) = _bundle_logs(out, tmp_path)
     assert "1 個指南檔" in message and "b.md" in message
 
+    _reject(db, "b", "b 容納 8 個齒輪。")  # 譯文恢復，但使用者改過，不覆蓋也不提醒刪除
+    assert run().as_dict()["skipped_manual_edit"] == 1
+    assert _bundle_logs(out, tmp_path) == []
+
+    _reject(db, "b")
+    assert run().as_dict()["stale_files"] == 1
     (guides / "b.md").unlink()  # 使用者刪掉舊檔後就不再提醒
     assert run().as_dict()["stale_files"] == 0
     assert _bundle_logs(out, tmp_path) == []

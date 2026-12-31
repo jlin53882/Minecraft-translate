@@ -126,6 +126,11 @@ class OutputGuard:
             self._stale[output_key(out_rel)] = item
             self._dirty = True
 
+    def clear_stale(self, out_rel: str) -> None:
+        """不再是舊檔：已有譯文，只是使用者改過而不覆蓋；提醒刪除會讓人刪掉自己的修改。"""
+        if self._stale.pop(output_key(out_rel), None) is not None:
+            self._dirty = True
+
     def record(self, out_rel: str, out_path: Path) -> None:
         """記錄剛寫完的檔案（讀回實際位元組：換行轉換由平台決定）。"""
         self._hashes[output_key(out_rel)] = _digest(out_path.read_bytes())
