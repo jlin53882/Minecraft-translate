@@ -86,6 +86,8 @@ def test_clear_conflicts_are_reported(source, translated, found) -> None:
         ("Cooldown: 90 seconds", "冷卻：1.5 min"),
         ("Takes 30 secs", "需要 600 ticks"),
         ("Lasts 1 month", "持續 30 天"),
+        ("Lasts 1 year", "持續 12 個月"),
+        ("Lasts 1 year", "持續 365 天"),
         ("Radius of 2 chunks", "半徑 32 格"),
         ("Holds 10000 FE", "可儲存10kFE能量"),
         # 方向
@@ -129,3 +131,9 @@ def test_absurdly_long_number_is_skipped(digits) -> None:
     assert meaning_conflicts(f"Restores {digits} hearts", "恢復 8 顆心") == []
     # 其他數字仍照常判斷
     assert meaning_conflicts("Uses 8 mana", f"{digits}，消耗 4 點魔力")
+
+
+@pytest.mark.parametrize("suffix", ["MİLLİON", "thouſand", "\u212a"])
+def test_unusual_letters_after_a_number_do_not_break_the_check(suffix) -> None:
+    assert isinstance(meaning_conflicts(f"Stores 2 {suffix} FE", "儲存 5 FE"), list)
+    assert isinstance(meaning_conflicts("Stores 5 FE", f"儲存 2 {suffix} FE"), list)

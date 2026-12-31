@@ -146,7 +146,9 @@ def _numbers(text: str) -> list[tuple[frozenset[Fraction], int, int]]:
         suffix = (match[2] or "").strip().lower()
         if suffix.endswith("half"):
             values = {value, value + Fraction(1, 2)}  # 可寫成 7.5 或「7 顆半」
-        elif suffix:
+        elif (
+            suffix in _SCALE
+        ):  # 不分大小寫比對會收到 MİLLİON 這類字母變體，查不到就不換算
             values = {value, value * _SCALE[suffix]}
         else:
             values = {value}
