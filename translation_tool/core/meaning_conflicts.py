@@ -117,7 +117,12 @@ _CONVERSIONS = tuple(
             rf"秒|分|時|天|日|刻|週|周|月|年|{_ENGLISH_TIME}",
             _TIME_RATIOS,
         ),
-        (r"(?:hearts?|health|hp|hit ?points?|damage)\b", r"心|生命|血|傷", (2,)),
+        # 「50% health」是比例，不是可以換成顆數的生命值
+        (
+            r"(?<!%)(?<!% )(?:hearts?|health|hp|hit ?points?|damage)\b",
+            r"心|生命|血|傷",
+            (2,),
+        ),
         (r"\bchunks?\b", r"格|方塊", (16,)),
         (r"%|\bpercent|\bx\b|\dx\b|times\b", r"倍|%|％|成|折", (10, 100)),
         (

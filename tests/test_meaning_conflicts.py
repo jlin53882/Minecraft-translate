@@ -15,6 +15,11 @@ from translation_tool.core.meaning_conflicts import meaning_conflicts
         ("Costs 2.5 mana", "消耗 25 點魔力", "數字不同"),
         ("Needs 3 lenses and 5 gears", "需要 3 片透鏡和 6 個齒輪", "數字不同"),
         ("Grants 20 hearts", "給予 20 點生命值（10 顆心）", "生命值換算不同"),
+        (
+            "Restores 8 hunger, but only below 50% health",
+            "恢復 4 點飢餓值，但只在生命值低於 50% 時有效",
+            "數字不同",
+        ),
         ("Lasts 5 seconds within 3 blocks", "持續 3 秒，範圍 5 格", "單位互換"),
         ("§aEnabled§r: left side only", "§a已啟用§r：只限右側", "方向相反"),
         ("Right-click to open", "左鍵點擊以開啟", "方向相反"),
