@@ -5769,15 +5769,21 @@ class TranslationDB(
         """同模組有條目以同一個譯文翻譯同一個原文，而且已審核（「同文統一」的抄本不算）。
 
         直接沿用已審核整句或跨版本複製的譯文不帶審核標記，靠這裡認出它的依據仍然存在。
+        KubeJS／FTB 的模組識別帶有整合包名稱，沿用時只看 ``@`` 前面的命名空間，這裡也一樣。
         """
         if not self.has_review_state:
             return False
         rows = self._q(
-            "SELECT t.zh_tw FROM entry e JOIN translation t ON t.entry_id = e.id "
-            f"WHERE e.en_us=? AND e.mod_id=? AND {reference_review_sql('t')}",
-            (original, mod_id),
+            "SELECT e.mod_id, t.zh_tw FROM entry e "
+            "JOIN translation t ON t.entry_id = e.id "
+            f"WHERE e.en_us=? AND {reference_review_sql('t')}",
+            (original,),
         )
-        return any(row[0].strip() == zh_tw.strip() for row in rows)
+        namespace = mod_id.split("@", 1)[0]
+        return any(
+            row[0].split("@", 1)[0] == namespace and row[1].strip() == zh_tw.strip()
+            for row in rows
+        )
 
     def count_untranslated(
         self,

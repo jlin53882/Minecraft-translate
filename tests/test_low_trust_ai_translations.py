@@ -12,6 +12,8 @@ from translation_tool.core.lang_merge_db import MergeDbFill
 from translation_tool.core.lm_format_retry import build_quality_retry_batch
 from translation_tool.core.lm_translator_shared_cache import cache_quality_issues
 from translation_tool.translation_db import (
+    KIND_FTB_QUEST_LANG,
+    KIND_KUBEJS_LANG,
     KIND_LANG,
     DbSettings,
     ScanItem,
@@ -334,3 +336,36 @@ def test_reused_reviewed_sentence_stays_trusted_after_it_is_stored(flow):
         assert fill.merge_lookup("bar")("k.other", SLOW) is None  # 別的模組不算依據
     finally:
         fill.close()
+
+
+@pytest.mark.parametrize("kind", [KIND_KUBEJS_LANG, KIND_FTB_QUEST_LANG])
+@pytest.mark.parametrize("reviewed_kind", ["same", KIND_LANG])
+def test_reviewed_basis_ignores_the_pack_part_of_the_module_id(
+    flow, kind, reviewed_kind
+):
+    """KubeJS／FTB 的依據可以在別的整合包，或在 ``@`` 前面那個模組的 lang。"""
+    basis = (kind, "foo@PackA@abc", "1.20.1")
+    if reviewed_kind == KIND_LANG:
+        basis = (KIND_LANG, "foo", VERSION)
+    target = (kind, "foo@PackB@xyz", VERSION)
+    db = TranslationDB(flow.db_path)
+    try:
+        for (item_kind, mod_id, version), text in ((basis, SLOW_WRONG), (target, "")):
+            item = ScanItem(item_kind, mod_id, "k.slow", SLOW, text, source=SRC_AI)
+            db.ingest(version, [item])
+        assert not db.has_reviewed_twin(target[1], SLOW, SLOW_WRONG)
+        entry_id = db._one("SELECT id FROM entry WHERE mod_id=?", (basis[1],))[0]
+        db.review_manual(
+            entry_id, expected_zh_tw=SLOW_WRONG, actor="測試", propagate=False
+        )
+        assert db.has_reviewed_twin(target[1], SLOW, SLOW_WRONG)
+        assert not db.has_reviewed_twin("bar@PackB@xyz", SLOW, SLOW_WRONG)
+        if reviewed_kind == "same":
+            assert db.count_reusable(VERSION) == 1
+            assert db.untranslated_entries(VERSION, exclude_reusable=True) == []
+            assert db.reuse_from_other_versions(VERSION) == 1
+            ident = (kind, target[1], "k.slow", SLOW)
+            resolver = TranslationResolver(db, VERSION, cross_version=True)
+            assert not resolver.untrusted_conflicts(*ident, resolver.lookup(*ident))
+    finally:
+        db.close()

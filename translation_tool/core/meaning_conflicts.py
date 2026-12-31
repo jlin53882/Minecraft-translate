@@ -16,7 +16,7 @@ from fractions import Fraction
 _NOISE = re.compile(
     r"`[^`]*`|\]\([^)]*\)|\$\([^)]*\)|https?://\S+|</?[^<>\n]{1,80}>"
     r"|(?<!\d)% [a-zA-Z]|%(?:\d{1,3}\$)?[-#+0,(]{0,5}\d{0,6}(?:\.\d{1,6})?[a-zA-Z]|\{[^{}\n]{0,60}\}"
-    r"|[§&][0-9a-fk-orA-FK-OR]|#[0-9A-Fa-f]{6}\b|\b[a-z0-9_.-]+:[a-z0-9_./-]+|\\n"
+    r"|[§&][0-9a-fk-orA-FK-OR]|#[0-9A-Fa-f]{6}\b|(?<![A-Za-z0-9_.-])[a-z0-9_.-]+:[a-z0-9_./-]+|\\n"
     r"|\bv?\d+(?:\.\d+){2,}\b|(?i:\b(?:version|minecraft|mc|java|forge)\s*v?\d+(?:\.\d+)+)"
 )
 _SPACED_THOUSANDS = re.compile(r"(?<=\d)[ \u00a0\u202f](?=000\b)")  # 2 000 RF
@@ -92,27 +92,33 @@ _NOT_COMPARABLE = re.compile(
     r"|degrees?|graus|fahrenheit)\b|°F",
     re.IGNORECASE,
 )
-# 時間單位互換的倍數：毫秒、刻、秒、分、時、天（遊戲與現實）、週兩兩相除
-_TIME_UNITS = (1, 50, 1000, 60_000, 1_200_000, 3_600_000, 86_400_000, 604_800_000)
+# 時間單位互換的倍數：毫秒、刻、秒、分、時、天（遊戲與現實）、週、月、年兩兩相除
+_TIME_UNITS = (
+    *(1, 50, 1000, 60_000, 1_200_000, 3_600_000),
+    *(86_400_000, 604_800_000, 2_592_000_000, 31_536_000_000),
+)
 _TIME_RATIOS = frozenset(
     Fraction(long, short)
     for long in _TIME_UNITS
     for short in _TIME_UNITS
     if long > short
-) | {7}
+) | {7, 12}
+# 英文的時間單位，含縮寫（90 secs、1 hr、0.5 s）與速率（FE/t、FE/s）
+_ENGLISH_TIME = (
+    r"(?<![A-Za-z])(?:(?:milli)?seconds?|(?:tick|sec|min(?:ute)?|hr|hour|day|week|month|year)s?"
+    r"|(?:(?<=\d)|(?<=\d\s)|(?<=/)|(?<=/\s))(?:ms|[tsmhd]))(?![A-Za-z])"
+)
 # (原文單位, 譯文單位, 合法的換算倍數)
 _CONVERSIONS = tuple(
     (re.compile(source, re.IGNORECASE), re.compile(target), frozenset(ratios))
     for source, target, ratios in (
         (
-            (
-                r"(?:(?:milli)?seconds?|(?:tick|sec|min(?:ute)?|hour|day|week)s?"
-                r"|\d\s?(?:ms|[tsmhd]))\b"
-            ),
-            r"秒|分|時|天|日|刻|週|周|tick|\d\s?(?:ms|[tsmhd])(?![A-Za-z])",
+            _ENGLISH_TIME,
+            rf"秒|分|時|天|日|刻|週|周|月|年|{_ENGLISH_TIME}",
             _TIME_RATIOS,
         ),
-        (r"(?:hearts?|health|hp|damage)\b", r"心|生命|血|傷", (2,)),
+        (r"(?:hearts?|health|hp|hit ?points?|damage)\b", r"心|生命|血|傷", (2,)),
+        (r"\bchunks?\b", r"格|方塊", (16,)),
         (r"%|\bpercent|\bx\b|\dx\b|times\b", r"倍|%|％|成|折", (10, 100)),
         (
             r"buckets?\b|mb\b|ingots?\b|blocks?\b|stacks?\b|items?\b",

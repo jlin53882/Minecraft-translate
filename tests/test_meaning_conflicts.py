@@ -78,6 +78,15 @@ def test_clear_conflicts_are_reported(source, translated, found) -> None:
         ("Cooldown: 1m", "冷卻時間：60 秒"),
         ("Cooldown: 90 s", "冷卻時間：1.5 分鐘"),
         ("Lasts 10 ticks", "持續 500 毫秒"),
+        ("Generates 20 FE/t", "每秒產生 400 FE"),
+        ("Generates 400 FE/s", "產生 20 FE/t"),
+        ("Heals 2 hit points", "恢復 1 顆心"),
+        ("Lasts 1 hr", "持續 60 分鐘"),
+        ("Lasts 2 hrs", "持續 120 mins"),
+        ("Cooldown: 90 seconds", "冷卻：1.5 min"),
+        ("Takes 30 secs", "需要 600 ticks"),
+        ("Lasts 1 month", "持續 30 天"),
+        ("Radius of 2 chunks", "半徑 32 格"),
         ("Holds 10000 FE", "可儲存10kFE能量"),
         # 方向
         ("5 uses left", "剩下 5 次，右側顯示"),
@@ -110,6 +119,7 @@ def test_long_text_is_checked_in_linear_time() -> None:
     assert meaning_conflicts(many, many.replace(" mana", "7 點")) == []
     assert meaning_conflicts("Costs 5 %" + "0" * 20000 + "!", "花費 5") == []
     assert meaning_conflicts("1 heart 2" + " " * 40000, "2 顆心") == []
+    assert meaning_conflicts("a." * 40000 + " 5 mana", "5 點魔力") == []
 
 
 @pytest.mark.parametrize("digits", ["9" * 4500, "9" * 400 + ".5"])
