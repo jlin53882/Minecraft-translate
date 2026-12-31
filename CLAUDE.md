@@ -47,6 +47,7 @@
 - 產生文件：新增 `except Exception` 後執行 `python tools/gen_exception_inventory.py`；
   修改設定 schema 後執行 `python tools/gen_config_example.py`
 - 後台記錄與畫面訊息成對出現時文字必須一致（見 `tests/test_log_pair_contract.py`）
+- 開 PR 前先過 `docs/contributing/review-checklist.md`；動到譯文檢查、還原、合併或重送時過第 9 節
 
 ## 資料庫查詢：禁止臨時排序
 

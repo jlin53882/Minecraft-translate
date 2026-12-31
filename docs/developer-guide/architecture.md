@@ -289,7 +289,7 @@ app/
 | `translation_tool/core/lm_config_rules.py` | LM API 行為設定（batch size / temperature 等）|
 | `translation_tool/utils/config_manager.py` | 應用程式設定管理 |
 | `docs/reference/web-mode-limitations.md` | Flet Web 模式限制（不能選資料夾、只能輸入主機路徑）與未來擴充方向 |
-| `docs/contributing/review-checklist.md` | 橫切改動（日誌／任務生命週期／併發）審查清單 |
+| `docs/contributing/review-checklist.md` | 橫切改動（日誌／任務生命週期／併發）與譯文檢查、還原、重送的審查清單 |
 | `docs/developer-guide/codebase-ownership.md` | 專案結構與模組職責 |
 | `docs/page_flows/README.md` | 每個已登錄頁面的處理流程圖；清單與 `app/view_registry.py` 對照 |
 
