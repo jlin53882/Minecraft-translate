@@ -11,6 +11,7 @@ import time
 from contextlib import nullcontext
 from copy import deepcopy
 from dataclasses import dataclass, field
+from typing import Any
 
 import requests
 
@@ -110,6 +111,8 @@ CHATGPT_MAX_RETRIES = 3
 RATE_LIMIT_DEFAULT_WAIT_SEC = 10
 # 429 回應無法解析時，連續保守重試同一把 key 的次數；超過才當成該 key 受限並輪替。
 UNPARSED_RATE_LIMIT_MAX_RETRIES = 3
+# 原批次重送之後，同一批再因限流或連線錯誤重試的輪數上限
+CONTRACT_RESEND_MAX_RETRY_ROUNDS = 5
 _EXPLICIT_QUOTA_MESSAGE_MARKERS = (
     "QUOTA EXCEEDED",
     "QUOTA EXHAUSTED",
@@ -687,6 +690,14 @@ class _BatchRuntime:
     gemini_503_attempted_models: set[int] = field(default_factory=set)
     contract_errors: list[str] = field(default_factory=list)
     pending_contract_event: dict | None = None
+    # 已原樣重送過一次的批次（第一筆 id, 筆數）；同一批不會重送第二次，縮小後算新的一批
+    contract_retry_batch: tuple[str, int] | None = None
+    # 重送之後又因限流或連線錯誤重試的輪數；有上限，持續不順時保留原文而不是一直重送
+    contract_retry_rounds: int = 0
+    # 正在送的這一批是否已原樣重送過；是的話，連線一直失敗只放棄這一批，不中止整個工作
+    active_batch_resent: bool = False
+    # 回報過輸出 token 用盡的批次（第一筆 id, 筆數）；縮小或前進之後就不再相符
+    output_limited_batch: tuple[str, int] | None = None
     event_callback: object | None = None
     provider_attempts: int = 0
     remaining_item_ids: list[str] = field(default_factory=list)
@@ -726,6 +737,8 @@ class _BatchRoundOutcome:
     action: BatchAction | None = None
     learned_budget: bool = False
     fallback_reason: str | None = None
+    # 回覆格式不符且不是輸出 token 用盡：不能再縮小時可以原批次重送一次
+    contract_resend: bool = False
 
 
 def _format_remaining(seconds: float) -> str:
@@ -1295,7 +1308,6 @@ def gemini_503_wait_sec(retry_index: int, retry_after: float | None) -> float:
 
 def _reset_gemini_503_retry_state(runtime: _BatchRuntime) -> None:
     runtime.gemini_503_retry_count = 0
-    runtime.unparsed_rate_limit_count = 0
     runtime.gemini_503_attempted_models.clear()
 
 
@@ -1303,6 +1315,7 @@ def _reset_provider_retry_state_after_success(runtime: _BatchRuntime) -> None:
     if runtime.provider == "chatgpt":
         runtime.chatgpt_retry_count = 0
     elif runtime.provider == "gemini":
+        runtime.unparsed_rate_limit_count = 0
         _reset_gemini_503_retry_state(runtime)
 
 
@@ -1401,6 +1414,12 @@ def _chatgpt_retryable_error(error) -> bool:
     } or error_type in {"rate_limit_error", "service_unavailable_error"}
 
 
+def _is_tls_error(error: BaseException) -> bool:
+    """憑證或 TLS 錯誤；ChatGPT 用戶端會包成 ``network_error``，原例外留在 ``__cause__``。"""
+    tls = requests.exceptions.SSLError
+    return isinstance(error, tls) or isinstance(error.__cause__, tls)
+
+
 def _handle_chatgpt_api_error(
     runtime: _BatchRuntime,
     error,
@@ -1414,6 +1433,9 @@ def _handle_chatgpt_api_error(
     if not _chatgpt_retryable_error(error):
         raise RuntimeError(_chatgpt_api_error_message(error)) from error
     if runtime.chatgpt_retry_count >= CHATGPT_MAX_RETRIES:
+        if runtime.active_batch_resent and not _is_tls_error(error):
+            log_warning("[ChatGPT] 重送的批次重試後仍失敗，保留原文並繼續")
+            return BatchAction.SHRINK_BATCH
         raise RuntimeError(
             f"{_chatgpt_api_error_message(error)} 已達 {CHATGPT_MAX_RETRIES} 次重試上限。"
         ) from error
@@ -1771,6 +1793,14 @@ def _handle_batch_error(
         log_info(f"[{error_kind}] 請求失敗，縮小 batch")
         return decide_batch_action(error_kind).action
 
+    if (
+        error_kind == "connection_error"
+        and runtime.active_batch_resent
+        and not _is_tls_error(error)
+    ):
+        log_warning("[connection_error] 重送的批次連線失敗，保留原文並繼續")
+        return BatchAction.SHRINK_BATCH
+
     log_info(f"[!] 未分類錯誤: {redact_text(error)}")
     return BatchAction.FAIL
 
@@ -1861,6 +1891,20 @@ def _note_contract_resolved(runtime: _BatchRuntime, round_data: _BatchRound) -> 
     )
 
 
+def _parse_batch_reply(raw_text: str, optional_retry: bool) -> tuple[Any, str | None]:
+    """解析回覆並檢查結構；回傳（內容, 結構錯誤）。
+
+    模型只回說明文字時和漏答一樣，是這一批的回覆不合格，不中止整個翻譯工作。
+    """
+    try:
+        parsed = safe_json_loads(raw_text)
+    except RuntimeError:
+        if optional_retry:
+            raise
+        return None, "response is not JSON"
+    return parsed, _structured_response_shape_error(parsed)
+
+
 def _merge_batch_response(
     runtime: _BatchRuntime,
     round_data: _BatchRound,
@@ -1870,9 +1914,8 @@ def _merge_batch_response(
     optional_retry: bool = False,
 ) -> tuple[list[dict] | None, bool]:
     """解析、驗證並恢復一次成功回應中的翻譯順序。"""
-    parsed = safe_json_loads(raw_text)
+    parsed, contract_error = _parse_batch_reply(raw_text, optional_retry)
     expected_ids = set(round_data.id_to_item)
-    contract_error = _structured_response_shape_error(parsed)
     normalized = (
         {item["id"]: item["value"] for item in parsed["items"]}
         if contract_error is None
@@ -2664,7 +2707,9 @@ def _perform_provider_request(
             )
             raw_text = call_gemini_requests(**request_kwargs).strip()
         raise_if_cancelled()
-        _reset_provider_retry_state_after_success(runtime)
+        if raw_text:
+            # 空回覆沒有任何進度；若也清空計數，和另一個模型的 429 交替時會無限重送
+            _reset_provider_retry_state_after_success(runtime)
         quota.mark_ok(model_name, started_at=started)
         return raw_text, api_meta, api_key, output_cap, cap_source
     except Exception as error:
@@ -2684,6 +2729,20 @@ def _perform_provider_request(
         raise
 
 
+def _empty_reply_outcome(
+    runtime: _BatchRuntime, round_data: _BatchRound
+) -> _BatchRoundOutcome:
+    """所有模型都試過、其中有模型正常結束卻沒有任何文字：和沒有 JSON 一樣視為回覆格式不符。"""
+    detail = "empty response"
+    runtime.contract_errors.append(detail)
+    _note_contract_error(runtime, round_data, detail)
+    return _BatchRoundOutcome(
+        BatchAction.SHRINK_BATCH,
+        fallback_reason="response_contract",
+        contract_resend=True,
+    )
+
+
 def _attempt_batch(
     runtime: _BatchRuntime, round_data: _BatchRound
 ) -> _BatchRoundOutcome:
@@ -2695,6 +2754,7 @@ def _attempt_batch(
         return _BatchRoundOutcome(BatchAction.EXHAUSTED)
     pinned_round = runtime.pinned_model_index is not None
     skipped_by_quota: set[int] = set()
+    empty_reply = False
     for model_index in model_indices:
         raise_if_cancelled()
         if model_index in runtime.missing_models:
@@ -2720,10 +2780,13 @@ def _attempt_batch(
                     runtime, round_data, model_name, quota, owner, lease_sec
                 )
             )
+            finish_reason = api_meta.get("finish_reason")
+            if finish_reason == "MAX_TOKENS":
+                runtime.output_limited_batch = _batch_identity(runtime, round_data)
             if not raw_text:
+                empty_reply |= finish_reason != "MAX_TOKENS"
                 _abandon_model(runtime, quota, model_index, model_indices, pinned_round)
                 continue
-            finish_reason = api_meta.get("finish_reason")
             if finish_reason == "MAX_TOKENS" or _is_truncated_response(raw_text):
                 log_warning(
                     _describe_truncation(
@@ -2742,6 +2805,7 @@ def _attempt_batch(
                     fallback_reason=_truncation_fallback_reason(
                         runtime, round_data, finish_reason
                     ),
+                    contract_resend=True,
                 )
 
             result, missing = _merge_batch_response(
@@ -2764,6 +2828,7 @@ def _attempt_batch(
                     BatchAction.SHRINK_BATCH,
                     learned_budget=True,
                     fallback_reason="response_contract",
+                    contract_resend=True,
                 )
             return _finish_successful_batch(
                 runtime,
@@ -2803,6 +2868,8 @@ def _attempt_batch(
 
     # Model pool exhausted: the outer loop must shrink/skip this prefix,
     # rather than treating the exhausted pool as an endless next-model retry.
+    if empty_reply:
+        return _empty_reply_outcome(runtime, round_data)
     return _BatchRoundOutcome(BatchAction.SHRINK_BATCH)
 
 
@@ -2819,6 +2886,49 @@ def _batch_shrink_factor(lm_cfg: dict) -> float:
         return validate_batch_shrink_factor(raw)
     except ValueError as error:
         raise RuntimeError(f"❌ {error}") from error
+
+
+def _batch_identity(runtime: _BatchRuntime, round_data: _BatchRound) -> tuple[str, int]:
+    """辨識同一批內容：第一筆的 id 與筆數；縮小或前進之後就不同。"""
+    return runtime.remaining_item_ids[0], len(round_data.current_batch)
+
+
+def _already_resent(runtime: _BatchRuntime, identity: tuple[str, int]) -> bool:
+    """這一批是否用過重送機會。
+
+    同一個開頭只有筆數變少才算新的一批；筆數相同或變多都不再重送，所以重送次數有上限。
+    """
+    resent = runtime.contract_retry_batch
+    return resent is not None and resent[0] == identity[0] and identity[1] >= resent[1]
+
+
+def _claim_contract_resend(
+    runtime: _BatchRuntime, round_data: _BatchRound, outcome: _BatchRoundOutcome
+) -> bool:
+    """不能再縮小的批次因回覆格式不符失敗時，取得唯一一次原批次重送的機會。
+
+    直接放棄會連同已答對的項目一起留下原文；漏答、id 錯誤或 JSON 不完整多半重送就會恢復。
+    這一批只要有模型回報過輸出 token 用盡就不重送，原樣再送只會得到同樣的結果。
+    """
+    identity = _batch_identity(runtime, round_data)
+    if (
+        not outcome.contract_resend
+        or _already_resent(runtime, identity)
+        or runtime.output_limited_batch == identity
+    ):
+        return False
+    runtime.contract_retry_batch = identity
+    runtime.contract_retry_rounds = 0
+    log_warning(f"[↻] 回覆格式不符且批次已是最小（{identity[1]} 筆），原批次重送一次")
+    return True
+
+
+def _contract_resend_exhausted(runtime: _BatchRuntime, round_data: _BatchRound) -> bool:
+    """重送過的批次又要因限流或連線錯誤重試時計一輪；超過上限就不再重試。"""
+    if not _already_resent(runtime, _batch_identity(runtime, round_data)):
+        return False
+    runtime.contract_retry_rounds += 1
+    return runtime.contract_retry_rounds > CONTRACT_RESEND_MAX_RETRY_ROUNDS
 
 
 def _apply_batch_shrink(
@@ -2850,8 +2960,13 @@ def _apply_batch_shrink(
     elif new_size < min_size:
         new_size = min_size if basis > min_size else 0
 
+    at_limit = new_size <= 0 or new_size == basis
+    if at_limit and _claim_contract_resend(runtime, round_data, outcome):
+        interruptible_sleep(runtime.batch_interval_sec)
+        return
+
     _note_contract_progress(runtime, basis, new_size)
-    if new_size <= 0 or new_size == basis:
+    if at_limit:
         log_warning(f"[⚠️] Batch Size 已縮至極限 ({basis})，回填原文並繼續後續項目")
         fallback_reason = outcome.fallback_reason or "batch_shrink"
         contract_error = (
@@ -2871,6 +2986,7 @@ def _apply_batch_shrink(
         item_count = len(round_data.current_batch)
         runtime.remaining_items = runtime.remaining_items[item_count:]
         runtime.remaining_item_ids = runtime.remaining_item_ids[item_count:]
+        runtime.chatgpt_retry_count = 0  # 重試次數屬於放棄的這一批，不留給下一批
         runtime.batch_size = min(
             len(runtime.remaining_items),
             MIN_LANG_BATCH_SIZE if runtime.batch_profile == "lang" else min_size,
@@ -2896,6 +3012,9 @@ def _run_batch_state_machine(
     try:
         while runtime.remaining_items:
             round_data = _prepare_batch(runtime)
+            runtime.active_batch_resent = _already_resent(
+                runtime, _batch_identity(runtime, round_data)
+            )
             outcome = _attempt_batch(runtime, round_data)
             if outcome.action in {
                 BatchAction.RETRY_SAME_MODEL,
@@ -2903,7 +3022,11 @@ def _run_batch_state_machine(
                 BatchAction.ROTATE_KEY,
                 BatchAction.NEXT_MODEL,
             }:
-                continue
+                if not _contract_resend_exhausted(runtime, round_data):
+                    continue
+                outcome = _BatchRoundOutcome(
+                    BatchAction.SHRINK_BATCH, fallback_reason="response_contract"
+                )
             if outcome.action is BatchAction.EXHAUSTED:
                 return None, "ALL_KEYS_EXHAUSTED"
             if outcome.action is BatchAction.FAIL:
