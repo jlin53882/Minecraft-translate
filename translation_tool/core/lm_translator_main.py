@@ -69,6 +69,7 @@ from translation_tool.core.lm_same_source_retry import (
 from translation_tool.core.lm_session import (
     TranslationSessionState,
     estimate_conversation_history_tokens,
+    request_history,
 )
 from translation_tool.core.official_locale import (
     official_translation_for_item,
@@ -955,9 +956,6 @@ def _build_batch_prompt_context(
         None,
     )
     history_limit = request_history_token_limit(lm_cfg, profile)
-    conversation_history = (
-        session_state.snapshot(history_limit) if session_state is not None else []
-    )
     provider = dedicated_provider(lm_cfg)
     effective_prompt = build_batch_prompt(
         fixed_prompt,
@@ -969,6 +967,11 @@ def _build_batch_prompt_context(
         item_ids=item_ids,
     )
     estimator = BudgetConfig.from_config(lm_cfg).token_estimator
+    conversation_history = request_history(
+        session_state.snapshot() if session_state is not None else [],
+        history_limit,
+        estimator=estimator,
+    )
     retry_same_as_source = bool(lm_cfg.get("retry_same_as_source", True))
     history_input_tokens = _estimate_conversation_history_tokens(
         conversation_history, estimator=estimator
@@ -2279,19 +2282,20 @@ def _run_quality_retry_round(
     candidate_positions = tuple(candidates.positions)
 
     retry_prompt = f"{prompt.rstrip()}\n\n{QUALITY_RETRY_INSTRUCTION}"
+    sent_history = _limited_history(runtime, conversation_history)
     retry_estimate = runtime.budget_tracker.estimate(
         candidates.items,
         runtime.budget_cfg,
         runtime.quality_retry_fixed_input_tokens
         + _estimate_conversation_history_tokens(
-            conversation_history, estimator=runtime.budget_cfg.token_estimator
+            sent_history, estimator=runtime.budget_cfg.token_estimator
         ),
         item_ids=candidates.item_ids,
     )
     retry_input_tokens = _estimate_retry_input_tokens(
         retry_prompt,
         candidates.payload,
-        conversation_history,
+        sent_history,
         estimator=runtime.budget_cfg.token_estimator,
     )
     if runtime.budget_cfg.enabled and (
@@ -2354,7 +2358,7 @@ def _run_quality_retry_round(
             output_cap,
             retry_meta,
             api_key,
-            conversation_history=conversation_history,
+            conversation_history=sent_history,
         )
         with quota.hold_probe_lease(model_name, runtime.quota_owner, lease_sec):
             _wait_for_request_slot(runtime, model_name)
@@ -2589,6 +2593,17 @@ def _dead_end_outcome(
     return _BatchRoundOutcome(BatchAction.FAIL)
 
 
+def _limited_history(
+    runtime: _BatchRuntime, history: list[dict[str, str]]
+) -> list[dict[str, str]]:
+    """這個批次的請求實際附上的歷史；一般請求、品質重送與 token 估算都用這一份。"""
+    return request_history(
+        history,
+        runtime.history_token_limit,
+        estimator=runtime.budget_cfg.token_estimator,
+    )
+
+
 def _finish_successful_batch(
     runtime: _BatchRuntime,
     round_data: _BatchRound,
@@ -2626,11 +2641,8 @@ def _finish_successful_batch(
             new_turns = conversation_history[len(runtime.conversation_history) :]
             conversation_history = [*runtime.session_state.snapshot(), *new_turns]
         runtime.session_state.replace(conversation_history)
-        runtime.conversation_history = runtime.session_state.snapshot(
-            runtime.history_token_limit
-        )
-    else:
-        runtime.conversation_history = conversation_history
+        conversation_history = runtime.session_state.snapshot()
+    runtime.conversation_history = _limited_history(runtime, conversation_history)
     runtime.completed_calls += 1
     runtime.all_results.extend(finalized)
     actual_output = api_meta.get("candidates_tokens")

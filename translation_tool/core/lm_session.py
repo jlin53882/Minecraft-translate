@@ -30,6 +30,27 @@ def estimate_conversation_history_tokens(
     )
 
 
+def request_history(
+    turns: list[dict[str, str]],
+    max_tokens: int | None,
+    *,
+    estimator: TokenEstimatorConfig | None = None,
+) -> list[dict[str, str]]:
+    """一次請求要附上的歷史：從最舊的一問一答開始捨去，直到不超過上限；可能一組都不附。
+
+    ``max_tokens`` 為 None 表示不限制。
+    """
+    if max_tokens is None:
+        return turns
+    while (
+        turns
+        and estimate_conversation_history_tokens(turns, estimator=estimator)
+        > max_tokens
+    ):
+        turns = turns[2:]
+    return turns
+
+
 @dataclass
 class TranslationSessionState:
     """Keep one logical conversation per translation operation and module.
@@ -46,10 +67,8 @@ class TranslationSessionState:
     history: list[dict[str, str]] = field(default_factory=list)
     generation: int = 0
 
-    def snapshot(self, max_tokens: int | None = None) -> list[dict[str, str]]:
-        """目前歷史的複本；``max_tokens`` 只取最近的部分，不影響 session 保留的內容。"""
-        turns = self.history if max_tokens is None else self._recent(max_tokens)
-        return [dict(turn) for turn in turns]
+    def snapshot(self) -> list[dict[str, str]]:
+        return [dict(turn) for turn in self.history]
 
     def replace(self, history: list[dict[str, str]]) -> None:
         self.history = [
@@ -63,18 +82,12 @@ class TranslationSessionState:
         self.generation += 1
 
     def _trim(self) -> None:
-        self.history = self._recent(self.max_history_tokens)
+        while len(self.history) > 2 and self._token_count() > self.max_history_tokens:
+            del self.history[:2]
 
-    def _recent(self, max_tokens: int) -> list[dict[str, str]]:
-        """從最舊的一問一答開始捨去，直到不超過上限；至少留最近一組。"""
-        turns = self.history
-        while len(turns) > 2 and self._token_count(turns) > max_tokens:
-            turns = turns[2:]
-        return turns
-
-    def _token_count(self, turns: list[dict[str, str]] | None = None) -> float:
+    def _token_count(self) -> float:
         return estimate_conversation_history_tokens(
-            self.history if turns is None else turns, estimator=self.estimator
+            self.history, estimator=self.estimator
         )
 
 
@@ -82,4 +95,5 @@ __all__ = [
     "CONVERSATION_TURN_OVERHEAD_TOKENS",
     "TranslationSessionState",
     "estimate_conversation_history_tokens",
+    "request_history",
 ]

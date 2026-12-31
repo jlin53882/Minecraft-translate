@@ -16,6 +16,10 @@ from translation_tool.core.lm_format_policy import (
     build_translation_payload,
     restore_marker_style,
 )
+from translation_tool.core.lm_session import (
+    TranslationSessionState,
+    estimate_conversation_history_tokens,
+)
 from translation_tool.core.official_locale import build_translation_prompt
 from translation_tool.utils.config_schema import get_default
 
@@ -215,7 +219,7 @@ def test_capped_batches_resend_less_history_but_the_session_keeps_it(
     lm_moddb_context.attach_moddb_context(items, operation_id="op")
     session = items[0]["_translation_session"]
     old = [
-        {"role": role, "text": f"{i}" + "銅篩" * 1500}
+        {"role": role, "text": f"{i}" + "銅篩" * 1000}
         for i in range(3)
         for role in ("user", "model")
     ]
@@ -227,6 +231,57 @@ def test_capped_batches_resend_less_history_but_the_session_keeps_it(
     assert session.max_history_tokens == 32_000
     assert run.calls[0]["conversation_history"] == old[-sent:]
     assert session.history[:6] == old and len(session.history) == 8
+
+
+def _history_tokens(run) -> list[float]:
+    estimator = BudgetConfig.from_config(run.cfg).token_estimator
+    return [
+        estimate_conversation_history_tokens(
+            call.get("conversation_history") or [], estimator=estimator
+        )
+        for call in run.calls
+    ]
+
+
+@pytest.mark.parametrize("with_session", [True, False])
+def test_every_request_stays_within_the_history_limit(run, with_session):
+    """一般請求、品質重送、沒有 session 的內層分批都不超過上限；重送不因歷史太長而被略過。"""
+    run.cfg = _lm_cfg(max_input_token_budget=9_000)
+    text = "Copper Sieve filters gravel and sand quickly near water, part"
+    items = [_item(f"{text} {i}", f"item.demo.k{i}") for i in range(120)]
+    if with_session:
+        session = TranslationSessionState("s")
+        items = [{**item, "_translation_session": session} for item in items]
+    seen = set()
+
+    def reply(source, _n):
+        first = source not in seen
+        seen.add(source)
+        return source if first else "銅篩會快速篩選水邊的礫石與沙子"
+
+    run.reply = reply
+    results, _status = run.execute(items)
+
+    assert len(results) == 120
+    tokens = _history_tokens(run)
+    assert max(tokens) <= 4_000 and tokens[-1] > 0
+    assert len(run.calls) > 3
+    assert all(result["text"].startswith("銅篩") for result in results)
+    if with_session:
+        assert len(session.history) == 2 * len(run.calls)
+
+
+def test_a_single_turn_over_the_limit_is_not_sent(run):
+    session = TranslationSessionState("s")
+    session.replace(
+        [{"role": role, "text": "銅篩" * 4000} for role in ("user", "model")]
+    )
+    run.reply = lambda _text, _n: "銅篩"
+
+    run.execute([_item("Copper Sieve", _translation_session=session)])
+
+    assert _history_tokens(run) == [0]
+    assert len(session.history) == 4
 
 
 def test_item_keys_are_counted_in_the_token_estimate():
