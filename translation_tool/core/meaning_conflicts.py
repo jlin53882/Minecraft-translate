@@ -15,7 +15,7 @@ from fractions import Fraction
 # 不是內容數字的部分：程式碼、連結目標、手冊巨集、網址、標籤、格式碼、色碼、資源 ID、版本號
 _NOISE = re.compile(
     r"`[^`]*`|\]\([^)]*\)|\$\([^)]*\)|https?://\S+|</?[^<>\n]{1,80}>"
-    r"|(?<!\d)% [a-zA-Z]|%(?:\d+\$)?[-#+0,(]*\d*(?:\.\d+)?[a-zA-Z]|\{[^{}\n]{0,60}\}"
+    r"|(?<!\d)% [a-zA-Z]|%(?:\d{1,3}\$)?[-#+0,(]{0,5}\d{0,6}(?:\.\d{1,6})?[a-zA-Z]|\{[^{}\n]{0,60}\}"
     r"|[§&][0-9a-fk-orA-FK-OR]|#[0-9A-Fa-f]{6}\b|\b[a-z0-9_.-]+:[a-z0-9_./-]+|\\n"
     r"|\bv?\d+(?:\.\d+){2,}\b|(?i:\b(?:version|minecraft|mc|java|forge)\s*v?\d+(?:\.\d+)+)"
 )
@@ -24,7 +24,7 @@ _SPACED_THOUSANDS = re.compile(r"(?<=\d)[ \u00a0\u202f](?=000\b)")  # 2 000 RF
 _NUMBER = re.compile(
     r"(?<![A-Za-z0-9_.,#/\-−–^])(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)"
     r"(\s+and\s+a\s+half\b|\s*(?:[千萬億京]|百萬|thousand\b|million\b|billion\b)"
-    r"|[kKMGTB](?![A-Za-z])|\s?[kKMGT](?=(?:FE|RF|EU|AE|J|W)\b))?(?![\d_^]|[.,/:\-]\d|[A-Za-z]+\d)",
+    r"|[kKMGTB](?![A-Za-z])|\s?[kKMGT](?=(?:FE|RF|EU|AE|J|W)(?![A-Za-z])))?(?![\d_^]|[.,/:\-]\d|[A-Za-z]+\d)",
     re.IGNORECASE,
 )
 # 量詞後面的「半」：1 格半、2 秒半、1 顆半的心
@@ -92,19 +92,28 @@ _NOT_COMPARABLE = re.compile(
     r"|degrees?|graus|fahrenheit)\b|°F",
     re.IGNORECASE,
 )
+# 時間單位互換的倍數：毫秒、刻、秒、分、時、天（遊戲與現實）、週兩兩相除
+_TIME_UNITS = (1, 50, 1000, 60_000, 1_200_000, 3_600_000, 86_400_000, 604_800_000)
+_TIME_RATIOS = frozenset(
+    Fraction(long, short)
+    for long in _TIME_UNITS
+    for short in _TIME_UNITS
+    if long > short
+) | {7}
 # (原文單位, 譯文單位, 合法的換算倍數)
 _CONVERSIONS = tuple(
     (re.compile(source, re.IGNORECASE), re.compile(target), frozenset(ratios))
     for source, target, ratios in (
-        (r"ticks?\b", r"秒|分", (20, 1200)),
-        (r"(?:seconds?|secs?|\ds|ms|milliseconds?)\b", r"毫秒|秒|ms\b", (1000,)),
         (
-            r"(?:seconds?|secs?|minutes?|mins?|hours?|days?|weeks?|\ds)\b",
-            r"秒|分|時|天|日|刻|tick",
-            (7, 20, 24, 60, 1200, 1440, 3600),
+            (
+                r"(?:(?:milli)?seconds?|(?:tick|sec|min(?:ute)?|hour|day|week)s?"
+                r"|\d\s?(?:ms|[tsmhd]))\b"
+            ),
+            r"秒|分|時|天|日|刻|週|周|tick|\d\s?(?:ms|[tsmhd])(?![A-Za-z])",
+            _TIME_RATIOS,
         ),
         (r"(?:hearts?|health|hp|damage)\b", r"心|生命|血|傷", (2,)),
-        (r"%|\bpercent|\bx\b|\dx\b|times\b", r"倍|%|％|成", (10, 100)),
+        (r"%|\bpercent|\bx\b|\dx\b|times\b", r"倍|%|％|成|折", (10, 100)),
         (
             r"buckets?\b|mb\b|ingots?\b|blocks?\b|stacks?\b|items?\b",
             r"桶|mB|組|錠|塊",
@@ -112,6 +121,8 @@ _CONVERSIONS = tuple(
         ),
     )
 )
+# k、M、G 或千、百萬這類前綴寫在哪個單位前面變化太多，差 1000 的次方一律當成換算
+_PREFIX_RATIOS = frozenset(1000**power for power in range(1, 7))
 _COMPARISON = re.compile(r"不|以上|以下|超過|低於|高於|至少|未滿")
 
 
@@ -148,7 +159,7 @@ def _english_number_words(text: str) -> set[Fraction]:
 
 def _allowed_ratios(source: str, target: str) -> frozenset[int]:
     """兩邊的單位之間合法的換算倍數。"""
-    return frozenset().union(
+    return _PREFIX_RATIOS.union(
         *(
             ratios
             for unit, target_unit, ratios in _CONVERSIONS
@@ -183,14 +194,15 @@ def _changed_numbers(source: str, target: str) -> str | None:
     wanted, actual = _numbers(source), _numbers(target)
     if not wanted or not actual:
         return None
+    # 同一個數字可能有幾種讀法（64K 是 64 或 64000），任一種對得上或能換算就不算衝突
     in_source = set().union(*(item[0] for item in wanted)) | _english_number_words(
         source
     )
     in_target = set().union(*(item[0] for item in actual)) | {
         _CHINESE_NUMBERS[c] for c in target if c in _CHINESE_NUMBERS
     }
-    missing = {max(item[0]) for item in wanted if not item[0] & in_target}
-    extra = {max(item[0]) for item in actual if not item[0] & in_source}
+    missing = {item[0] for item in wanted if not item[0] & in_target}
+    extra = {item[0] for item in actual if not item[0] & in_source}
     if max(len(missing), len(extra)) > _MAX_DIFFERENCES:
         return None
     ratios = _allowed_ratios(source, target)
@@ -198,13 +210,14 @@ def _changed_numbers(source: str, target: str) -> str | None:
         (m, x)
         for m in missing
         for x in extra
-        if _converted(source, target, ratios, m, x)
+        if any(_converted(source, target, ratios, a, b) for a in m for b in x)
     ]
     lost = missing - {m for m, _ in pairs}
     new = extra - {x for _, x in pairs}
     if not lost or len(lost) != len(new):
         return None
-    return f"數字不同：原文是 {_listed(lost)}，譯文寫成 {_listed(new)}"
+    before, after = ({min(values) for values in side} for side in (lost, new))
+    return f"數字不同：原文是 {_listed(before)}，譯文寫成 {_listed(after)}"
 
 
 def _listed(values: set[Fraction]) -> str:

@@ -286,7 +286,7 @@ def test_whole_sentence_from_a_trusted_source_is_not_rejected(flag):
 
 @pytest.mark.parametrize("trusted", ["", "reviewed_ai", "jar"])
 def test_cross_version_copy_follows_the_same_rule(flow, trusted):
-    """未審核且衝突的譯文不複製到新版本；預覽筆數與實際一致，已審核的保留審核狀態。"""
+    """未審核且衝突的譯文不複製到新版本，預覽、候選與實際一致；已審核的照常複製且之後仍可信。"""
     source = SRC_JAR_TW if trusted == "jar" else SRC_AI
     flow.seed(("foo", "k.slow", SLOW, SLOW_WRONG, source), version="1.20.1")
     flow.seed(("foo", "k.good", "Good", "良好", SRC_AI), version="1.20.1")
@@ -299,7 +299,10 @@ def test_cross_version_copy_follows_the_same_rule(flow, trusted):
     try:
         expected = 2 if trusted else 1
         assert db.count_reusable(VERSION) == expected
+        picked = db.untranslated_entries(VERSION, exclude_reusable=True)
+        assert [row[3] for row in picked] == ([] if trusted else ["k.slow"])
         assert db.reuse_from_other_versions(VERSION) == expected
+        assert db.untranslated_entries(VERSION) == picked
         assert db.count_untranslated(VERSION) == 2 - expected
         rows = db._q(
             "SELECT e.key, f.zh_tw, f.review_status FROM entry e "
@@ -309,10 +312,25 @@ def test_cross_version_copy_follows_the_same_rule(flow, trusted):
         stored = {key: (text, state) for key, text, state in rows}
         assert stored["k.good"] == ("良好", None)
         if trusted:
-            state = "reviewed" if trusted == "reviewed_ai" else None
-            assert stored["k.slow"] == (SLOW_WRONG, state)
+            assert stored["k.slow"] == (SLOW_WRONG, None)
             ident = (KIND_LANG, "foo", "k.slow", SLOW)
             resolver = TranslationResolver(db, VERSION, cross_version=True)
             assert not resolver.untrusted_conflicts(*ident, resolver.lookup(*ident))
     finally:
         db.close()
+
+
+def test_reused_reviewed_sentence_stays_trusted_after_it_is_stored(flow):
+    """沿用同模組已審核整句的條目沒有審核標記；依據還在時，合併仍採用它。"""
+    flow.seed(
+        ("foo", "k.checked", SLOW, SLOW_WRONG, SRC_AI),
+        ("foo", "k.copy", SLOW, SLOW_WRONG, SRC_AI),
+        ("bar", "k.other", SLOW, SLOW_WRONG, SRC_AI),
+    )
+    _review(flow, "k.checked")
+    fill = MergeDbFill(TranslationDB(flow.db_path), VERSION, True)
+    try:
+        assert fill.merge_lookup("foo")("k.copy", SLOW) == SLOW_WRONG
+        assert fill.merge_lookup("bar")("k.other", SLOW) is None  # 別的模組不算依據
+    finally:
+        fill.close()

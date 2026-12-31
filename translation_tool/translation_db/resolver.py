@@ -231,8 +231,8 @@ class TranslationResolver:
     ) -> list[str]:
         """未審核的 AI 譯文與原文的數字或方向衝突；有內容時呼叫端不應沿用這筆譯文。
 
-        人工、模組自帶、匯入與已審核的譯文一律可信，不檢查。多數譯文沒有衝突，
-        只有真的衝突時才另外查審核狀態。
+        人工、模組自帶、匯入與已審核的譯文一律可信，不檢查；同模組有相同原文、相同譯文的已審核
+        條目時也可信。多數譯文沒有衝突，只有真的衝突時才另外查審核狀態。
         """
         if hit.source != SRC_AI:
             return []
@@ -240,6 +240,8 @@ class TranslationResolver:
         if not issues or self.db.ai_translation_reviewed(
             kind, mod_id, key, hit.mc_version, hit.original
         ):
+            return []
+        if self.db.has_reviewed_twin(mod_id, hit.original, hit.zh_tw):
             return []
         self._bump("meaning_conflict")
         return issues

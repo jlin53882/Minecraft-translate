@@ -5732,25 +5732,52 @@ class TranslationDB(
         cte, params = self._untranslated_candidates_cte(
             version, mod_ids, ordered=False, kind=kind
         )
-        review = effective_review_sql("f2", self.has_review_state)
-        trusted = self._reusable_peers_sql(
-            f"SUM(f2.source<>{SRC_AI} OR {review} IN ('reviewed','legacy_unknown'))"
+        sql = f"{cte}SELECT COUNT(*) FROM u WHERE {self._reusable_peers_sql()} = 1"
+        blocked = self._conflicting_reuse_ids(version, mod_ids, kind)
+        return self._cached_count(sql, params) - len(blocked)
+
+    def _conflicting_reuse_ids(
+        self, version: str, mod_ids: Sequence[str] | None, kind: str | None
+    ) -> list[int]:
+        """其他版本只有未確認的 AI 譯文，且數字或方向與原文衝突的未翻譯條目；不沿用，照常送 AI。"""
+        cte, params = self._untranslated_candidates_cte(
+            version, mod_ids, ordered=False, kind=kind
         )
-        # 只有未審核 AI 譯文的條目另外讀出內容：與原文衝突的不會沿用（見 reuse_from_other_versions）
+        others = self._reusable_peers_sql(f"SUM(f2.source<>{SRC_AI})")
         sql = (
-            f"{cte}SELECT CASE WHEN {trusted}>0 THEN '' ELSE u.en_us END AS en, "
-            f"CASE WHEN {trusted}>0 THEN '' "
-            f"ELSE {self._reusable_peers_sql('MIN(f2.zh_tw)')} END AS zh "
-            f"FROM u WHERE {self._reusable_peers_sql()} = 1"
+            f"{cte}SELECT id, mod_id, en_us, {self._reusable_peers_sql('MIN(f2.zh_tw)')} "
+            f"FROM u WHERE {self._reusable_peers_sql()} = 1 AND {others} = 0"
         )
-        key = "reusable:" + json.dumps(params, ensure_ascii=False)
-        key += f":{len(mod_ids or ())}:{bool(kind)}"
+        key = "conflicting_reuse:" + json.dumps([params, len(mod_ids or ()), kind])
         return self._cached(
             key,
-            lambda: sum(
-                not meaning_conflicts(en, zh) for en, zh in self._q(sql, params)
-            ),
+            lambda: [
+                entry_id
+                for entry_id, mod_id, original, zh_tw in self._q(sql, params)
+                if self._is_unconfirmed_conflict(mod_id, original, zh_tw)
+            ],
+            persist=False,
         )
+
+    def _is_unconfirmed_conflict(self, mod_id: str, original: str, zh_tw: str) -> bool:
+        """AI 譯文與原文衝突，而且同模組沒有相同原文、相同譯文的已審核條目。"""
+        return bool(meaning_conflicts(original, zh_tw)) and not self.has_reviewed_twin(
+            mod_id, original, zh_tw
+        )
+
+    def has_reviewed_twin(self, mod_id: str, original: str, zh_tw: str) -> bool:
+        """同模組有條目以同一個譯文翻譯同一個原文，而且已審核（「同文統一」的抄本不算）。
+
+        直接沿用已審核整句或跨版本複製的譯文不帶審核標記，靠這裡認出它的依據仍然存在。
+        """
+        if not self.has_review_state:
+            return False
+        rows = self._q(
+            "SELECT t.zh_tw FROM entry e JOIN translation t ON t.entry_id = e.id "
+            f"WHERE e.en_us=? AND e.mod_id=? AND {reference_review_sql('t')}",
+            (original, mod_id),
+        )
+        return any(row[0].strip() == zh_tw.strip() for row in rows)
 
     def count_untranslated(
         self,
@@ -5887,8 +5914,12 @@ class TranslationDB(
             reusable_peers = self._reusable_peers_sql()
             sql = (
                 f"{cte}SELECT id, kind, mod_id, key, en_us FROM u "
-                f"WHERE {reusable_peers} <> 1 ORDER BY kind, mod_id, key"
+                f"WHERE {reusable_peers} <> 1 "
+                "OR id IN (SELECT value FROM json_each(?)) "
+                "ORDER BY kind, mod_id, key"
             )
+            blocked = self._conflicting_reuse_ids(version, mod_ids, kind)
+            params.append(json.dumps(blocked))
         else:
             where, extra = self._untranslated_where(mod_ids, kind)
             sql = (
@@ -6093,7 +6124,7 @@ class TranslationDB(
         """其他版本已有「類型／模組／鍵值／原文都相同」的譯文時直接沿用（不呼叫 AI）。
 
         來源版本的譯文特殊字元與原文不一致，或未審核 AI 譯文的數字、方向與原文衝突時不沿用
-        （那筆照常交給 AI）。已審核的 AI 譯文雖有衝突仍沿用，並保留審核狀態，讀取時才不會被當成未確認。
+        （那筆照常交給 AI）。
 
         只填沒有任何譯文的條目（可限定模組與類型）；沿用時保留原本的來源，「同文統一」抄來的譯文
         連同標記與審核狀態一起保留。回傳補上的條目數。
@@ -6105,7 +6136,7 @@ class TranslationDB(
                 f"CASE WHEN f2.checker='{SAME_TEXT_CHECKER}' THEN f2.checker "
                 "ELSE '' END, "
                 f"CASE WHEN f2.checker='{SAME_TEXT_CHECKER}' "
-                "THEN f2.review_status END, f2.review_status FROM entry e "
+                "THEN f2.review_status END, e.mod_id FROM entry e "
                 "LEFT JOIN effective f ON f.entry_id = e.id "
                 f"JOIN entry e2 ON {same_content_sql('e', 'e2')} "
                 "AND e2.mc_version <> e.mc_version "
@@ -6118,22 +6149,13 @@ class TranslationDB(
             # 譯文已確認一致；來源標記取目前優先序最高者（不可用代碼大小，人工不該被降成 AI）
             order = {s: i for i, s in enumerate(self._stored_priority(conn))}
             best: dict[int, tuple[int, int, str, str, str | None]] = {}
-            for (
-                eid,
-                source,
-                zh_tw,
-                en_us,
-                entry_kind,
-                copied,
-                review,
-                own_review,
-            ) in rows:
+            for eid, source, zh_tw, en_us, entry_kind, copied, review, mod_id in rows:
                 if en_us and translation_issues(en_us, zh_tw, kind=entry_kind):
                     continue  # 來源版本的譯文格式已壞：不沿用，讓這筆留給 AI 重翻
-                if source == SRC_AI and meaning_conflicts(en_us, zh_tw):
-                    if not is_effectively_reviewed(source, own_review):
-                        continue
-                    review = own_review
+                if source == SRC_AI and self._is_unconfirmed_conflict(
+                    mod_id, en_us, zh_tw
+                ):
+                    continue
                 rank = order.get(source, 99)
                 if eid not in best or rank < best[eid][0]:
                     best[eid] = (rank, source, zh_tw, copied, review)

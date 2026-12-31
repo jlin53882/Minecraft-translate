@@ -45,6 +45,7 @@ from translation_tool.core.lm_batch_planner import (
     group_items_by_batch_key,
     next_batch,
 )
+from translation_tool.core.lm_format_policy import is_trusted_exact
 from translation_tool.core.lm_moddb_context import attach_moddb_context
 from translation_tool.core.lm_session import TranslationSessionState
 from translation_tool.core.lm_translator_main import (
@@ -1165,9 +1166,17 @@ def _count_quality_retry(report, result: dict[str, Any]) -> None:
 
 
 def _repair_validation_issues(
-    report, kind: str, source_text: str, translated_text: str
+    report,
+    kind: str,
+    source_text: str,
+    translated_text: str,
+    *,
+    check_meaning: bool = True,
 ) -> list[str]:
-    """寫回前的格式與語意衝突驗證；翻譯端的品質重試使用同一個函式，兩邊判定一致。"""
+    """寫回前的格式與語意衝突驗證；翻譯端的品質重試使用同一個函式，兩邊判定一致。
+
+    直接取自已審核資料庫或官方語系的整句譯文可信，呼叫端以 ``check_meaning=False`` 只驗證格式。
+    """
     if report.mode == "quality_mismatch":
         issues = repair_output_issues_for_kind(
             source_text,
@@ -1177,7 +1186,9 @@ def _repair_validation_issues(
         )
     else:
         issues = translation_issues(source_text, translated_text, kind=kind)
-    return [*issues, *meaning_conflicts(source_text, translated_text)]
+    if check_meaning:
+        issues = [*issues, *meaning_conflicts(source_text, translated_text)]
+    return list(issues)
 
 
 def _attach_repair_quality_gate(items: list[dict[str, Any]], report) -> None:
@@ -1223,6 +1234,7 @@ def _finalize_result(
         str(original.get("_kind") or "lang"),
         original["source_text"],
         translated_text,
+        check_meaning=not is_trusted_exact(result),
     )
     if issues:
         _mark_flagged(db, session, report, original, translated_text, issues)

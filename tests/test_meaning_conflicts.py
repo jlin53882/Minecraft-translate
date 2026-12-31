@@ -74,6 +74,11 @@ def test_clear_conflicts_are_reported(source, translated, found) -> None:
         ("adding 2 000 RF/t", "增加 2000 RF/t"),
         ("50%% chance", "有 5 成機率"),
         ("Lasts 2 weeks", "持續 14 天"),
+        ("Cooldown: 0.5 s", "冷卻時間：500 毫秒"),
+        ("Cooldown: 1m", "冷卻時間：60 秒"),
+        ("Cooldown: 90 s", "冷卻時間：1.5 分鐘"),
+        ("Lasts 10 ticks", "持續 500 毫秒"),
+        ("Holds 10000 FE", "可儲存10kFE能量"),
         # 方向
         ("5 uses left", "剩下 5 次，右側顯示"),
         ("Left-click or right-click", "右鍵或左鍵"),
@@ -103,6 +108,7 @@ def test_long_text_is_checked_in_linear_time() -> None:
     # 全部數字都不同、數字後面有大量空白：不做兩兩比對，也不反覆回溯
     many = " ".join(f"{n} mana" for n in range(1000, 5000))
     assert meaning_conflicts(many, many.replace(" mana", "7 點")) == []
+    assert meaning_conflicts("Costs 5 %" + "0" * 20000 + "!", "花費 5") == []
     assert meaning_conflicts("1 heart 2" + " " * 40000, "2 顆心") == []
 
 
