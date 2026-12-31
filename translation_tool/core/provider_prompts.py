@@ -333,19 +333,24 @@ def gemini_thinking_level(lm_cfg: dict, model_name: str) -> str | None:
     return level if level in setting.choices else setting.default
 
 
-def batch_size_cap(lm_cfg: dict, profile: str) -> int | None:
-    """這個批次類型套用 Gemini 專用提示詞、又啟用 flash-lite 時每批最多幾筆。
-
-    其他情況（含自訂提示詞與 Markdown），或設定為 0 時不另外限制。
-    """
+def _uses_flash_lite_prompt(lm_cfg: dict, profile: str) -> bool:
+    """這個批次類型套用 Gemini 專用提示詞，而且模型池有啟用的 flash-lite。"""
     if not uses_gemini_prompt(
         configured_prompt_text(lm_cfg, profile),
         provider=dedicated_provider(lm_cfg),
         profile=profile,
     ):
-        return None
+        return False
     models = get_models_config({"lm_translator": lm_cfg})
-    if not any(cfg["enabled"] and is_flash_lite(name) for name, cfg in models.items()):
+    return any(cfg["enabled"] and is_flash_lite(name) for name, cfg in models.items())
+
+
+def batch_size_cap(lm_cfg: dict, profile: str) -> int | None:
+    """這個批次類型套用 Gemini 專用提示詞、又啟用 flash-lite 時每批最多幾筆。
+
+    其他情況（含自訂提示詞與 Markdown），或設定為 0 時不另外限制。
+    """
+    if not _uses_flash_lite_prompt(lm_cfg, profile):
         return None
     value = lm_cfg.get("gemini_lite_batch_size")
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
@@ -358,8 +363,9 @@ def request_history_token_limit(lm_cfg: dict, profile: str) -> int | None:
 
     每次請求都會重送歷史；flash-lite 每批筆數少、請求次數多，保留完整歷史會讓輸入用量變成數倍，
     只附最近一批左右，足以延續同一模組的譯名。session 由同模組的各種類型共用，保留量不變。
+    和每批上限分開判斷：上限設為 0 只解除筆數限制。
     """
-    return None if batch_size_cap(lm_cfg, profile) is None else _CAPPED_HISTORY_TOKENS
+    return _CAPPED_HISTORY_TOKENS if _uses_flash_lite_prompt(lm_cfg, profile) else None
 
 
 def capped_batch_size(size: int, lm_cfg: dict, profile: str) -> int:

@@ -202,6 +202,7 @@ def test_planner_and_live_batches_use_the_same_cap(monkeypatch, extra, expected)
     ("extra", "cache_type", "sent"),
     [
         ({}, "lang", 2),
+        ({"gemini_lite_batch_size": 0}, "lang", 2),
         ({}, "md", 6),
         ({"lang_system_prompt": "自訂"}, "lang", 6),
         ({"lang_system_prompt": "自訂"}, "patchouli", 2),
@@ -243,10 +244,18 @@ def _history_tokens(run) -> list[float]:
     ]
 
 
+@pytest.mark.parametrize("batch_cap", [40, 0])
 @pytest.mark.parametrize("with_session", [True, False])
-def test_every_request_stays_within_the_history_limit(run, with_session):
-    """一般請求、品質重送、沒有 session 的內層分批都不超過上限；重送不因歷史太長而被略過。"""
-    run.cfg = _lm_cfg(max_input_token_budget=9_000)
+def test_every_request_stays_within_the_history_limit(run, with_session, batch_cap):
+    """一般請求、品質重送、沒有 session 的內層分批都不超過上限；重送不因歷史太長而被略過。
+
+    每批上限設為 0 只解除筆數限制，歷史上限照樣有效。
+    """
+    run.cfg = _lm_cfg(
+        max_input_token_budget=9_000,
+        gemini_lite_batch_size=batch_cap,
+        initial_batch_size_lang=40,
+    )
     text = "Copper Sieve filters gravel and sand quickly near water, part"
     items = [_item(f"{text} {i}", f"item.demo.k{i}") for i in range(120)]
     if with_session:
