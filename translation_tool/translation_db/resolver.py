@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from translation_tool.core.meaning_conflicts import meaning_conflicts
 from translation_tool.translation_db.content_identity import same_original
 from translation_tool.translation_db.identity import (
     classify_file,
@@ -28,6 +29,7 @@ from translation_tool.translation_db.identity import (
 )
 from translation_tool.translation_db.models import WriteBackItem, WriteBackStats
 from translation_tool.translation_db.repository import TranslationDB
+from translation_tool.translation_db.schema import SRC_AI
 
 _VER = re.compile(r"\d+(?:\.\d+)+")
 
@@ -64,6 +66,8 @@ class ResolverStats:
     hit_loose: int = 0
     en_mismatch: int = 0  # 資料庫有同鍵值，但原文不同
     miss: int = 0
+    # 命中的是未審核 AI 譯文，且數字或方向與原文衝突（仍計入 hit_target／hit_cross）
+    meaning_conflict: int = 0
 
 
 class TranslationResolver:
@@ -217,6 +221,24 @@ class TranslationResolver:
         self._bump("hit_loose")
         return Hit(_match_edges(en_us, best[0], best[2]), best[3], best[1], True)
 
+    def untrusted_conflicts(
+        self, kind: str, mod_id: str, key: str, en_us: str, hit: Hit
+    ) -> list[str]:
+        """未審核的 AI 譯文與原文的數字或方向衝突；有內容時呼叫端不應沿用這筆譯文。
+
+        人工、模組自帶、匯入與已審核的譯文一律可信，不檢查。多數譯文沒有衝突，
+        只有真的衝突時才另外查審核狀態。
+        """
+        if hit.source != SRC_AI:
+            return []
+        issues = meaning_conflicts(en_us, hit.zh_tw)
+        if not issues or self.db.ai_translation_reviewed(
+            kind, mod_id, key, hit.mc_version, hit.zh_tw
+        ):
+            return []
+        self._bump("meaning_conflict")
+        return issues
+
 
 def _edges(text: str) -> tuple[str, str]:
     return text[: len(text) - len(text.lstrip())], text[len(text.rstrip()) :]
@@ -262,7 +284,7 @@ def split_items_by_db(
     is_translated=None,
     is_valid_hit=None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """拆分資料庫命中；命中也必須通過呼叫端提供的品質准入。"""
+    """拆分資料庫命中；命中也必須通過呼叫端提供的品質准入，未審核的 AI 譯文不可與原文衝突。"""
     if resolver is None:
         return [], items
     hits: list[dict[str, Any]] = []
@@ -270,7 +292,12 @@ def split_items_by_db(
     for item in items:
         ident = item_identity(item, root)
         hit = resolver.lookup(*ident) if ident else None
-        if hit and hit.zh_tw and (is_translated is None or is_translated(hit.zh_tw)):
+        if (
+            hit
+            and hit.zh_tw
+            and (is_translated is None or is_translated(hit.zh_tw))
+            and not resolver.untrusted_conflicts(*ident, hit)
+        ):
             new_item = dict(item)
             new_item["text"] = hit.zh_tw
             if is_valid_hit is None or is_valid_hit(new_item, hit.zh_tw):

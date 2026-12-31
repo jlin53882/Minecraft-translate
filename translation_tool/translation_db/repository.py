@@ -6131,6 +6131,34 @@ class TranslationDB(
             (mod_id,),
         ) + self._load_variant_rows(mod_id, None)
 
+    def ai_translation_reviewed(
+        self, kind: str, mod_id: str, key: str, mc_version: str, zh_tw: str
+    ) -> bool:
+        """這份 AI 譯文（主原文或其他原文的）是否已審核；找不到對應的列時視為已審核。
+
+        只給 ``TranslationResolver`` 判斷能不能退回譯文，不確定時保留既有譯文。
+        """
+        tables = ["translation t ON t.entry_id = e.id"]
+        if variants.tables_available(self._conn):
+            tables.append(
+                "entry_variant v ON v.entry_id = e.id "
+                "JOIN variant_translation t ON t.variant_id = v.id"
+            )
+        states = [
+            row[0]
+            for joined in tables
+            for row in self._q(
+                f"SELECT {translation_review_sql('t', self.has_review_state)}, t.zh_tw "
+                f"FROM entry e JOIN {joined} WHERE e.kind=? AND e.mod_id=? "
+                "AND e.key=? AND e.mc_version=? AND t.source=?",
+                (kind, mod_id, key, mc_version, SRC_AI),
+            )
+            if row[1].strip() == zh_tw.strip()
+        ]
+        return not states or any(
+            is_effectively_reviewed(SRC_AI, state) for state in states
+        )
+
     def _reviewed_lang_candidate_rows(
         self, mod_id: str, mc_version: str | None
     ) -> list[list[str]]:

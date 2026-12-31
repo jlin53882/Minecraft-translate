@@ -11,6 +11,7 @@ import re
 from collections.abc import Sequence
 from typing import Any
 
+from translation_tool.core.meaning_conflicts import meaning_conflicts
 from translation_tool.translation_db.models import SmartReviewSnapshot
 from translation_tool.translation_db.quality import translation_issues
 from translation_tool.translation_db.smart_review_prompt import (
@@ -176,6 +177,8 @@ def _validate_item(
             snapshot.en_us, suggestion, kind=snapshot.kind, repair=False
         ):
             raise ValueError("suggested_zh_tw 未通過格式與結構驗證")
+        if conflicts := meaning_conflicts(snapshot.en_us, suggestion):
+            raise ValueError(f"suggested_zh_tw 與原文衝突：{conflicts[0]}")
     elif suggestion:
         raise ValueError("非 suggest_revision 不可提供 suggested_zh_tw")
 

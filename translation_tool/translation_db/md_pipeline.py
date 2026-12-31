@@ -447,7 +447,11 @@ def _resolve_blocks(
         if not (hit and hit.zh_tw.strip()):
             report.blocks_missing += 1
             continue
-        issues = translation_issues(block.text, hit.zh_tw, kind=KIND_GUIDE)
+        issues = translation_issues(
+            block.text, hit.zh_tw, kind=KIND_GUIDE
+        ) or resolver.untrusted_conflicts(
+            KIND_GUIDE, source.mod_id, source.item_key(index), block.text, hit
+        )
         if not issues:
             current[index] = hit.zh_tw
             translated += 1

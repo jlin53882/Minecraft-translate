@@ -12,6 +12,7 @@ from translation_tool.core.lm_format_policy import (
     kind_for_item,
     lost_link_issues,
 )
+from translation_tool.core.meaning_conflicts import meaning_conflicts
 from translation_tool.core.official_locale import (
     terminology_issues as glossary_terminology_issues,
 )
@@ -35,6 +36,7 @@ QUALITY_RETRY_INSTRUCTION = (
     "printf 參數問題（如「參數 2 的 %d」）指第 2 個參數應有的格式；調整語序時改用明確編號"
     "（%1$s、%2$d）並保留原文的旗標、寬度、精度與大小寫，不可只交換未編號的參數。\n"
     "合法的同一段落軟折行不需要恢復成英文原本的行數；只有 format_issues 指出的硬結構需要修正。\n"
+    "「數字不同」「單位互換」「方向相反」指譯文的數量或方向與原文不符，請依原文改正。\n"
     "terminology_issues 是程式依已審核或官方術語表找出的漏譯，必須在同一項目譯文中使用指定的目標詞。\n"
     "修復時仍須保留原文的主體、動作、對象、條件、否定、數量、單位、時間、比較與因果；"
     "不可只修格式或術語就省略完整語意，也不可把限定條件改成一般敘述。\n"
@@ -107,13 +109,16 @@ def _final_gate_issues(
     kind: str | None,
     dialect: FormatDialect = "compatible",
 ) -> list[str]:
-    """與最終驗證相同的格式診斷；呼叫端可用 ``_quality_gate`` 覆寫（如修復模式）。"""
+    """與最終驗證相同的格式診斷與語意衝突；呼叫端可用 ``_quality_gate`` 覆寫（如修復模式）。"""
     gate = source_item.get("_quality_gate")
     if callable(gate):
         return list(gate(raw_source, raw_translated))
     if not raw_source:
         return []
-    return translation_issues(raw_source, raw_translated, kind=kind, dialect=dialect)
+    return [
+        *translation_issues(raw_source, raw_translated, kind=kind, dialect=dialect),
+        *meaning_conflicts(raw_source, raw_translated),
+    ]
 
 
 def build_quality_retry_batch(

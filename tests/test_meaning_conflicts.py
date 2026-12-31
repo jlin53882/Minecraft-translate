@@ -1,0 +1,89 @@
+"""數字、單位與方向衝突檢查：抓得到明確錯誤，合法的改寫與換算不誤報。"""
+
+from __future__ import annotations
+
+import pytest
+
+from translation_tool.core.meaning_conflicts import meaning_conflicts
+
+
+@pytest.mark.parametrize(
+    ("source", "translated", "found"),
+    [
+        ("Restores 8 hunger", "恢復 4 點飢餓值", "數字不同"),
+        ("Holds 1,000 mB", "容納 100 mB", "數字不同"),
+        ("Costs 2.5 mana", "消耗 25 點魔力", "數字不同"),
+        ("Needs 3 lenses and 5 gears", "需要 3 片透鏡和 6 個齒輪", "數字不同"),
+        ("Grants 20 hearts", "給予 20 點生命值（10 顆心）", "生命值換算不同"),
+        ("Lasts 5 seconds within 3 blocks", "持續 3 秒，範圍 5 格", "單位互換"),
+        ("§aEnabled§r: left side only", "§a已啟用§r：只限右側", "方向相反"),
+        ("Right-click to open", "左鍵點擊以開啟", "方向相反"),
+        ("Slows nearby mobs", "加速附近的生物", "方向相反"),
+        ("Speeds up smelting", "減慢熔煉", "方向相反"),
+        ("Faces north", "面向南方", "方向相反"),
+        ("Maximum range", "最小範圍", "方向相反"),
+        ("Auto output: disabled", "自動輸出：啟用", "方向相反"),
+    ],
+)
+def test_clear_conflicts_are_reported(source, translated, found) -> None:
+    issues = meaning_conflicts(source, translated)
+
+    assert issues
+    assert found in "；".join(issues)
+
+
+@pytest.mark.parametrize(
+    ("source", "translated"),
+    [
+        # 寫法不同、數值相同
+        ("Holds 10,000 mB", "容納 1 萬 mB"),
+        ("Stores 2.1 Billion", "儲存 21 億"),
+        ("64K Storage", "64K 儲存元件"),
+        ("Needs two gears and 4 rods", "需要 2 個齒輪和四根桿子"),
+        ("Has 7 and a half hearts", "有 7 顆半的心"),
+        ("Usa 15.000 volts", "使用 15000 伏特"),
+        # 換算
+        ("Lasts 200 ticks", "持續 10 秒"),
+        ("Lasts 120 seconds", "持續 2 分鐘"),
+        ("Holds 1000 mB", "容納 1 桶"),
+        ("Deals 10 hearts of damage", "造成 20 點傷害（10 顆心）"),
+        ("Holds 2048 items", "可容納 32 組物品"),
+        ("1.2x accuracy", "命中率增加 20%"),
+        ("Runs at 25 mph", "時速 40 公里"),
+        ("Hotter than 5,400 degrees", "超過攝氏 3000 度"),
+        # 反面說法
+        ("Light level below 10", "亮度不大於 9"),
+        ("At least 50% full", "填充程度不低於 50%"),
+        ("Enter a number less than %s", "請輸入不大於 %s 的數字"),
+        ("Increases the breaking speed", "減少破壞所需的時間"),
+        # 不是內容數字
+        ("Uses %1$s of %2$s", "%2$s 中的 %1$s"),
+        ("&4Danger&r in 1.21.1", "1.21.1 的 &4危險&r"),
+        ("AE2 needs 4 channels", "AE2 需要 4 個頻道"),
+        ("[Page 3](book://a/12)", "[第 3 頁](book://a/12)"),
+        ("Mix 3 dust with 5 water", "用 5 份水混合 3 份粉末"),
+        # 方向
+        ("5 uses left", "剩下 5 次，右側顯示"),
+        ("Left-click or right-click", "右鍵或左鍵"),
+        ("Slows falling speed", "降低下落速度"),
+        ("Prevents slowness, faster walking", "加快行走"),
+        ("Only works when enabled", "停用時無效"),
+        ("Not disabled by redstone", "紅石不會停用"),
+        ("Move left", "向左移動"),
+        # 只少寫、只多寫或還沒翻譯：沒有把握，不回報
+        ("Has 3 slots", "有欄位"),
+        ("Has slots", "有 3 個欄位"),
+        ("Restores 8 hunger", "Restores 8 hunger"),
+        ("", "譯文"),
+    ],
+)
+def test_legitimate_wording_is_not_reported(source, translated) -> None:
+    assert meaning_conflicts(source, translated) == []
+
+
+def test_long_text_is_checked_in_linear_time() -> None:
+    source = "Costs 5 mana. " * 4000
+    translated = "消耗 5 點魔力。" * 4000
+
+    assert meaning_conflicts(source, translated) == []
+    assert meaning_conflicts(source + "Lasts 8 turns", translated + "持續 4 回合")

@@ -1,0 +1,331 @@
+"""translation_tool/core/meaning_conflicts.py 模組。
+
+用途：不呼叫模型，找出譯文與英文原文**明顯相反或數量不同**的地方（8 點變成 4 點、左側變成右側）。
+
+只回報有把握的衝突：譯文只是少寫數字、改用國字、換算單位或改寫成反面說法時都不算，
+因為回報的項目會被重送或保留原文，誤報的代價比漏報高。回傳空清單不代表譯文正確。
+"""
+
+from __future__ import annotations
+
+import re
+from collections import Counter
+from fractions import Fraction
+
+# 不是內容數字的部分：程式碼、連結目標、手冊巨集、網址、標籤、格式碼、色碼、資源 ID、版本號
+_NOISE = re.compile(
+    r"`[^`]*`|\]\([^)]*\)|\$\([^)]*\)|https?://\S+|</?[^<>\n]{1,80}>"
+    r"|%(?:\d+\$)?[-#+ 0,(]*\d*(?:\.\d+)?[a-zA-Z%]|\{[^{}\n]{0,60}\}"
+    r"|[§&][0-9a-fk-orA-FK-OR]|#[0-9A-Fa-f]{6}\b|\b[a-z0-9_.-]+:[a-z0-9_./-]+|\\n"
+    r"|\bv?\d+(?:\.\d+){2,}\b|(?i:\b(?:version|minecraft|mc|java|forge)\s*v?\d+(?:\.\d+)+)"
+)
+# 前後緊接字母、底線或另一個數字的（AE2、1/4、3-5、Y-64）是名稱、分數或範圍，不比對
+_NUMBER = re.compile(
+    r"(?<![A-Za-z0-9_.,#/\-−–^])(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)"
+    r"(\s+and\s+a\s+half\b|\s*(?:[千萬億京]|百萬|thousand\b|million\b|billion\b)"
+    r"|[kKMGTB](?![A-Za-z]))?(?![\d_^]|[.,/:\-]\d|[A-Za-z]+\d)",
+    re.IGNORECASE,
+)
+_SCALE = {
+    "k": 10**3,
+    "千": 10**3,
+    "thousand": 10**3,
+    "萬": 10**4,
+    "m": 10**6,
+    "百萬": 10**6,
+    "million": 10**6,
+    "億": 10**8,
+    "g": 10**9,
+    "b": 10**9,
+    "billion": 10**9,
+    "t": 10**12,
+    "京": 10**16,
+}
+_ENGLISH_NUMBERS = {
+    word: Fraction(value)
+    for value, word in enumerate(
+        [
+            "zero",
+            "one",
+            "two",
+            "three",
+            "four",
+            "five",
+            "six",
+            "seven",
+            "eight",
+            "nine",
+            "ten",
+            "eleven",
+            "twelve",
+        ]
+    )
+} | {
+    "once": Fraction(1),
+    "single": Fraction(1),
+    "twice": Fraction(2),
+    "double": Fraction(2),
+    "doubles": Fraction(2),
+    "doubled": Fraction(2),
+    "triple": Fraction(3),
+    "half": Fraction(1, 2),
+    "sixteen": Fraction(16),
+    "twenty": Fraction(20),
+    "thirty": Fraction(30),
+    "hundred": Fraction(100),
+}
+_CHINESE_NUMBERS = {c: Fraction(i) for i, c in enumerate("零一二三四五六七八九十")} | {
+    "兩": Fraction(2),
+    "雙": Fraction(2),
+    "半": Fraction(1, 2),
+}
+# 非英文原文，以及會依譯文語言換算的英制單位與溫度：數字本來就會不同
+_NOT_COMPARABLE = re.compile(
+    r"[\u0370-\u1fff\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af]|[àáâãäçèêëìíîïñòóôõöùúûü]"
+    r"|\b(?:feet|foot|ft|mph|miles?|inch(?:es)?|pounds?|lbs?|yards?|ounces?|gallons?"
+    r"|degrees?|graus|fahrenheit)\b|°F",
+    re.IGNORECASE,
+)
+# (原文單位, 譯文單位, 合法的換算倍數)
+_CONVERSIONS = tuple(
+    (re.compile(source, re.IGNORECASE), re.compile(target), frozenset(ratios))
+    for source, target, ratios in (
+        (r"ticks?\b", r"秒|分", (20, 1200)),
+        (
+            r"(?:seconds?|secs?|minutes?|mins?|hours?|days?|\ds)\b",
+            r"秒|分|時|天|日|刻|tick",
+            (20, 24, 60, 1200, 1440, 3600),
+        ),
+        (r"(?:hearts?|health|hp|damage)\b", r"心|生命|血|傷", (2,)),
+        (r"%|\bpercent|\bx\b|\dx\b|times\b", r"倍|%|％|成", (10, 100)),
+        (
+            r"buckets?\b|mb\b|ingots?\b|blocks?\b|stacks?\b|items?\b",
+            r"桶|mB|組|錠|塊",
+            (9, 64, 81, 144, 1000),
+        ),
+    )
+)
+_COMPARISON = re.compile(r"不|以上|以下|超過|低於|高於|至少|未滿")
+
+
+def _strip_noise(text: str) -> str:
+    return _NOISE.sub(" ", text)
+
+
+def _numbers(text: str) -> list[tuple[frozenset[Fraction], int, int]]:
+    """內容數字：``(可能的數值, 起點, 終點)``；``64K`` 同時接受 64 與 64000。"""
+    found = []
+    for match in _NUMBER.finditer(text):
+        value = Fraction(match[1].replace(",", ""))
+        suffix = (match[2] or "").strip().lower()
+        if suffix.endswith("half"):
+            values = {value, value + Fraction(1, 2)}  # 可寫成 7.5 或「7 顆半」
+        elif suffix:
+            values = {value, value * _SCALE[suffix]}
+        else:
+            values = {value}
+        if re.fullmatch(r"\d{1,3}\.\d{3}", match[1]):
+            values.add(value * 1000)  # 有些語言用句點當千分位（15.000）
+        found.append((frozenset(values), match.start(), match.end(1)))
+    return found
+
+
+def _english_number_words(text: str) -> set[Fraction]:
+    words = re.findall(r"[a-z]+", text.lower())
+    return {_ENGLISH_NUMBERS[word] for word in words if word in _ENGLISH_NUMBERS}
+
+
+def _converted(source: str, target: str, wanted: Fraction, actual: Fraction) -> bool:
+    """譯文的數字是原文換單位、換成倍率或換成反面說法得到的。"""
+    if not wanted or not actual:
+        return False
+    ratio = max(wanted / actual, actual / wanted)
+    if any(
+        ratio in ratios and unit.search(source) and target_unit.search(target)
+        for unit, target_unit, ratios in _CONVERSIONS
+    ):
+        return True
+    if "%" in source + target or "倍" in target:
+        relative = {wanted * 100 - 100, 100 - wanted * 100, 100 - wanted}
+        relative |= {1 + wanted / 100, wanted + 1, wanted - 1, wanted + 100}
+        if actual in relative:
+            return True
+    # 「低於 10」寫成「不大於 9」
+    return abs(wanted - actual) == 1 and _COMPARISON.search(target) is not None
+
+
+def _changed_numbers(source: str, target: str) -> str | None:
+    """原文的數字在譯文裡換成了別的數字；只少寫或只多寫都不算。"""
+    wanted, actual = _numbers(source), _numbers(target)
+    if not wanted or not actual:
+        return None
+    in_source = set().union(*(item[0] for item in wanted)) | _english_number_words(
+        source
+    )
+    in_target = set().union(*(item[0] for item in actual)) | {
+        _CHINESE_NUMBERS[c] for c in target if c in _CHINESE_NUMBERS
+    }
+    missing = {max(item[0]) for item in wanted if not item[0] & in_target}
+    extra = {max(item[0]) for item in actual if not item[0] & in_source}
+    lost = {
+        m for m in missing if not any(_converted(source, target, m, x) for x in extra)
+    }
+    new = {
+        x for x in extra if not any(_converted(source, target, m, x) for m in missing)
+    }
+    if not lost or len(lost) != len(new):
+        return None
+    return f"數字不同：原文是 {_listed(lost)}，譯文寫成 {_listed(new)}"
+
+
+def _listed(values: set[Fraction]) -> str:
+    return "、".join(
+        str(int(v)) if v.denominator == 1 else str(float(v)) for v in sorted(values)
+    )
+
+
+_SOURCE_HEALTH = re.compile(
+    r"(?<![\d.,/])(\d+(?:\.\d+)?)\s*(?:extra |full |additional |max |bonus )?"
+    r"(half[- ])?(hearts?|health|hp|hit points?|damage)\b",
+    re.IGNORECASE,
+)
+_TARGET_HEARTS = re.compile(
+    r"(?<![\d.,/])(\d+(?:\.\d+)?)\s*(?:顆|個|格)?\s*(半)?(?:愛心|紅心|心)(?![情智靈臟])"
+)
+
+
+def _changed_hearts(source: str, target: str) -> str | None:
+    """一顆心是兩點生命值：``20 hearts`` 不能寫成「20 點生命值（10 顆心）」。"""
+    points: set[Fraction] = set()
+    has_hearts = False
+    for amount, half, unit in _SOURCE_HEALTH.findall(source):
+        hearts = unit.lower().startswith("heart")
+        has_hearts = has_hearts or hearts
+        points.add(Fraction(amount) * (2 if hearts and not half else 1))
+    if not has_hearts:
+        return None
+    known = {value for item in _numbers(source) for value in item[0]}
+    known |= _english_number_words(source)
+    for match in _TARGET_HEARTS.finditer(target):
+        amount = Fraction(match[1])
+        if amount not in known and amount * (1 if match[2] else 2) not in points:
+            return f"生命值換算不同：原文是 {_listed(points)} 點，譯文寫成 {match[0]}"
+    return None
+
+
+_UNITS = {
+    "秒": (
+        re.compile(r"[\s-]*(?:seconds?|secs?|s)\b", re.IGNORECASE),
+        re.compile(r"\s*秒"),
+    ),
+    "分鐘": (
+        re.compile(r"[\s-]*(?:minutes?|mins?)\b", re.IGNORECASE),
+        re.compile(r"\s*分"),
+    ),
+    "格": (
+        re.compile(r"[\s-]*blocks?\b", re.IGNORECASE),
+        re.compile(r"\s*(?:格|個?方塊)"),
+    ),
+    "%": (re.compile(r"\s*%"), re.compile(r"\s*[%％]")),
+}
+
+
+def _swapped_units(source: str, target: str) -> str | None:
+    """數字都在，但互換了單位（``5 seconds within 3 blocks`` 寫成 3 秒、5 格）。"""
+    wanted, actual = _numbers(source), _numbers(target)
+    if len(wanted) < 2 or Counter(i[0] for i in wanted) != Counter(
+        i[0] for i in actual
+    ):
+        return None
+    swapped = []
+    for name, (source_unit, target_unit) in _UNITS.items():
+        before = sorted(
+            min(v) for v, _, end in wanted if source_unit.match(source, end)
+        )
+        after = sorted(min(v) for v, _, end in actual if target_unit.match(target, end))
+        if len(before) == len(after) and before != after:
+            swapped.append(name)
+    return f"數字的單位互換：{'、'.join(swapped)}" if len(swapped) >= 2 else None
+
+
+_SIDE = r"(?:[- ](?:click|side|hand|mouse|button|slot)\w*| (?:shift|ctrl|alt|arm|leg|foot|panel|wall)\b)"
+# (原文說法, 原文同時出現就不判斷, 譯文出現就不算衝突, 相反的譯文)
+# 只收方向明確的說法。「增加／減少」「高於／低於」常合法改寫成反面（至少＝不低於），不放進來。
+_OPPOSITES = tuple(
+    (
+        re.compile(said, re.IGNORECASE),
+        re.compile(unless, re.IGNORECASE),
+        re.compile(correct),
+        re.compile(opposite),
+    )
+    for said, unless, correct, opposite in (
+        (rf"\bleft{_SIDE}|\bto the left\b", r"\bright\b", "左", "右"),
+        (rf"\bright{_SIDE}|\bto the right\b", r"\bleft\b", "右", "左"),
+        (r"\bnorth\b", r"south", "北", "南"),
+        (r"\bsouth\b", r"north", "南", "北"),
+        (r"\beast\b", r"west", "東", "西(?!瓜)"),
+        (r"\bwest\b", r"east", "西", "東(?!西)"),
+        (
+            r"\bslow(?:s|ed|er|ing|down)?\b|\bslowness\b",
+            r"fast|speed|quick|accelerat|haste|swift|\bnot\b|n't|\bno\b|without|immun|resist|prevent|remov",
+            "慢|緩|減|遲|降低|凍|冷|延|拖",
+            "加速|加快|變快|更快|迅捷",
+        ),
+        (
+            r"\b(?:accelerat\w+|speeds? up|speeding up|faster|hasten\w*)\b",
+            r"slow|reduc|decreas|less|decelerat|\bnot\b|n't|\bno\b|without|prevent",
+            "快|加速|高速|提高|提升|增|催|迅",
+            "減速|變慢|更慢|緩速|減緩|減慢",
+        ),
+        (
+            r"\benabled\b",
+            r"disabl|\boff\b|\bnot\b|n't|\bno\b|unless|toggle|prevent|without|stop|only|when|if\b",
+            "啟|開|允許|能|可|顯示|支援|勾選|激活|生效|作用",
+            "停用|禁用|關閉",
+        ),
+        (
+            r"\bdisabled\b",
+            r"enabl|\bon\b|\bnot\b|n't|\bno\b|unless|toggle|allow|re-|only|when|if\b",
+            "停|禁|關|不|無|未|失效|取消|解除|移除|隱藏|略過|防止|阻止|沒",
+            "啟用|開啟",
+        ),
+        (
+            r"\b(?:max|maximum)\b",
+            r"\b(?:min|minimum|least)\b",
+            "最大|最高|上限|最多|最長|最遠|極限|至多|滿|最深|最快|最強|頂|極",
+            "最小|最低|下限|最少|至少",
+        ),
+        (
+            r"\bminimum\b",
+            r"\b(?:max|maximum|most)\b",
+            "最小|最低|下限|最少|至少|最短|最近|起碼|極小|門檻|最淺|最慢|最早",
+            "最大|最高|上限|最多|至多",
+        ),
+    )
+)
+
+
+def _opposite_direction(source: str, target: str) -> str | None:
+    """原文只說一個方向，譯文只出現相反的方向。"""
+    for said, unless, correct, opposite in _OPPOSITES:
+        found = opposite.search(target)
+        if found is None or unless.search(source):
+            continue
+        original = said.search(source)
+        if original is not None and not correct.search(opposite.sub("", target)):
+            return f"方向相反：原文是 {original[0].strip()}，譯文寫成「{found[0]}」"
+    return None
+
+
+def meaning_conflicts(source: str, translated: str) -> list[str]:
+    """譯文與英文原文有把握的數字、單位或方向衝突；沒有則回傳空清單。"""
+    if not source or not translated or source == translated:
+        return []
+    has_digits = any(c.isdigit() for c in source) and any(
+        c.isdigit() for c in translated
+    )
+    clean_source, clean_target = _strip_noise(source), _strip_noise(translated)
+    checks = [_opposite_direction]
+    if has_digits and not _NOT_COMPARABLE.search(clean_source):
+        checks += [_changed_numbers, _changed_hearts, _swapped_units]
+    return [found for check in checks if (found := check(clean_source, clean_target))]

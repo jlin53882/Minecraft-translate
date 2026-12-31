@@ -156,13 +156,20 @@ def split_db_hits(
         items,
         ctx.root,
         is_translated=value_fully_translated,
-        is_valid_hit=lambda item, text: not cache_quality_issues(item, text),
+        is_valid_hit=lambda item, text: (
+            not cache_quality_issues(item, text, check_meaning=False)
+        ),
     )
     stats = ctx.resolver.stats
     log_info(
         f"📚 預翻譯資料庫命中 {len(hits)} 筆"
         f"（目標版本 {stats.hit_target}　跨版本沿用 {stats.hit_cross}）"
     )
+    if stats.meaning_conflict:
+        log_info(
+            f"🔎 未審核的 AI 譯文與原文的數字或方向衝突：{stats.meaning_conflict} 筆"
+            "（不沿用，改走快取／AI）"
+        )
     if stats.en_mismatch:
         log_info(
             f"🔎 資料庫有相同鍵值但原文不同：{stats.en_mismatch} 筆（改走快取／AI）"
