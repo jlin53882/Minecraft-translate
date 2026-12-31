@@ -21,7 +21,7 @@ from translation_tool.translation_db.pack_pipeline import (
     run_pack_pipeline,
 )
 from translation_tool.translation_db.pack_sources import scan_pack_sources
-from translation_tool.translation_db.repository import TranslationDB
+from translation_tool.translation_db.repository import TranslationDB, WriteBackItem
 from translation_tool.utils.cancellation import TaskCancelled, cancel_scope
 
 VERSION = "1.21.1"
@@ -170,6 +170,41 @@ def test_text_already_written_by_another_file_is_counted_as_superseded(
     group = _only_group(report)
     assert group["category"] == "source_missing"
     assert (group["entries"], group["superseded"]) == (1, 1)
+
+
+@pytest.mark.parametrize("trusted", [False, True])
+def test_conflicting_ai_translation_is_held_back(pack, db, tmp_path, trusted):
+    chapter = pack / "config/ftbquests/quests/chapters/one.snbt"
+    chapter.write_text(
+        '{id:"one",title:"Restores 8 hunger",subtitle:"Eat it"}', encoding="utf-8"
+    )
+    items = scan_pack_sources(pack, VERSION).items
+    db.ingest(VERSION, items)
+    texts = {"Restores 8 hunger": "恢復 4 點飢餓值", "Eat it": "吃掉它"}
+    db.write_back(
+        VERSION,
+        [
+            WriteBackItem(i.kind, i.mod_id, i.key, i.en_us, texts[i.en_us])
+            for i in items
+            if i.en_us in texts
+        ],
+    )
+    if trusted:
+        ((entry_id, zh_tw),) = db._conn.execute(
+            "SELECT entry_id, zh_tw FROM effective WHERE zh_tw LIKE '%4%'"
+        ).fetchall()
+        db.review_manual(entry_id, expected_zh_tw=zh_tw, actor="測試")
+
+    report = export_pack_overlay(db, pack, VERSION, tmp_path / "out")
+
+    text = (tmp_path / "out/config/ftbquests/quests/chapters/one.snbt").read_text(
+        encoding="utf-8"
+    )
+    assert report.status == "complete" and "吃掉它" in text
+    assert ("恢復 4 點飢餓值" in text) is trusted
+    assert ("Restores 8 hunger" in text) is not trusted
+    assert len(report.held_back) == (0 if trusted else 1)
+    assert report.as_dict()["held_back"] == report.held_back
 
 
 def test_component_json_field_stays_untranslated_and_is_listed(pack, db, tmp_path):

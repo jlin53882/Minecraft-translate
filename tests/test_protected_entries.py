@@ -262,6 +262,32 @@ def test_priority_change_cannot_swap_the_protected_translation(
     ]
 
 
+def test_write_back_skips_a_conflicting_protected_translation(tmp_path, mode):
+    """重翻結果不換掉清單條目，也不讓同一批的其他條目寫不進去。"""
+    path = tmp_path / "conflict.db"
+    wrong, source = "加速附近的生物", "Slows nearby mobs"
+    db = TranslationDB(path)
+    db.ingest(VERSION, [ScanItem(KIND_LANG, "m", "k", source, wrong, source=SRC_AI)])
+    entry_id = db._conn.execute("SELECT id FROM entry").fetchone()[0]
+    db.close()
+    _list_entries(path, mode, entry_id)
+    db = TranslationDB(path)
+
+    db.write_back(
+        VERSION,
+        [
+            WriteBackItem(KIND_LANG, "m", "k", source, "減慢附近的生物"),
+            WriteBackItem(KIND_LANG, "m", "other", "Iron Gear", "鐵齒輪"),
+        ],
+    )
+
+    assert {row[1]: row[4] for row in db.load_mod("m")} == {
+        "k": wrong,
+        "other": "鐵齒輪",
+    }
+    db.close()
+
+
 def test_other_entries_and_identical_rescans_still_work(db):
     _scan(db, [("a", "鐵齒輪"), ("b", "鐵輪"), ("c", "鐵齒輪")])
     db.save_manual(_rows(db)["b"].id, "鐵製齒輪", propagate=False)

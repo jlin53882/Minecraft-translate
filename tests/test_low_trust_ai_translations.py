@@ -18,11 +18,13 @@ from translation_tool.translation_db import (
     DbSettings,
     ScanItem,
     TranslationDB,
+    WriteBackItem,
 )
 from translation_tool.translation_db.resolver import TranslationResolver
 from translation_tool.translation_db.schema import (
     SAME_TEXT_CHECKER,
     SRC_AI,
+    SRC_AI_REPAIR,
     SRC_JAR_TW,
 )
 
@@ -113,15 +115,71 @@ def _review(flow: Flow, key: str) -> None:
     db.close()
 
 
+@pytest.mark.parametrize("source", [SRC_AI, SRC_AI_REPAIR])
 @pytest.mark.parametrize("version", [VERSION, "1.20.1"])
-def test_conflicting_unreviewed_ai_translation_is_translated_again(flow, version):
-    flow.seed(("foo", "k.slow", SLOW, SLOW_WRONG, SRC_AI), version=version)
+def test_conflicting_unreviewed_ai_translation_is_translated_again(
+    flow, version, source
+):
+    flow.seed(("foo", "k.slow", SLOW, SLOW_WRONG, source), version=version)
 
     assert flow.run({"k.slow": SLOW})["k.slow"] == SLOW_RIGHT
     assert flow.sent == [SLOW]
     # 相同輸入重跑：用快取，不再送出
     assert flow.run({"k.slow": SLOW})["k.slow"] == SLOW_RIGHT
     assert flow.sent == []
+
+
+@pytest.mark.parametrize("source", [SRC_AI, SRC_AI_REPAIR])
+def test_retranslation_replaces_the_conflicting_one_and_keeps_its_history(flow, source):
+    flow.seed(("foo", "k.slow", SLOW, SLOW_WRONG, source))
+
+    flow.run({"k.slow": SLOW})
+
+    assert flow.stored("k.slow") == SLOW_RIGHT
+    flow.cache.clear()
+    assert flow.run({"k.slow": SLOW})["k.slow"] == SLOW_RIGHT
+    assert flow.sent == []  # 不必每次重送
+    db = TranslationDB(flow.db_path)
+    assert db._conn.execute(
+        "SELECT action, old_zh_tw, new_zh_tw, source_id FROM history"
+    ).fetchall() == [("ai_retranslate", SLOW_WRONG, SLOW_RIGHT, SRC_AI_REPAIR)]
+    db.close()
+
+
+def test_write_back_never_replaces_a_trusted_or_consistent_translation(tmp_path):
+    db = TranslationDB(tmp_path / "t.db")
+    kept = {
+        "jar": (SLOW_WRONG, SRC_JAR_TW),
+        "ai": ("讓附近的怪物變慢", SRC_AI),
+        "still_wrong": (SLOW_WRONG, SRC_AI),
+    }
+    db.ingest(
+        VERSION,
+        [
+            ScanItem(KIND_LANG, "foo", key, SLOW, zh, source=source)
+            for key, (zh, source) in kept.items()
+        ],
+    )
+
+    db.write_back(
+        VERSION,
+        [
+            WriteBackItem(
+                KIND_LANG,
+                "foo",
+                key,
+                SLOW,
+                "加快生物" if key == "still_wrong" else SLOW_RIGHT,
+            )
+            for key in kept
+        ],
+    )
+
+    assert {row[1]: row[4] for row in db.load_mod("foo")} == {
+        key: zh for key, (zh, _source) in kept.items()
+    }
+    assert db._conn.execute("SELECT COUNT(*) FROM history").fetchone() == (0,)
+    db.close()
 
 
 def test_consistent_unreviewed_ai_translation_is_still_reused(flow):
@@ -290,10 +348,11 @@ def test_whole_sentence_from_a_trusted_source_is_not_rejected(flag):
     assert cache_quality_issues({**item, flag: True}, SLOW_WRONG) == []
 
 
-@pytest.mark.parametrize("trusted", ["", "reviewed_ai", "jar"])
+@pytest.mark.parametrize("trusted", ["", "ai_repair", "reviewed_ai", "jar"])
 def test_cross_version_copy_follows_the_same_rule(flow, trusted):
     """未審核且衝突的譯文不複製到新版本，預覽、候選與實際一致；已審核的照常複製且之後仍可信。"""
-    source = SRC_JAR_TW if trusted == "jar" else SRC_AI
+    source = {"jar": SRC_JAR_TW, "ai_repair": SRC_AI_REPAIR}.get(trusted, SRC_AI)
+    trusted = "" if trusted == "ai_repair" else trusted
     flow.seed(("foo", "k.slow", SLOW, SLOW_WRONG, source), version="1.20.1")
     flow.seed(("foo", "k.good", "Good", "良好", SRC_AI), version="1.20.1")
     if trusted == "reviewed_ai":

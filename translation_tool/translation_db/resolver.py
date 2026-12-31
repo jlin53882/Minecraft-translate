@@ -29,7 +29,7 @@ from translation_tool.translation_db.identity import (
 )
 from translation_tool.translation_db.models import WriteBackItem, WriteBackStats
 from translation_tool.translation_db.repository import TranslationDB
-from translation_tool.translation_db.schema import SRC_AI
+from translation_tool.translation_db.schema import AI_SOURCES
 
 _VER = re.compile(r"\d+(?:\.\d+)+")
 
@@ -234,11 +234,11 @@ class TranslationResolver:
         人工、模組自帶、匯入與已審核的譯文一律可信，不檢查；同模組有相同原文、相同譯文的已審核
         條目時也可信。多數譯文沒有衝突，只有真的衝突時才另外查審核狀態。
         """
-        if hit.source != SRC_AI:
+        if hit.source not in AI_SOURCES:
             return []
         issues = meaning_conflicts(en_us, hit.zh_tw)
         if not issues or self.db.ai_translation_reviewed(
-            kind, mod_id, key, hit.mc_version, hit.original
+            kind, mod_id, key, hit.mc_version, hit.original, hit.source
         ):
             return []
         if self.db.has_reviewed_twin(mod_id, hit.original, hit.zh_tw):

@@ -186,6 +186,8 @@ class PackOutputReport:
     conflicts: list[str] = field(default_factory=list)
     stale_sources: list[str] = field(default_factory=list)
     unapplied: list[str] = field(default_factory=list)
+    # 未審核的 AI 譯文數字或方向與原文衝突，維持原文的條目（``來源檔:鍵``）
+    held_back: list[str] = field(default_factory=list)
     # 以下只在部分輸出模式使用
     skipped_groups: list[SkippedOutputGroup] = field(default_factory=list)
     untranslated_fields: list[str] = field(default_factory=list)
@@ -232,6 +234,7 @@ class PackOutputReport:
             "managed_removed": self.managed_removed,
             "managed_untouched": list(self.managed_untouched),
             "managed_deleted": list(self.managed_deleted),
+            "held_back": list(self.held_back),
             "unsupported": list(self.unsupported),
             "conflicts": list(self.conflicts),
             "stale_sources": list(self.stale_sources),
@@ -410,6 +413,7 @@ def _export_from_view(
             if item.kind in selected_kinds or item.origin.source_kind in selected_kinds
         ]
     report.entries_considered = len(items)
+    items = _hold_back_conflicts(db, items, report, progress)
     report.has_deployment_records = bool(pack.managed)
     _note(progress, f"📋 overlay 規劃：候選 {len(items):,} 筆")
     if allow_partial:
@@ -878,6 +882,30 @@ def _format_all_skipped(report: PackOutputReport) -> str:
         f"沒有可發布的內容，未產生 overlay；略過 {len(report.skipped_groups):,} 個目標檔"
         f"、{len(report.untranslated_fields):,} 個欄位維持原文：{details}"
     )
+
+
+def _hold_back_conflicts(
+    db: TranslationDB,
+    items: list[EffectivePackTranslation],
+    report: PackOutputReport,
+    progress: Callable[[str], None] | None,
+) -> list[EffectivePackTranslation]:
+    """未審核的 AI 譯文數字或方向與原文衝突時不輸出，該欄位維持原文並列入報告。"""
+    kept = []
+    for item in items:
+        if item.source is not None and db.is_untrusted_conflict(
+            item.mod_id, item.source, item.review_status, item.en_us, item.zh_tw
+        ):
+            report.held_back.append(f"{item.origin.source_path}:{item.key}")
+        else:
+            kept.append(item)
+    if report.held_back:
+        _note(
+            progress,
+            f"⚠️ {len(report.held_back):,} 筆未審核的 AI 譯文數字或方向與原文不符，"
+            "維持原文；請到條目校對確認或重新翻譯",
+        )
+    return kept
 
 
 def _make_plan(
@@ -2112,6 +2140,7 @@ def _write_output_ownership_marker(
                     "sha256": report.provided_sha256,
                 },
                 "manual_kept": report.manual_kept,
+                "held_back": report.held_back,
                 "managed_deleted": report.managed_deleted,
                 "skipped_groups": [group.as_dict() for group in report.skipped_groups],
                 "untranslated_fields": report.untranslated_fields,
