@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from translation_tool.core.format_diagnostics import analyze_format_diagnostics
-from translation_tool.core.provider_prompts import build_batch_prompt
+from translation_tool.core.official_locale import build_translation_prompt
 from translation_tool.core.text_component import (
     component_texts,
     looks_like_component,
@@ -117,15 +117,12 @@ def test_fragments_of_one_component_are_shown_as_a_sentence():
     assert split_sentence_section(items[3:4] + items[5:]) == ""
 
 
-@pytest.mark.parametrize("provider", [None, "gemini", "chatgpt"])
-def test_every_prompt_strategy_includes_the_whole_sentence(provider):
+def test_the_prompt_includes_the_whole_sentence():
     prompt = get_default("lm_translator.patchouli_system_prompt")
     items = [_fragment("text", "Click "), _fragment("extra[0].text", "here")]
 
     def build(batch, ids):
-        return build_batch_prompt(
-            prompt, batch, provider=provider, profile="ftb", item_ids=ids
-        )
+        return build_translation_prompt(prompt, batch, profile="ftb", item_ids=ids)
 
     assert "- id 7、9：Click ｜here" in build(items, ["7", "9"])
     assert "片段】" not in build(items[:1], ["7"])
