@@ -207,6 +207,53 @@ def test_conflicting_ai_translation_is_held_back(pack, db, tmp_path, trusted):
     assert report.as_dict()["held_back"] == report.held_back
 
 
+@pytest.mark.parametrize("other_text", ["其他", None])
+@pytest.mark.parametrize(
+    ("folder", "source", "target"),
+    [
+        ("kubejs/assets/fresh/lang", "en_us.json", "zh_tw.json"),
+        ("config/ftbquests/quests/lang", "en_us.snbt", "zh_tw.snbt"),
+    ],
+)
+def test_held_back_text_already_in_the_pack(
+    db, tmp_path, folder, source, target, other_text
+):
+    """模組包既有檔案裡完全相同的錯譯一併換回原文；沒輸出該檔時要說明還留著。"""
+    root = tmp_path / "pack"
+    lang = root / folder
+    lang.mkdir(parents=True)
+    texts = {"quest.1.title": "Slows nearby mobs", "quest.2.title": "Other"}
+    (lang / source).write_text(json.dumps(texts), encoding="utf-8")
+    items = scan_pack_sources(root, VERSION).items
+    db.ingest(VERSION, items)
+    zh = {"Slows nearby mobs": "加速附近的生物", "Other": other_text}
+    db.write_back(
+        VERSION,
+        [
+            WriteBackItem(i.kind, i.mod_id, i.key, i.en_us, zh[i.en_us])
+            for i in items
+            if zh.get(i.en_us)
+        ],
+    )
+    old = json.dumps(
+        {"quest.1.title": "加速附近的生物", "quest.2.title": "舊的"}, ensure_ascii=False
+    )
+    (lang / target).write_text(old, encoding="utf-8")
+
+    report = export_pack_overlay(db, root, VERSION, tmp_path / "out")
+
+    assert len(report.held_back) == 1
+    output = tmp_path / "out" / folder / target
+    if other_text is None:
+        assert report.held_back_left == [f"{folder}/{target}:quest.1.title"]
+        assert not output.exists()
+        return
+    text = output.read_text(encoding="utf-8")
+    assert report.held_back_left == []
+    assert "加速附近的生物" not in text and "其他" in text
+    assert (lang / target).read_text(encoding="utf-8") == old
+
+
 def test_component_json_field_stays_untranslated_and_is_listed(pack, db, tmp_path):
     chapter = pack / "config/ftbquests/quests/chapters/one.snbt"
     chapter.write_text(

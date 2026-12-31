@@ -188,6 +188,8 @@ class PackOutputReport:
     unapplied: list[str] = field(default_factory=list)
     # 未審核的 AI 譯文數字或方向與原文衝突，維持原文的條目（``來源檔:鍵``）
     held_back: list[str] = field(default_factory=list)
+    # 上面的條目中，錯的舊譯文還留在模組包既有檔案、而這次沒有輸出該檔的
+    held_back_left: list[str] = field(default_factory=list)
     # 以下只在部分輸出模式使用
     skipped_groups: list[SkippedOutputGroup] = field(default_factory=list)
     untranslated_fields: list[str] = field(default_factory=list)
@@ -235,6 +237,7 @@ class PackOutputReport:
             "managed_untouched": list(self.managed_untouched),
             "managed_deleted": list(self.managed_deleted),
             "held_back": list(self.held_back),
+            "held_back_left": list(self.held_back_left),
             "unsupported": list(self.unsupported),
             "conflicts": list(self.conflicts),
             "stale_sources": list(self.stale_sources),
@@ -414,7 +417,7 @@ def _export_from_view(
         ]
     report.entries_considered = len(items)
     candidates = items  # 擋下的條目不寫入，但部署紀錄仍要知道這次考慮過它們
-    items = _hold_back_conflicts(db, items, report, progress)
+    items, held = _hold_back_conflicts(db, items, report, progress)
     report.has_deployment_records = bool(pack.managed)
     _note(progress, f"📋 overlay 規劃：候選 {len(items):,} 筆")
     if allow_partial:
@@ -456,6 +459,7 @@ def _export_from_view(
     try:
         _note(progress, "✍️ 寫入暫存輸出")
         report.entries_applied = _write_plan(pack, stage, plans, report)
+        _clear_held_values(pack, stage, held, report, progress)
         if not report.ok:
             raise PackOutputError(_format_report_error(report))
         raise_if_cancelled()
@@ -890,23 +894,120 @@ def _hold_back_conflicts(
     items: list[EffectivePackTranslation],
     report: PackOutputReport,
     progress: Callable[[str], None] | None,
-) -> list[EffectivePackTranslation]:
-    """未審核的 AI 譯文數字或方向與原文衝突時不輸出，該欄位維持原文並列入報告。"""
-    kept = []
+) -> tuple[list[EffectivePackTranslation], list[EffectivePackTranslation]]:
+    """分出數字或方向與原文衝突的未審核 AI 譯文：不輸出，並列入報告。"""
+    kept, held = [], []
     for item in items:
         if item.source is not None and db.is_untrusted_conflict(
             item.mod_id, item.source, item.review_status, item.en_us, item.zh_tw
         ):
             report.held_back.append(f"{item.origin.source_path}:{item.key}")
+            held.append(item)
         else:
             kept.append(item)
     if report.held_back:
         _note(
             progress,
             f"⚠️ {len(report.held_back):,} 筆未審核的 AI 譯文數字或方向與原文不符，"
-            "維持原文；請到條目校對確認或重新翻譯",
+            "不寫入輸出；請到條目校對確認或重新翻譯",
         )
-    return kept
+    return kept, held
+
+
+def _clear_held_values(
+    pack: _PackView,
+    stage: Path,
+    held: list[EffectivePackTranslation],
+    report: PackOutputReport,
+    progress: Callable[[str], None] | None,
+) -> None:
+    """語系檔以模組包既有內容為基底，擋下的譯文可能早就在裡面：完全相同的才換回原文。
+
+    值不同的可能是人工改過，保留。這次沒有輸出的檔案不動，只列出來。
+    """
+    groups: dict[tuple[str, str], list[EffectivePackTranslation]] = defaultdict(list)
+    for item in held:
+        origin = item.origin
+        if _is_kubejs_json_origin(origin):
+            relative = f"kubejs/{_kubejs_lang_target(origin.source_path)}"
+        elif origin.source_kind == KIND_FTB_QUEST_LANG:
+            target = _ftb_lang_target(origin.source_path)
+            relative = f"config/ftbquests/quests/{target}"
+        else:
+            continue
+        groups[relative, origin.source_path].append(item)
+    for (relative, source_path), items in groups.items():
+        staged = stage / relative
+        existing = (
+            pack.kubejs_file(relative.removeprefix("kubejs/"))
+            if relative.startswith("kubejs/")
+            else safe_pack_path(pack.root, relative)
+        )
+        base = staged if staged.is_file() else existing
+        if not base.is_file():
+            continue
+        with tempfile.TemporaryDirectory(prefix="pack-output-held-") as temp:
+            # 沒有輸出的檔案只在暫存複本上比對
+            trial = Path(temp) / base.name
+            shutil.copy2(base, trial)
+            if relative.startswith("kubejs/"):
+                cleared = _clear_json_values(trial, items)
+            else:
+                source = safe_pack_path(
+                    pack.root / "config" / "ftbquests" / "quests", source_path
+                )
+                cleared = _clear_ftb_values(source, trial, items)
+            if cleared and base == staged:
+                shutil.copy2(trial, staged)
+        if base != staged:
+            report.held_back_left.extend(f"{relative}:{key}" for key in cleared)
+    if report.held_back_left:
+        _note(
+            progress,
+            f"⚠️ 其中 {len(report.held_back_left):,} 筆錯的舊譯文還在模組包既有的檔案裡，"
+            "這次沒有輸出那些檔案，遊戲仍會顯示："
+            + "、".join(report.held_back_left[:5]),
+        )
+
+
+def _clear_json_values(path: Path, items: list[EffectivePackTranslation]) -> list[str]:
+    """拿掉語系 JSON 裡與擋下的譯文相同的鍵，遊戲改顯示原文；回傳改動的鍵。"""
+    values = _read_json_object(path)
+    cleared = [
+        key for item in items if values.get(key := _lang_key(item.key)) == item.zh_tw
+    ]
+    for key in cleared:
+        values.pop(key, None)
+    if cleared:
+        path.write_text(
+            json.dumps(values, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+    return cleared
+
+
+def _clear_ftb_values(
+    source: Path, path: Path, items: list[EffectivePackTranslation]
+) -> list[str]:
+    """把任務語系檔裡與擋下的譯文相同的值換回原文；回傳改動的鍵。"""
+    keys = {
+        key: item
+        for item in items
+        if (key := _ftb_lang_update_key(item.origin.selector)) is not None
+    }
+    probe = path.with_name(f"probe-{path.name}")
+    shutil.copy2(path, probe)
+    _changed, _candidates, details = patch_lang_snbt_file(
+        str(source),
+        str(probe),
+        {key: _plan_value(item) for key, item in keys.items()},
+        return_details=True,
+    )
+    cleared = list(details["unchanged_keys"])
+    if cleared:
+        patch_lang_snbt_file(
+            str(source), str(path), {key: keys[key].en_us for key in cleared}
+        )
+    return cleared
 
 
 def _make_plan(
@@ -2151,6 +2252,7 @@ def _write_output_ownership_marker(
                 },
                 "manual_kept": report.manual_kept,
                 "held_back": report.held_back,
+                "held_back_left": report.held_back_left,
                 "managed_deleted": report.managed_deleted,
                 "skipped_groups": [group.as_dict() for group in report.skipped_groups],
                 "untranslated_fields": report.untranslated_fields,

@@ -57,6 +57,28 @@ def test_clear_conflicts_are_reported(source, translated, found) -> None:
     [
         # 寫法不同、數值相同
         ("Holds 10,000 mB", "容納 1 萬 mB"),
+        # 量級由範圍或列舉共用
+        ("Stores 10k-50k RF", "儲存 1～5 萬 RF"),
+        ("Uses 100k-200k RF", "消耗 10 到 20 萬 RF"),
+        ("Stores 10k/20k/40k FE", "儲存 1、2、4 萬 FE"),
+        ("Stores 1000B FE", "儲存 1 萬億 FE"),
+        # 範圍的兩端一起換算或改寫
+        ("Reduces cost by 10-30%", "花費降為 70～90%"),
+        ("Increases speed by 50-75%", "速度提升為 1.5～1.75 倍"),
+        ("Drops 1-2 stacks of stone", "掉落 64～128 個石頭"),
+        ("Slots 0-8 are the hotbar", "第 1～9 格是快捷欄"),
+        # 啟用「略過」、停用後改寫成啟用防護
+        ("Enable to skip the intro", "設為 true 會關閉片頭"),
+        ("Enable this to remove vanilla recipes", "此選項會停用原版配方"),
+        ("Disables all sounds", "開啟靜音模式"),
+        ("Disables fall damage", "啟用摔落保護"),
+        ("Disables whitelist mode", "啟用黑名單模式"),
+        ("Disables ender pearls", "啟用時封鎖終界珍珠"),
+        # 同一句另有百分比
+        ("0.25 chance to drop, 10% with luck", "25% 機率掉落，幸運時 10%"),
+        ("Heals 10% max health, up to 8", "恢復 10% 最大生命值，最多 4 顆心"),
+        ("Radius of 2 chunks", "半徑 2 格區塊"),
+        ("Tier 2 blocks chunk loading", "等級 2 區塊載入會被阻擋"),
         ("Stores 2.1 Billion", "儲存 21 億"),
         ("64K Storage", "64K 儲存元件"),
         ("Needs two gears and 4 rods", "需要 2 個齒輪和四根桿子"),

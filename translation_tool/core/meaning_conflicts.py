@@ -231,6 +231,15 @@ def _allowed_ratios(source: str, target: str) -> frozenset[int]:
     )
 
 
+_HEALTH_WORD = re.compile(r"\b(?:health|hp|hit ?points?|damage)\b", re.IGNORECASE)
+
+
+def _has_number(text: str, value: Fraction, after: str) -> bool:
+    """文字裡有這個數字，而且後面緊接 ``after``。"""
+    number = re.escape(_shown(value))
+    return re.search(rf"(?<![\d.]){number}(?![.,]?\d){after}", text) is not None
+
+
 def _converted(
     source: str,
     target: str,
@@ -241,6 +250,20 @@ def _converted(
     """譯文的數字是原文換單位、換成倍率或換成反面說法得到的。"""
     if not wanted or not actual:
         return False
+    # 0.25 寫成 25%；同一句另有百分比（幸運時 10%）也算換算
+    if (
+        wanted <= 1
+        and actual == wanted * 100
+        and _has_number(target, actual, r"\s?[%％]")
+        and not _has_number(source, wanted, r"\s?%")
+    ):
+        return True
+    if (
+        wanted == actual * 2
+        and _HEALTH_WORD.search(source)
+        and _has_number(target, actual, r"\s?[顆個格]?\s?[愛紅]?心")
+    ):
+        return True
     if max(wanted / actual, actual / wanted) in ratios:
         return True
     if (
@@ -376,9 +399,9 @@ _SCALE_AFTER = re.compile(
 
 
 def _changed_range(source: str, target: str) -> str | None:
-    """兩邊各只有一個範圍，端點卻不同（``3-5`` 寫成 3～8）。
+    """兩邊各只有一個範圍，只有一個端點不同（``3-5`` 寫成 3～8）。
 
-    範圍後面帶量級（``1-2M``、100～200 萬）時，量級可能由兩端共用，不判斷。
+    兩個端點都不同時多半是換算或改寫（降低 10-30%＝降為 70～90%），不判斷。範圍後面帶量級（``1-2M``、100～200 萬）時，量級可能由兩端共用，不判斷。
     """
     if any(
         _SCALE_AFTER.match(text, found.end())
@@ -390,7 +413,9 @@ def _changed_range(source: str, target: str) -> str | None:
     if any(len(found) != 1 for found in ranges):
         return None
     before, after = (tuple(map(Fraction, found[0])) for found in ranges)
-    if before[0] >= before[1] or after[0] >= after[1] or before == after:
+    if before[0] >= before[1] or after[0] >= after[1]:
+        return None
+    if (before[0] == after[0]) == (before[1] == after[1]):
         return None
     if set(after) <= _mentioned(source) or set(before) <= _mentioned(target):
         return None
@@ -406,12 +431,24 @@ def _changed_range(source: str, target: str) -> str | None:
 
 _SCALED = re.compile(
     r"(?<![A-Za-z0-9_.,#/\-–^])(\d{1,12}(?:,\d{3}){0,5}(?:\.\d{1,6})?)\s{0,3}"
-    r"(億|萬|百萬|(?i:million|billion|thousand)\b|[kKMGB](?![A-Za-z]))"
+    r"(億|萬(?!億)|百萬|(?i:million|billion|thousand)\b|[kKMGB](?![A-Za-z]))"
 )  # 小寫 m、g、b 可能是分鐘、公克或位元，不當成量級
 
 
+_LIST_MARK = r"\s?(?:[-–—~～/、,，或到至和]|\b(?:to|or|and)\b)\s?"
+_SHARED_SCALE = re.compile(
+    rf"\d{_LIST_MARK}\d[\d.,]{{0,20}}\s?(?:[億萬kKMGB]|百萬|(?i:million|billion|thousand)\b)"
+    rf"|\d\s?(?:[億萬kKMGB]|百萬|(?i:million|billion|thousand)){_LIST_MARK}\d"
+)
+
+
 def _changed_scale(source: str, target: str) -> str | None:
-    """兩邊各只有一個帶量級的數字，量級卻不同（``5M`` 寫成 5 萬）。"""
+    """兩邊各只有一個帶量級的數字，量級卻不同（``5M`` 寫成 5 萬）。
+
+    量級由範圍或列舉的多個數字共用時（10k-50k、1～5 萬）不判斷。
+    """
+    if _SHARED_SCALE.search(source) or _SHARED_SCALE.search(target):
+        return None
     found = [
         [
             Fraction(number.replace(",", "")) * _SCALE[unit.lower()]
@@ -440,7 +477,7 @@ _SAME_KIND_UNITS = tuple(
         ("時間", "分鐘", r"\s?-?(?:minutes?|mins?)\b", r"\s?分鐘"),
         ("時間", "小時", r"\s?-?hours?\b", r"\s?個?小時"),
         ("距離", "區塊", r"\s?-?chunks?\b", r"\s?個?區塊"),
-        ("距離", "格", r"\s?-?blocks?\b", r"\s?(?:格|個?方塊)"),
+        ("距離", "格", r"\s?-?blocks?\b(?!\s+chunk)", r"\s?(?:格(?!區塊)|個?方塊)"),
     )
 )
 
@@ -509,14 +546,20 @@ _OPPOSITES = tuple(
         # 開頭就是動作的設定說明（Enables …／Disables …）
         (
             r"^\W{0,9}(?:enables?|turns? on)\b",
-            r"\bdisabl|turn(?:s|ed)? off|\bnot\b|n't|\bno\b|unless|toggle|clos|shut|lock|hid|stop|when|while|if\b",
+            (
+                r"\bdisabl|turn(?:s|ed)? off|\bnot\b|n't|\bno\b|unless|toggle|clos|shut|lock|hid|stop|when|while|if\b"
+                r"|\bto\b|remov|skip|suppress|ignor|bypass|mut(?:e|ing)|silen|blacklist|peace|hardcore"
+            ),
             "啟|開|允許|能|可|顯示|讓|使|支援|勾選|激活|生效|不|別|勿|免|無|防止|阻止|取消",
             "停用|禁用|關閉",
         ),
         (
             r"^\W{0,9}(?:disables?|turns? off)\b",
             r"\benabl|turn(?:s|ed)? on|\bnot\b|n't|\bno\b|unless|toggle|open|when|while|if\b",
-            "停|禁|關|不|無|未|取消|解除|移除|隱藏|略過|防止|阻止|沒|廢|免|失效|失去|消失|別|勿",
+            (
+                "停|禁|關|不|無|未|取消|解除|移除|隱藏|略過|防止|阻止|沒|廢|免|失效|失去|消失|別|勿"
+                "|靜|抑制|封鎖|屏蔽|保護|防護|保險|癱瘓|黑名單|和平|穿透|穩定|後|時|會"
+            ),
             "啟用|開啟",
         ),
         (
