@@ -18,6 +18,8 @@ import ftb_snbt_lib as snbt
 from ftb_snbt_lib.tag import Compound  # 避免跟 typing.List 混淆
 from ftb_snbt_lib.tag import List as SnbtList
 
+from translation_tool.core.text_component import replace_component_texts
+
 from .ftbquests_json5 import JSON5_SUFFIX, read_json5_lang, write_json5_lang
 from .ftbquests_snbt_extractor import (
     merge_translated_lines,
@@ -182,6 +184,19 @@ def patch_lang_snbt_file(
     return changed, candidates, details
 
 
+def _fill_component(
+    field_value: Any, slot_index: int | None, texts: dict[str, str]
+) -> str | None:
+    """把譯文填回文字元件欄位（或它的某一行）；欄位不是該元件時回傳 None。"""
+    if slot_index is not None:
+        if not isinstance(field_value, SnbtList) or slot_index >= len(field_value):
+            return None
+        field_value = field_value[slot_index]
+    if not isinstance(field_value, snbt.String):
+        return None
+    return replace_component_texts(str(field_value), texts)
+
+
 def patch_quest_snbt_file(
     src_path: str,
     dst_path: str,
@@ -196,7 +211,7 @@ def patch_quest_snbt_file(
         "id:<ID>|subtitle"
         "id:<ID>|description"
         "id:<ID>|description[<slot>]"
-      value 可能是 str 或 list[str]。帶 slot 的 key 只會更新同一個原始
+      value 可能是 str、list[str]，或 dict[元件內路徑, 譯文]（欄位是文字元件時只換那幾段）。帶 slot 的 key 只會更新同一個原始
       description ordinal；不帶 slot 的舊格式仍保留相容性。
     - 遞迴掃整棵 SNBT；同一檔案若有重複 ID，拒絕猜測回寫目標。
     """
@@ -229,6 +244,7 @@ def patch_quest_snbt_file(
         if not (
             isinstance(v, str)
             or (isinstance(v, list) and all(isinstance(x, str) for x in v))
+            or isinstance(v, dict)
         ):
             skipped.append(k)
             continue
@@ -301,6 +317,12 @@ def patch_quest_snbt_file(
         if field_value is None:
             missing.append(tag_key)
             return
+
+        if isinstance(new_val, dict):
+            new_val = _fill_component(field_value, slot_index, new_val)
+            if new_val is None:
+                missing.append(tag_key)
+                return
 
         # 新版 slot-level key 必須對應原始 List 的同一個 ordinal；
         # 不接受把單筆譯文猜測套到另一個 slot。

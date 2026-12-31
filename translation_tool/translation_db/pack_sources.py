@@ -25,6 +25,7 @@ from ftb_snbt_lib.tag import Compound, List
 
 from translation_tool.core.lang_merge_dict import contains_cjk
 from translation_tool.core.source_locale import normalize_source_locale
+from translation_tool.core.text_component import component_texts, looks_like_component
 from translation_tool.plugins.ftbquests.ftbquests_json5 import (
     JSON5_SUFFIX,
     has_inline_text,
@@ -87,6 +88,9 @@ _SLOW_SOURCE_FILE_SECONDS = 1.0
 
 # 任務檔是工具不支援的格式：其他來源照常處理，但要讓使用者知道任務沒有翻譯
 FTB_JSON5_UNSUPPORTED = "ftb_json5_unsupported"
+FTB_COMPONENT_UNSUPPORTED = "ftb_component_json_unsupported"
+# 任務欄位是文字元件時，選擇器在欄位之後接這個記號與元件內的路徑
+COMPONENT_PATH_MARK = "@json:"
 
 
 def _log_slow_source_operation(kind: str, path: Path, elapsed: float) -> None:
@@ -1518,22 +1522,29 @@ def _append_quest_item(
     digest: str,
     result: PackScanResult,
 ) -> None:
-    if _looks_like_component_json(text):
-        result.issues.append(
-            _issue(
-                Path(rel),
-                "ftb_component_json_unsupported",
-                f"selector={selector}.{field}",
-            )
-        )
-        return
+    append = (
+        _append_component_items if looks_like_component(text) else _append_quest_text
+    )
+    append(text, rel, f"{selector}.{field}", object_id, version, scope, digest, result)
+
+
+def _append_quest_text(
+    text: str,
+    rel: str,
+    selector: str,
+    object_id: str,
+    version: str,
+    scope: str,
+    digest: str,
+    result: PackScanResult,
+) -> None:
     if is_lang_key_ref_like(text):
         _append_references(
             result,
             scope=scope,
             source_kind=KIND_FTB_QUESTS,
             source_path=rel,
-            selector=f"{selector}.{field}",
+            selector=selector,
             text=text,
             digest=digest,
         )
@@ -1544,12 +1555,12 @@ def _append_quest_item(
         _make_item(
             kind=KIND_FTB_QUESTS,
             mod_id=f"ftbquests@{scope}",
-            key=f"{rel}|{selector}.{field}|id:{object_id}"
+            key=f"{rel}|{selector}|id:{object_id}"
             if object_id
-            else f"{rel}|{selector}.{field}",
+            else f"{rel}|{selector}",
             text=text,
             rel=rel,
-            selector=f"{selector}.{field}",
+            selector=selector,
             digest=digest,
             scope=scope,
             version=version,
@@ -1557,47 +1568,34 @@ def _append_quest_item(
     )
 
 
-def _looks_like_component_json(text: str) -> bool:
-    """判斷 FTB literal 是否為 Minecraft Component JSON。
-
-    Component 需要保留 JSON 結構才能在遊戲中正確套用；目前 writer 只支援
-    SNBT literal 字串，因此先明確列為 unsupported，避免把整段 JSON 送進 LM
-    後破壞格式。普通的 JSON-like 說明文字不會因為解析失敗而被排除。
-    """
-    candidate = text.strip()
-    if not candidate.startswith(("{", "[")):
-        return False
-    try:
-        value = json.loads(candidate)
-    except json.JSONDecodeError:
-        return False
-    if isinstance(value, dict):
-        return bool(
-            set(value).intersection(
-                {
-                    "text",
-                    "translate",
-                    "with",
-                    "extra",
-                    "score",
-                    "selector",
-                    "keybind",
-                    "nbt",
-                    "interpret",
-                    "color",
-                    "bold",
-                    "italic",
-                    "underlined",
-                    "strikethrough",
-                    "obfuscated",
-                    "clickEvent",
-                    "hoverEvent",
-                }
-            )
+def _append_component_items(
+    text: str,
+    rel: str,
+    selector: str,
+    object_id: str,
+    version: str,
+    scope: str,
+    digest: str,
+    result: PackScanResult,
+) -> None:
+    """文字元件逐段產生條目；欄位後面的 ``@json:`` 路徑指出是哪一段。"""
+    segments = component_texts(text)
+    if segments is None:
+        result.issues.append(
+            _issue(Path(rel), FTB_COMPONENT_UNSUPPORTED, f"selector={selector}")
         )
-    if isinstance(value, list):
-        return any(isinstance(item, (dict, list)) for item in value)
-    return False
+        return
+    for segment in segments:
+        _append_quest_text(
+            segment.text,
+            rel,
+            f"{selector}{COMPONENT_PATH_MARK}{segment.path}",
+            object_id,
+            version,
+            scope,
+            digest,
+            result,
+        )
 
 
 def _top_level_lang(root: Compound) -> list[tuple[str, str]]:

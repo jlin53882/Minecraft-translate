@@ -972,19 +972,36 @@ def test_ftb_invalid_locale_path_is_reported_and_not_used_as_source(tmp_path):
     assert any(issue["reason"] == "ftb_lang_locale_invalid" for issue in result.issues)
 
 
-def test_ftb_component_json_is_not_sent_as_plain_text(tmp_path):
+def _scan_component(tmp_path, component: str):
     quests = tmp_path / "config" / "ftbquests" / "quests"
     quests.mkdir(parents=True)
+    literal = json.dumps(component, ensure_ascii=False)
     (quests / "chapter.snbt").write_text(
-        '{id:"component",title:"{\\"text\\":\\"Warning\\",\\"color\\":\\"red\\"}"}',
-        encoding="utf-8",
+        f'{{id:"component",title:{literal}}}', encoding="utf-8"
     )
+    return scan_pack_sources(tmp_path, "1.21.1")
 
-    result = scan_pack_sources(tmp_path, "1.21.1")
+
+def test_ftb_component_json_sends_only_the_visible_text(tmp_path):
+    result = _scan_component(tmp_path, '{"text":"Warning","color":"red"}')
+
+    assert not result.issues
+    assert [(item.en_us, item.source_selector, item.key) for item in result.items] == [
+        (
+            "Warning",
+            "root.title@json:text",
+            "chapter.snbt|root.title@json:text|id:component",
+        )
+    ]
+
+
+def test_ftb_component_that_cannot_be_written_back_is_reported(tmp_path):
+    result = _scan_component(tmp_path, '{"text":"Warning","text":"Danger"}')
+
     assert not result.items
-    assert any(
-        issue["reason"] == "ftb_component_json_unsupported" for issue in result.issues
-    )
+    assert [issue["reason"] for issue in result.issues] == [
+        "ftb_component_json_unsupported"
+    ]
 
 
 def test_kubejs_lang_namespace_is_part_of_identity(tmp_path):

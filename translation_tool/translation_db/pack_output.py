@@ -62,6 +62,8 @@ from translation_tool.translation_db.mod_provided import (
 )
 from translation_tool.translation_db.models import EffectivePackTranslation
 from translation_tool.translation_db.pack_sources import (
+    COMPONENT_PATH_MARK,
+    FTB_COMPONENT_UNSUPPORTED,
     PackScanResult,
     pack_scope_for_root,
     scan_pack_sources,
@@ -81,7 +83,10 @@ _OUTPUT_OWNERSHIP_SCHEMA = "minecraft_translate.pack_overlay.v1"
 # 標記檔中「輸出當時模組包沒有這個檔案」的基準值
 BASE_MISSING = ""
 _OVERLAY_SUFFIXES = frozenset({".json", ".json5", ".js", ".snbt"})
-_QUEST_FIELD = re.compile(r"(?:^|\.)(title|subtitle|description(?:\[\d+\])?)$")
+_QUEST_FIELD = re.compile(
+    r"(?:^|\.)(title|subtitle|description(?:\[\d+\])?)"
+    rf"(?:{COMPONENT_PATH_MARK}(.+))?$"
+)
 _QUEST_ID = re.compile(r"\|id:(.+)$")
 _KUBEJS_LANG_SELECTOR = re.compile(
     r"^ClientEvents\.lang\[(?P<locale>[^\]]+)\]"
@@ -90,7 +95,7 @@ _KUBEJS_LANG_SELECTOR = re.compile(
 _KUBEJS_LANG_KINDS = frozenset({KIND_LANG, KIND_KUBEJS_LANG})
 _FTB_KINDS = frozenset({KIND_FTB_QUESTS, KIND_FTB_QUEST_LANG})
 # 部分輸出時，來源檔本來就有、且與本次寫入無關的掃描問題：該欄位維持原文並列入報告
-_UNTRANSLATED_SOURCE_REASONS = frozenset({"ftb_component_json_unsupported"})
+_UNTRANSLATED_SOURCE_REASONS = frozenset({FTB_COMPONENT_UNSUPPORTED})
 
 
 class PackOutputError(RuntimeError):
@@ -1438,7 +1443,7 @@ def _write_plan(
 ) -> int:
     kubejs_maps: dict[str, dict[str, str]] = defaultdict(dict)
     lang_updates: dict[str, dict[str, str]] = defaultdict(dict)
-    quest_updates: dict[str, dict[str, str]] = defaultdict(dict)
+    quest_updates: dict[str, dict[str, str | dict[str, str]]] = defaultdict(dict)
     ftb_lang_updates: dict[str, dict[str, str]] = defaultdict(dict)
 
     for plan in plans:
@@ -1450,10 +1455,7 @@ def _write_plan(
         elif _is_kubejs_json_origin(origin):
             lang_updates[plan.target][_lang_key(item.key)] = plan.value
         elif origin.source_kind == KIND_FTB_QUESTS:
-            update_key = _quest_update_key(item)
-            if update_key is not None:
-                quest_updates[origin.source_path][update_key] = plan.value
-            else:
+            if not _add_quest_update(quest_updates[origin.source_path], plan):
                 report.unapplied.append(
                     f"{origin.source_path}:{item.key} (無法建立 quest selector)"
                 )
@@ -1500,21 +1502,7 @@ def _write_plan(
     applied += _write_kubejs_lang_updates(pack, stage, lang_updates, report)
 
     quests_root = pack.root / "config" / "ftbquests" / "quests"
-    for source_path, updates in quest_updates.items():
-        src = safe_pack_path(quests_root, source_path)
-        dst = stage / "config" / "ftbquests" / "quests" / _safe_relative(source_path)
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src, dst)
-        _changed, _candidates, details = patch_quest_snbt_file(
-            str(src), str(dst), updates, return_details=True
-        )
-        matched = set(details["changed_keys"]) | set(details["unchanged_keys"])
-        report.entries_verified += len(matched)
-        applied += len(details["changed_keys"])
-        for key in sorted(set(updates) - matched):
-            report.unapplied.append(
-                f"{source_path}:{key} (quest selector 未命中或型別不符)"
-            )
+    applied += _write_quest_updates(quests_root, stage, quest_updates, report)
 
     # 多個來源語系檔（en_us 與只有部分 key 的其他語系）會對應到同一個 zh_tw 目標檔。
     # 目標檔只能以基底建立一次，之後每個來源只在其上補丁；若每個來源都重新複製基底，
@@ -1537,6 +1525,32 @@ def _write_plan(
         for key in sorted(set(updates) - matched):
             report.unapplied.append(
                 f"{source_path}:{key} (lang selector 未命中或型別不符)"
+            )
+    return applied
+
+
+def _write_quest_updates(
+    quests_root: Path,
+    stage: Path,
+    quest_updates: dict[str, dict[str, str | dict[str, str]]],
+    report: PackOutputReport,
+) -> int:
+    """把任務本體的譯文寫進暫存輸出，回傳實際改動的譯文筆數。"""
+    applied = 0
+    for source_path, updates in quest_updates.items():
+        src = safe_pack_path(quests_root, source_path)
+        dst = stage / "config" / "ftbquests" / "quests" / _safe_relative(source_path)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+        _changed, _candidates, details = patch_quest_snbt_file(
+            str(src), str(dst), updates, return_details=True
+        )
+        matched = set(details["changed_keys"]) | set(details["unchanged_keys"])
+        report.entries_verified += sum(_update_size(updates[key]) for key in matched)
+        applied += sum(_update_size(updates[key]) for key in details["changed_keys"])
+        for key in sorted(set(updates) - matched):
+            report.unapplied.append(
+                f"{source_path}:{key} (quest selector 未命中或型別不符)"
             )
     return applied
 
@@ -1947,12 +1961,29 @@ def _lang_key(key: str) -> str:
     return key
 
 
-def _quest_update_key(item: EffectivePackTranslation) -> str | None:
-    id_match = _QUEST_ID.search(item.key)
-    field_match = _QUEST_FIELD.search(item.origin.selector)
+def _add_quest_update(
+    updates: dict[str, str | dict[str, str]], plan: _PlannedTranslation
+) -> bool:
+    """登記一筆任務譯文；文字元件的各段併成同一個欄位的更新。無法定位時回傳 False。"""
+    id_match = _QUEST_ID.search(plan.item.key)
+    field_match = _QUEST_FIELD.search(plan.item.origin.selector)
     if id_match is None or field_match is None:
-        return None
-    return f"id:{id_match.group(1)}|{field_match.group(1)}"
+        return False
+    key = f"id:{id_match.group(1)}|{field_match.group(1)}"
+    path = field_match.group(2)
+    if path is None:
+        updates[key] = plan.value
+        return True
+    texts = updates.setdefault(key, {})
+    if isinstance(texts, str):
+        return False
+    texts[path] = plan.value
+    return True
+
+
+def _update_size(value: str | dict[str, str]) -> int:
+    """一個欄位的更新包含幾筆譯文。"""
+    return 1 if isinstance(value, str) else len(value)
 
 
 def _ftb_lang_update_key(selector: str) -> str | None:

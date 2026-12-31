@@ -33,6 +33,7 @@ from translation_tool.core.printf_contract import (
     compare_printf_contract,
     printf_arguments,
 )
+from translation_tool.core.text_component import component_lines, component_structure
 
 DiagnosticDirection = Literal["missing", "extra"]
 LocationConfidence = Literal["unknown", "exact"]
@@ -795,6 +796,36 @@ def _tag_nesting_diagnostics(
             target_occurrences=(_span(tag.group(0), tag.start(), tag.end(), newlines),),
             display_label=f"開闔順序錯誤的 {tag.group(0)}",
             note=f"標記開闔順序錯誤：{reason}",
+        ),
+    )
+
+
+_COMPONENT_KINDS = frozenset({"ftb_quests", "ftb_quest_lang"})
+
+
+def _component_diagnostics(
+    source: str, translated: str, kind: str
+) -> tuple[FormatDiagnostic, ...]:
+    """任務文字裡的文字元件行：JSON 必須完整，且只能翻譯可見文字。"""
+    if kind not in _COMPONENT_KINDS or not (lines := component_lines(source)):
+        return ()
+    found = component_lines(translated)
+    if [component_structure(line) for line in lines] == [
+        component_structure(line) for line in found
+    ]:
+        return ()
+    missing = len(found) < len(lines)
+    return (
+        FormatDiagnostic(
+            identifier="component-json",
+            category="markup",
+            direction="missing" if missing else "extra",
+            source_count=len(lines),
+            target_count=len(found),
+            delta=len(found) - len(lines),
+            display_label="文字元件 JSON",
+            note="文字元件 JSON 的結構被改動（只能翻譯 text 等可見文字，"
+            "跳頁目標、動作、樣式與括號引號要照原文）",
         ),
     )
 
@@ -1783,6 +1814,7 @@ def analyze_format_diagnostics(
         (item.identifier for item in diagnostics),
         dialect=dialect,
     )
+    diagnostics += _component_diagnostics(source, translated, policy.kind)
     source_counts = Counter(item.token for item in analysis.source_occurrences)
     target_counts = Counter(item.token for item in analysis.target_occurrences)
     soft_newline_counts = None
