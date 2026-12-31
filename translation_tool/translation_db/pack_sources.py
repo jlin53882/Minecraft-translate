@@ -25,7 +25,11 @@ from ftb_snbt_lib.tag import Compound, List
 
 from translation_tool.core.lang_merge_dict import contains_cjk
 from translation_tool.core.source_locale import normalize_source_locale
-from translation_tool.core.text_component import component_texts, looks_like_component
+from translation_tool.core.text_component import (
+    COMPONENT_PATH_MARK,
+    component_texts,
+    looks_like_component,
+)
 from translation_tool.plugins.ftbquests.ftbquests_json5 import (
     JSON5_SUFFIX,
     has_inline_text,
@@ -89,8 +93,6 @@ _SLOW_SOURCE_FILE_SECONDS = 1.0
 # 任務檔是工具不支援的格式：其他來源照常處理，但要讓使用者知道任務沒有翻譯
 FTB_JSON5_UNSUPPORTED = "ftb_json5_unsupported"
 FTB_COMPONENT_UNSUPPORTED = "ftb_component_json_unsupported"
-# 任務欄位是文字元件時，選擇器在欄位之後接這個記號與元件內的路徑
-COMPONENT_PATH_MARK = "@json:"
 
 
 def _log_slow_source_operation(kind: str, path: Path, elapsed: float) -> None:

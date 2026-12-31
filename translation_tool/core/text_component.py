@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from json.decoder import scanstring
 from typing import Any
@@ -36,6 +36,11 @@ _COMPONENT_FIELDS = frozenset(
         "hover_event",
     }
 )
+# FTB 任務欄位拆成多個條目時，鍵裡接在欄位後面、指出是哪一段的記號
+COMPONENT_PATH_MARK = "@json:"
+_MAX_SENTENCES = 40
+_MAX_SENTENCE_CHARS = 400
+_PATH_TOKEN = re.compile(r"\d+|[^\d.\[\]]+")
 _HOVER_FIELDS = ("hoverEvent", "hover_event")
 _WS = re.compile(r"[ \t\r\n]*")
 _SCALAR = re.compile(r"[^,\]}\s]+")
@@ -188,11 +193,63 @@ def component_lines(text: str) -> list[str]:
     return [line for line in text.splitlines() if looks_like_component(line)]
 
 
+def _fragment_order(path: str) -> list[tuple[int, int, str]]:
+    """片段在畫面上的先後：自己的文字在前，接著是子元件，編號依數值比較。"""
+    return [
+        (0, 0, "")
+        if token in ("text", "fallback")
+        else (1, int(token), "")
+        if token.isdecimal()
+        else (2, 0, token)
+        for token in _PATH_TOKEN.findall(path)
+    ]
+
+
+def split_sentence_section(
+    items: Sequence[Mapping[str, Any]], item_ids: Sequence[str] | None = None
+) -> str:
+    """同一個元件拆成多筆送出時，告訴模型哪幾筆連起來是一句話；沒有時回傳空字串。
+
+    滑鼠提示與本文是兩段獨立的話，各自成組。
+    """
+    ids = item_ids if item_ids is not None else [str(i) for i in range(len(items))]
+    groups: dict[tuple[str, str], list[tuple[str, str, str]]] = {}
+    for item_id, item in zip(ids, items, strict=True):
+        field, mark, path = str(item.get("path") or "").partition(COMPONENT_PATH_MARK)
+        if mark and "with[" not in path:  # with 是翻譯鍵的參數，不是接續的句子
+            hover = next(
+                (path.partition(h)[0] + h for h in _HOVER_FIELDS if h in path), ""
+            )
+            text = str(item.get("text") or "")
+            groups.setdefault((field, hover), []).append((path, str(item_id), text))
+    lines = []
+    for parts in groups.values():
+        parts.sort(key=lambda part: _fragment_order(part[0]))
+        sentence = "｜".join(text for _path, _id, text in parts)
+        if len(parts) > 1 and len(sentence) <= _MAX_SENTENCE_CHARS:
+            shown = "、".join(item_id for _path, item_id, _text in parts)
+            lines.append(f"- id {shown}：{sentence}")
+    if not lines:
+        return ""
+    return "\n".join(
+        [
+            "【同一句話拆成的片段】",
+            (
+                "下列各行的 id 在畫面上依序接成一段話（｜是分界，不要輸出）。"
+                "請讓譯文依同樣順序接起來通順，每個 id 只回覆自己那一段。"
+            ),
+            *lines[:_MAX_SENTENCES],
+        ]
+    )
+
+
 __all__ = [
+    "COMPONENT_PATH_MARK",
     "ComponentText",
     "component_lines",
     "component_structure",
     "component_texts",
     "looks_like_component",
     "replace_component_texts",
+    "split_sentence_section",
 ]

@@ -38,6 +38,7 @@ from translation_tool.core.terminology_model import (
     prompt_glossary_key,
     prompt_term_pair,
 )
+from translation_tool.core.text_component import split_sentence_section
 from translation_tool.utils.app_paths import get_resource_root
 from translation_tool.utils.cache_registry import register_cache
 from translation_tool.utils.text_matching import (
@@ -933,6 +934,8 @@ def build_translation_prompt(
     source_locale = batch_source_locale(items)
     if source_locale is not None:
         sections.append(source_locale_supplement(source_locale))
+    if split_sentences := split_sentence_section(items, item_ids):
+        sections.append(split_sentences)
     sections.extend(
         [
             format_policy_for_items(items, profile=profile),

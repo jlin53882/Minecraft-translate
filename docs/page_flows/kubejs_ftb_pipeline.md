@@ -79,6 +79,7 @@ selector、檔案格式與重掃驗證後才發布。
 任務本體的 `title`、`subtitle`、`description` 可以是 Component JSON（例如可點擊跳頁的文字）。掃描時由
 `translation_tool/core/text_component.py` 逐段取出玩家看得到的文字：`text`、`fallback`、`with`／`extra` 裡的文字，
 以及 `show_text` 的滑鼠提示。每段是一筆條目，選擇器是 `<欄位>@json:<元件內路徑>`，所以同一句話連到不同頁面時各自獨立。
+同一個元件的幾段在同一批送給模型時，提示詞會依畫面順序列出完整的句子（`split_sentence_section`），滑鼠提示另成一組。
 輸出時只替換這幾段字串，跳頁目標、動作、翻譯鍵、樣式、欄位順序與空白都照原檔。同一欄只譯了一部分時，其餘各段維持原文。
 
 語系檔的說明可能把一般文字和整行的 Component JSON 混在一起，這種條目整段翻譯；譯文裡的 JSON 不完整，或改到可見文字以外的內容時，

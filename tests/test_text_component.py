@@ -5,11 +5,14 @@ from __future__ import annotations
 import pytest
 
 from translation_tool.core.format_diagnostics import analyze_format_diagnostics
+from translation_tool.core.provider_prompts import build_batch_prompt
 from translation_tool.core.text_component import (
     component_texts,
     looks_like_component,
     replace_component_texts,
+    split_sentence_section,
 )
+from translation_tool.utils.config_schema import get_default
 
 LINK = (
     '{ "clickEvent":{"action":"change_page","value":"26E6"},\t"text":"Click \\u0041",'
@@ -87,3 +90,42 @@ def test_component_line_inside_quest_text_must_stay_intact(line, ok, kind):
     assert ok is not any(
         item.identifier == "component-json" for item in result.diagnostics
     )
+
+
+def _fragment(path: str, text: str, field: str = "quest.a.title") -> dict:
+    return {"path": f"{field}@json:{path}", "text": text, "cache_type": "ftbquests"}
+
+
+def test_fragments_of_one_component_are_shown_as_a_sentence():
+    items = [
+        _fragment("extra[10].text", " to open"),
+        _fragment("extra[2].text", "here"),
+        _fragment("extra[2].hoverEvent.contents.text", "Opens"),
+        _fragment("text", "Click "),
+        _fragment("extra[2].hoverEvent.contents.extra[0].text", " the page"),
+        _fragment("with[0].text", "Sword"),
+        _fragment("text", "Other field", "quest.b.title"),
+        {"path": "plain", "text": "Plain", "cache_type": "ftbquests"},
+    ]
+
+    lines = split_sentence_section(items).splitlines()[2:]
+
+    assert lines == [
+        "- id 3、1、0：Click ｜here｜ to open",
+        "- id 2、4：Opens｜ the page",
+    ]
+    assert split_sentence_section(items[3:4] + items[5:]) == ""
+
+
+@pytest.mark.parametrize("provider", [None, "gemini", "chatgpt"])
+def test_every_prompt_strategy_includes_the_whole_sentence(provider):
+    prompt = get_default("lm_translator.patchouli_system_prompt")
+    items = [_fragment("text", "Click "), _fragment("extra[0].text", "here")]
+
+    def build(batch, ids):
+        return build_batch_prompt(
+            prompt, batch, provider=provider, profile="ftb", item_ids=ids
+        )
+
+    assert "- id 7、9：Click ｜here" in build(items, ["7", "9"])
+    assert "片段】" not in build(items[:1], ["7"])
