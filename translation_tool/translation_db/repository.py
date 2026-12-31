@@ -5743,7 +5743,9 @@ class TranslationDB(
         cte, params = self._untranslated_candidates_cte(
             version, mod_ids, ordered=False, kind=kind
         )
-        others = self._reusable_peers_sql(f"SUM(f2.source<>{SRC_AI})")
+        review = effective_review_sql("f2", self.has_review_state)
+        trusted = f"f2.source<>{SRC_AI} OR {review} IS 'reviewed'"
+        others = self._reusable_peers_sql(f"SUM({trusted})")
         sql = (
             f"{cte}SELECT id, mod_id, en_us, {self._reusable_peers_sql('MIN(f2.zh_tw)')} "
             f"FROM u WHERE {self._reusable_peers_sql()} = 1 AND {others} = 0"
@@ -6142,7 +6144,8 @@ class TranslationDB(
                 f"CASE WHEN f2.checker='{SAME_TEXT_CHECKER}' THEN f2.checker "
                 "ELSE '' END, "
                 f"CASE WHEN f2.checker='{SAME_TEXT_CHECKER}' "
-                "THEN f2.review_status END, e.mod_id FROM entry e "
+                "THEN f2.review_status END, e.mod_id, "
+                "f2.review_status IS 'reviewed' FROM entry e "
                 "LEFT JOIN effective f ON f.entry_id = e.id "
                 f"JOIN entry e2 ON {same_content_sql('e', 'e2')} "
                 "AND e2.mc_version <> e.mc_version "
@@ -6155,11 +6158,16 @@ class TranslationDB(
             # 譯文已確認一致；來源標記取目前優先序最高者（不可用代碼大小，人工不該被降成 AI）
             order = {s: i for i, s in enumerate(self._stored_priority(conn))}
             best: dict[int, tuple[int, int, str, str, str | None]] = {}
-            for eid, source, zh_tw, en_us, entry_kind, copied, review, mod_id in rows:
+            for (
+                *(eid, source, zh_tw, en_us, entry_kind, copied, review, mod_id),
+                reviewed,
+            ) in rows:
                 if en_us and translation_issues(en_us, zh_tw, kind=entry_kind):
                     continue  # 來源版本的譯文格式已壞：不沿用，讓這筆留給 AI 重翻
-                if source == SRC_AI and self._is_unconfirmed_conflict(
-                    mod_id, en_us, zh_tw
+                if (
+                    source == SRC_AI
+                    and not reviewed
+                    and self._is_unconfirmed_conflict(mod_id, en_us, zh_tw)
                 ):
                     continue
                 rank = order.get(source, 99)

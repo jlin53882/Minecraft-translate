@@ -20,7 +20,11 @@ from translation_tool.translation_db import (
     TranslationDB,
 )
 from translation_tool.translation_db.resolver import TranslationResolver
-from translation_tool.translation_db.schema import SRC_AI, SRC_JAR_TW
+from translation_tool.translation_db.schema import (
+    SAME_TEXT_CHECKER,
+    SRC_AI,
+    SRC_JAR_TW,
+)
 
 VERSION = "1.21.1"
 SLOW, SLOW_WRONG, SLOW_RIGHT = "Slows nearby mobs", "加速附近的生物", "減慢附近的生物"
@@ -367,5 +371,28 @@ def test_reviewed_basis_ignores_the_pack_part_of_the_module_id(
             ident = (kind, target[1], "k.slow", SLOW)
             resolver = TranslationResolver(db, VERSION, cross_version=True)
             assert not resolver.untrusted_conflicts(*ident, resolver.lookup(*ident))
+    finally:
+        db.close()
+
+
+def test_reviewed_unified_translation_is_still_copied_between_versions(flow):
+    """「同文統一」寫入、保留審核的 AI 譯文是使用者的決定，跨版本照常沿用並保留標記。"""
+    flow.seed(("foo", "k", SLOW, SLOW_WRONG, SRC_AI), version="1.20.1")
+    db = TranslationDB(flow.db_path)
+    try:
+        with db._tx() as conn:
+            for table in ("translation", "effective"):
+                conn.execute(
+                    f"UPDATE {table} SET checker=?, review_status='reviewed'",
+                    (SAME_TEXT_CHECKER,),
+                )
+        db.ingest(VERSION, [ScanItem(KIND_LANG, "foo", "k", SLOW, "", source=SRC_AI)])
+        assert db.count_reusable(VERSION) == 1
+        assert db.reuse_from_other_versions(VERSION) == 1
+        assert db._q(
+            "SELECT f.zh_tw, f.checker, f.review_status FROM effective f "
+            "JOIN entry e ON e.id=f.entry_id WHERE e.mc_version=?",
+            (VERSION,),
+        ) == [(SLOW_WRONG, SAME_TEXT_CHECKER, "reviewed")]
     finally:
         db.close()
