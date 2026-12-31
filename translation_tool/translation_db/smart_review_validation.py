@@ -11,6 +11,7 @@ import re
 from collections.abc import Sequence
 from typing import Any
 
+from translation_tool.core.meaning_conflicts import meaning_conflicts
 from translation_tool.translation_db.models import SmartReviewSnapshot
 from translation_tool.translation_db.quality import translation_issues
 from translation_tool.translation_db.smart_review_prompt import (
@@ -176,6 +177,8 @@ def _validate_item(
             snapshot.en_us, suggestion, kind=snapshot.kind, repair=False
         ):
             raise ValueError("suggested_zh_tw 未通過格式與結構驗證")
+        if conflicts := meaning_conflicts(snapshot.en_us, suggestion):
+            raise ValueError(f"suggested_zh_tw 與原文衝突：{conflicts[0]}")
     elif suggestion:
         raise ValueError("非 suggest_revision 不可提供 suggested_zh_tw")
 
@@ -188,6 +191,23 @@ def _validate_item(
         "confidence": float(confidence),
         "reason": reason,
     }
+
+
+def suggestion_rejection(
+    en_us: object, proposed: object, suggested: object, *, kind: object
+) -> str | None:
+    """智慧校對的譯文寫入資料庫前的檢查；不能寫入時回傳原因代碼。
+
+    格式一律檢查。譯文就是 AI 建議、沒有被人改過時，另外檢查數字與方向：歷史裡的建議
+    可能是沒有這項檢查時產生的。人改過的內容以人的判斷為準。
+    """
+    source, text = str(en_us or ""), str(proposed or "")
+    if translation_issues(source, text, kind=str(kind or "lang"), repair=False):
+        return "suggested_zh_tw_format_invalid"
+    unedited = text.strip() == str(suggested or "").strip()
+    if unedited and meaning_conflicts(source, text):
+        return "suggested_zh_tw_meaning_conflict"
+    return None
 
 
 def parse_smart_review_response(

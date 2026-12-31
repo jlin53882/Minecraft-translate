@@ -3355,3 +3355,41 @@ def test_repair_report_counts_quality_retry_outcomes():
         report.quality_retry_unresolved,
     ) == (2, 1, 1)
     assert report.as_dict()["quality_retry_candidates"] == 2
+
+
+@pytest.mark.parametrize("mode", ["same_source", "quality_mismatch"])
+def test_repair_validation_rejects_changed_numbers(mode):
+    """重翻與格式修復和一般翻譯用同一套語意衝突檢查，錯的回覆不會寫回。"""
+    report = SimpleNamespace(mode=mode, strict_newline=False)
+    check = moddb_retranslate_service._repair_validation_issues
+    source = "Restores 8 hunger"
+
+    assert check(report, KIND_LANG, source, "恢復 8 點飢餓值") == []
+    assert "數字不同" in check(report, KIND_LANG, source, "恢復 4 點飢餓值")[0]
+
+
+def test_retranslation_accepts_a_reviewed_sentence_the_check_disagrees_with(
+    db_path, monkeypatch, repair_cache
+):
+    """重翻直接沿用同模組已審核的整句時只驗證格式，不會一再退回。"""
+    source, reviewed = "Slows nearby mobs", "加速附近的生物"
+    db = TranslationDB(db_path)
+    entry = _ai_entry(db, key="tooltip.a", en=source)
+    _ingest(db, "1.21.1", "foo", "tooltip.b", SRC_AI, reviewed, en=source)
+    row = next(r for r in db.list_entries("1.21.1")[0] if r.key == "tooltip.b")
+    db.review_manual(row.id, expected_zh_tw=reviewed, actor="測試", propagate=False)
+    preview = moddb_retranslate_service.preview_same_source_ai_retranslation(
+        db, _options()
+    )
+    db.close()
+
+    monkeypatch.setattr(
+        "translation_tool.core.lm_translator_main.call_gemini_requests",
+        lambda **_kw: pytest.fail("不應呼叫模型"),
+    )
+    _run(db_path, preview.entries)
+
+    db = TranslationDB(db_path)
+    row = db._one("SELECT zh_tw FROM effective WHERE entry_id=?", (entry.id,))
+    db.close()
+    assert row[0] == reviewed

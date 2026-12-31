@@ -209,6 +209,33 @@ def test_output_keeps_english_when_a_translation_drops_format_tokens(tmp_path, d
     assert report.as_dict()["blocks_rejected"] == 1
 
 
+def test_output_keeps_english_when_an_unreviewed_translation_changes_a_number(
+    tmp_path, db
+):
+    """未審核的 AI 譯文改了數量時，輸出保留原文並列入問題清單。"""
+    text = "The machine stores exactly 4000 units of energy before it stops working.\n"
+    src = tmp_path / "in"
+    _write(src / "assets" / "demo" / "guide" / "intro.md", text)
+    options = MdPipelineOptions(
+        version="1.21.1",
+        dry_run=False,
+        publish=True,
+        output_root=str(tmp_path / "out"),
+        translate_missing=True,
+    )
+
+    def runner(db_, scan, opts, session):
+        for item in scan.items:
+            wrong = _wb(item, "機器最多儲存 400 單位能量。")
+            db_.write_back(opts.version, [wrong], fill_other_versions=False)
+        return {"status": "DONE", "written": len(scan.items)}
+
+    report = run_md_pipeline(db, src, options, translation_runner=runner)
+
+    assert report.output.blocks_rejected == 1
+    assert "數字不同" in report.output.issues[0]["detail"]
+
+
 def test_manually_edited_output_is_not_overwritten(tmp_path, db):
     src = tmp_path / "in"
     guide = _write(src / "pack" / "en_us" / "guide.md", EN)

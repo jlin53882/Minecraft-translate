@@ -13,9 +13,11 @@ from typing import Any
 from translation_tool.core.lm_config_rules import value_fully_translated
 from translation_tool.core.lm_format_policy import (
     format_dialect_for_item,
+    is_trusted_exact,
     kind_for_item,
     with_fragment_edges,
 )
+from translation_tool.core.meaning_conflicts import meaning_conflicts
 from translation_tool.core.source_locale import normalize_source_locale
 from translation_tool.plugins.shared.rich_text_shield import (
     inspect_shielded_translation,
@@ -123,8 +125,14 @@ def cache_quality_issues(
     translated: str,
     *,
     allow_legacy_placeholders: bool = False,
+    check_meaning: bool = True,
 ) -> list[str]:
-    """Return the shared quality gate used by AI, cache, and DB translation hits."""
+    """Return the shared quality gate used by AI, cache, and DB translation hits.
+
+    ``check_meaning`` 也檢查數字、單位與方向是否和原文衝突（``meaning_conflicts``）；直接取自
+    已審核資料庫或官方語系的整句譯文可信，不檢查。資料庫命中由
+    ``TranslationResolver.untrusted_conflicts`` 依來源與審核狀態判斷，這裡不重複檢查。
+    """
     kind = kind_for_item(item)
     candidate = str(translated or "")
     shielded = item.get("_shielded")
@@ -138,12 +146,13 @@ def cache_quality_issues(
         shield_issues = list(checked.issues)
     else:
         shield_issues = []
-    return shield_issues + translation_issues(
-        str(item.get("source_text") or ""),
-        candidate,
-        kind=kind,
-        dialect=format_dialect_for_item(item),
+    source = str(item.get("source_text") or "")
+    issues = shield_issues + translation_issues(
+        source, candidate, kind=kind, dialect=format_dialect_for_item(item)
     )
+    if check_meaning and not is_trusted_exact(item):
+        issues += meaning_conflicts(source, candidate)
+    return issues
 
 
 def restore_cache_hit_text(item: dict[str, Any]) -> str:

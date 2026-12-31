@@ -38,7 +38,7 @@ _APPLY_MESSAGES = {
         "目前已有人工審核過的譯文，不會被覆蓋；請到條目校對編輯。",
         C.GOLD,
     ),
-    SmartReviewStatus.INVALID_FORMAT: ("草稿格式未通過檢查，未套用。", C.GOLD),
+    SmartReviewStatus.INVALID_FORMAT: ("格式或數字、方向檢查未通過，未套用。", C.GOLD),
     "invalid_draft": ("草稿不可為空白。", C.GOLD),
     "not_ready": ("這筆目前不是可套用的狀態。", C.GOLD),
     "missing": ("找不到這筆候選。", C.GOLD),

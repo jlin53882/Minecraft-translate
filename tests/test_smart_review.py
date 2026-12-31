@@ -852,6 +852,17 @@ def test_response_validation_requires_exact_ids_and_format_safe_suggestion(db):
     result = parse_smart_review_response(json.dumps(invalid), [snapshot])
     assert result[0]["validation_error"] == "suggested_zh_tw 未通過格式與結構驗證"
 
+    opposite = replace(snapshot, en_us="Slows nearby mobs")
+    invalid["items"] = [
+        dict(
+            valid["items"][0],
+            suggested_zh_tw="加速附近的生物",
+            reason="原文 Slows nearby mobs 的譯文需要調整。",
+        )
+    ]
+    result = parse_smart_review_response(json.dumps(invalid), [opposite])
+    assert "與原文衝突：方向相反" in result[0]["validation_error"]
+
     with pytest.raises(ValueError, match="id 集合"):
         parse_smart_review_response(
             json.dumps({"items": [dict(valid["items"][0], id="wrong")]}),

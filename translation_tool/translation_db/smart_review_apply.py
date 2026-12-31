@@ -32,6 +32,7 @@ from translation_tool.translation_db.smart_review_validation import (
     _MAX_SUGGESTION_LENGTH,
     SMART_REVIEW_MANUAL_EDIT_STATUSES,
     _validate_text,
+    suggestion_rejection,
 )
 from translation_tool.translation_db.sql_helpers import source_locale_sql
 
@@ -235,17 +236,17 @@ class SmartReviewApplyMixin:
                 if not proposed.strip():
                     return "invalid_draft"
             entry_id = int(candidate["entry_id"])
-            if translation_issues(
-                str(candidate.get("en_us") or ""),
-                str(proposed or ""),
-                kind=str(candidate.get("kind") or "lang"),
-                repair=False,
+            if rejection := suggestion_rejection(
+                candidate.get("en_us"),
+                proposed,
+                candidate.get("suggested_zh_tw"),
+                kind=candidate.get("kind"),
             ):
                 history.update_candidate(
                     run_id,
                     ordinal,
                     status=SmartReviewStatus.INVALID_FORMAT,
-                    validation_error="suggested_zh_tw_format_invalid",
+                    validation_error=rejection,
                 )
                 return SmartReviewStatus.INVALID_FORMAT
 
@@ -507,8 +508,11 @@ class SmartReviewApplyMixin:
                 return "manual_reviewed"
             if proposed == current[5]:
                 return "unchanged"
-            if translation_issues(
-                str(current[4] or ""), proposed, kind=str(current[0]), repair=False
+            if suggestion_rejection(
+                current[4],
+                proposed,
+                candidate.get("suggested_zh_tw"),
+                kind=current[0],
             ):
                 return SmartReviewStatus.INVALID_FORMAT
             self._write_smart_review_manual_row(
@@ -832,11 +836,11 @@ class SmartReviewApplyMixin:
             )
             if not proposed.strip():
                 return "invalid_draft", None, None
-        if translation_issues(
-            str(candidate.get("en_us") or ""),
-            str(proposed or ""),
-            kind=str(candidate.get("kind") or "lang"),
-            repair=False,
+        if rejection := suggestion_rejection(
+            candidate.get("en_us"),
+            proposed,
+            candidate.get("suggested_zh_tw"),
+            kind=candidate.get("kind"),
         ):
             return (
                 SmartReviewStatus.INVALID_FORMAT,
@@ -844,7 +848,7 @@ class SmartReviewApplyMixin:
                 {
                     "history_update": {
                         "status": SmartReviewStatus.INVALID_FORMAT,
-                        "validation_error": "suggested_zh_tw_format_invalid",
+                        "validation_error": rejection,
                     }
                 },
             )
@@ -1117,9 +1121,12 @@ class SmartReviewApplyMixin:
                     return "manual_reviewed"
                 if proposed == current[5]:
                     return "unchanged"
-                # 格式以交易內讀到的原文檢查：資料若已變動，上面會先回報 changed。
-                if translation_issues(
-                    str(current[4] or ""), proposed, kind=str(current[0]), repair=False
+                # 格式與語意以交易內讀到的原文檢查：資料若已變動，上面會先回報 changed。
+                if suggestion_rejection(
+                    current[4],
+                    proposed,
+                    candidate.get("suggested_zh_tw"),
+                    kind=current[0],
                 ):
                     return SmartReviewStatus.INVALID_FORMAT
                 self._write_smart_review_manual_row(
@@ -1245,14 +1252,14 @@ class SmartReviewApplyMixin:
             )
             if rejection is not None:
                 return rejection
-            if translation_issues(
-                candidate[5], proposed, kind=candidate[1], repair=False
+            if invalid := suggestion_rejection(
+                candidate[5], proposed, candidate[14], kind=candidate[1]
             ):
                 conn.execute(
                     "UPDATE smart_review_candidate SET status='invalid_format', "
-                    "validation_error='suggested_zh_tw_format_invalid', updated_at=CURRENT_TIMESTAMP "
+                    "validation_error=?, updated_at=CURRENT_TIMESTAMP "
                     "WHERE run_id=? AND ordinal=?",
-                    (run_id, int(ordinal)),
+                    (invalid, run_id, int(ordinal)),
                 )
                 return SmartReviewStatus.INVALID_FORMAT
             self._write_legacy_candidate_apply(

@@ -84,8 +84,8 @@ class MergeDbFill:
 
         資料庫可能保留專有名詞等「刻意維持原文」的結果，但資源包合併不能把這種
         no-op 值當成已套用的翻譯；它會回傳 ``None``，讓上層把條目留在待翻譯輸出。
-        特殊字元（色碼、``%s``、``{0}`` 等）與原文不一致的譯文同樣不採用，也留在待翻譯輸出，
-        與目錄翻譯讀取資料庫譯文時的把關相同。
+        特殊字元（色碼、``%s``、``{0}`` 等）與原文不一致的譯文，以及數字或方向與原文衝突的未審核
+        AI 譯文同樣不採用，也留在待翻譯輸出，與目錄翻譯讀取資料庫譯文時的把關相同。
         命中時把來源標記寫進 ``source_provenance_by_key``；沒有 ``mod_id`` 永遠不命中。
         ``raw_english`` 是舊版 ``.lang`` 保留前後空白的原文：資料庫逐字存有這個原文時
         （掃描匯入時補回的 `` to``）改用它查詢，譯文的前後空白原樣保留，不受目前設定影響。
@@ -108,7 +108,9 @@ class MergeDbFill:
                 with self._lock:
                     self.skipped_same_as_source += 1
                 return None
-            issues = translation_issues(en, hit.zh_tw, kind=KIND_LANG)
+            issues = translation_issues(
+                en, hit.zh_tw, kind=KIND_LANG
+            ) or self.resolver.untrusted_conflicts(KIND_LANG, mod_id, key, en, hit)
             if issues:
                 with self._lock:
                     self.rejected_quality += 1
@@ -211,11 +213,12 @@ def merge_db_fill(
                 f"📚 語系合併由資料庫補上 {fill.filled} 筆譯文"
                 f"（目標版本 {stats.hit_target}　跨版本沿用 {stats.hit_cross}"
                 f"　原文相同略過 {fill.skipped_same_as_source}"
-                f"　特殊字元與原文不一致略過 {fill.rejected_quality}）"
+                f"　特殊字元不一致或數字、方向衝突略過 {fill.rejected_quality}）"
             )
             if fill.rejected_quality:
                 log_warning(
                     f"⚠️ 資料庫有 {fill.rejected_quality} 筆譯文特殊字元與原文不一致，"
+                    "或是未審核的 AI 譯文數字、方向與原文衝突，"
                     "未套用到合併輸出，條目留在待翻譯："
                     + "；".join(fill.rejected_quality_samples)
                 )
