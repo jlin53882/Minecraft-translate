@@ -19,6 +19,7 @@ from translation_tool.translation_db.md_pipeline import (
     MdPipelineOptions,
     discover_md_source_folders,
     run_md_pipeline,
+    settle_stale_outputs,
 )
 from translation_tool.translation_db.schema import KIND_GUIDE
 from translation_tool.utils.cancellation import TaskCancelled
@@ -170,16 +171,34 @@ def _merge_summaries(summaries: list[dict[str, Any]]) -> dict[str, Any]:
 
 def _stale_message(summary: dict[str, Any]) -> str:
     """舊檔提醒：數量與前幾個路徑。"""
-    paths = [
-        issue["path"]
-        for issue in summary.get("issues", [])
-        if issue.get("reason") == "stale_output"
-    ]
+    paths = summary.get("stale_paths", [])
     more = " 等" if summary["stale_files"] > 3 else ""
     return (
         f"輸出資料夾裡有 {summary['stale_files']:,} 個舊檔這次沒有可用的譯文，"
         f"不是這次的成品：{'、'.join(paths[:3])}{more}；不需要時請自行刪除"
     )
+
+
+def _run_sources(
+    db, sources: list[str], options: MdPipelineOptions, session, runner
+) -> list[Any]:
+    """逐一處理來源資料夾；舊檔要等全部跑完才能確定（別的來源可能產生同一個檔案）。"""
+    convert = _zh_cn_converter() if options.read_zh_cn else None
+    refreshed: set[str] = set()
+    reports = [
+        run_md_pipeline(
+            db,
+            folder,
+            options,
+            session=session,
+            convert=convert,
+            translation_runner=runner,
+            refreshed=refreshed,
+        )
+        for folder in sources
+    ]
+    settle_stale_outputs(reports, refreshed)
+    return reports
 
 
 def run_md_pipeline_service(
@@ -226,18 +245,7 @@ def run_md_pipeline_service(
         )
         if not sources:
             raise ValueError("沒有可處理的來源資料夾（來源不可與輸出資料夾相同）")
-        convert = _zh_cn_converter() if read_zh_cn else None
-        reports = [
-            run_md_pipeline(
-                db,
-                folder,
-                options,
-                session=session,
-                convert=convert,
-                translation_runner=runner,
-            )
-            for folder in sources
-        ]
+        reports = _run_sources(db, sources, options, session, runner)
         for report in reports:
             reason = (getattr(report, "translation", None) or {}).get("reason")
             if reason:

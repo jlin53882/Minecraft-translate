@@ -15,7 +15,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 MANIFEST_NAME = ".md_output_hashes.json"
 
@@ -30,18 +30,40 @@ def _digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _key(out_rel: str) -> str:
+def output_key(out_rel: str) -> str:
     # Windows 路徑不分大小寫：以小寫、正斜線作為紀錄鍵
     return out_rel.replace("\\", "/").lower()
 
 
+def _is_plain_text(value: object) -> bool:
+    """可以寫回紀錄檔的字串：損毀的紀錄可能帶有無法編碼的字元。"""
+    if not isinstance(value, str) or "\0" in value:
+        return False
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _is_output_path(value: object) -> bool:
+    """輸出資料夾內的相對路徑。"""
+    if not value or not _is_plain_text(value):
+        return False
+    path = PureWindowsPath(str(value))
+    return not path.anchor and ".." not in path.parts
+
+
 def _stale_items(data: object) -> list[dict[str, str]]:
-    """紀錄檔裡格式正確的舊檔清單。"""
+    """紀錄檔裡格式正確的舊檔清單；損毀的項目略過，不影響發布與打包。"""
     raw = data.get("stale") if isinstance(data, dict) else None
     return [
-        {"path": item["path"], "reason": str(item.get("reason") or "")}
+        {
+            "path": item["path"],
+            "reason": reason if _is_plain_text(reason := item.get("reason")) else "",
+        }
         for item in (raw if isinstance(raw, list) else [])
-        if isinstance(item, dict) and isinstance(item.get("path"), str)
+        if isinstance(item, dict) and _is_output_path(item.get("path"))
     ]
 
 
@@ -49,7 +71,7 @@ def stale_outputs(folder: Path) -> list[str]:
     """資料夾裡仍存在、但最近一次發布沒有重新產生的檔案（相對路徑）。"""
     try:
         data = json.loads((folder / MANIFEST_NAME).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return []
     return [
         item["path"] for item in _stale_items(data) if (folder / item["path"]).is_file()
@@ -69,13 +91,15 @@ class OutputGuard:
             raw = data.get("files") if isinstance(data, dict) else None
             if isinstance(raw, dict):
                 self._hashes = {str(k): v for k, v in raw.items() if isinstance(v, str)}
-            self._stale = {_key(item["path"]): item for item in _stale_items(data)}
-        except (OSError, ValueError):
+            self._stale = {
+                output_key(item["path"]): item for item in _stale_items(data)
+            }
+        except (OSError, ValueError, RecursionError):
             self._hashes = {}  # 紀錄不存在或損毀：全部視為沒有紀錄
 
     def is_manually_edited(self, out_rel: str, out_path: Path) -> bool:
         """輸出檔存在、有紀錄，且現在的內容與上次寫入的不同。"""
-        recorded = self._hashes.get(_key(out_rel))
+        recorded = self._hashes.get(output_key(out_rel))
         if recorded is None or not out_path.is_file():
             return False
         try:
@@ -87,7 +111,7 @@ class OutputGuard:
         """這次沒有產生的輸出檔若還在，回傳它與上次寫入內容的關係；不存在時回傳 None。"""
         if not out_path.is_file():
             return None
-        if _key(out_rel) not in self._hashes:
+        if output_key(out_rel) not in self._hashes:
             return STALE_UNKNOWN
         return (
             STALE_EDITED
@@ -98,14 +122,14 @@ class OutputGuard:
     def mark_stale(self, out_rel: str, reason: str) -> None:
         """記下舊檔，讓之後的打包能提醒；檔案本身不動。"""
         item = {"path": out_rel.replace("\\", "/"), "reason": reason}
-        if self._stale.get(_key(out_rel)) != item:
-            self._stale[_key(out_rel)] = item
+        if self._stale.get(output_key(out_rel)) != item:
+            self._stale[output_key(out_rel)] = item
             self._dirty = True
 
     def record(self, out_rel: str, out_path: Path) -> None:
         """記錄剛寫完的檔案（讀回實際位元組：換行轉換由平台決定）。"""
-        self._hashes[_key(out_rel)] = _digest(out_path.read_bytes())
-        self._stale.pop(_key(out_rel), None)
+        self._hashes[output_key(out_rel)] = _digest(out_path.read_bytes())
+        self._stale.pop(output_key(out_rel), None)
         self._dirty = True
 
     def save(self) -> None:

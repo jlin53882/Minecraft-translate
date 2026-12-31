@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 import re
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -28,6 +28,7 @@ from translation_tool.core.md_output_guard import (
     MANIFEST_NAME,
     STALE_EDITED,
     OutputGuard,
+    output_key,
 )
 from translation_tool.core.oracle_index import (
     is_translatable_meta,
@@ -142,8 +143,9 @@ class MdOutputReport:
     blocks_rejected: int = 0  # 譯文特殊字元或指南標記與原文不一致，輸出保留原文
     skipped_untranslated: int = 0
     skipped_manual_edit: int = 0
-    stale_files: int = 0  # 這次沒有產生、但輸出資料夾裡還留著的舊檔
     issues: list[dict[str, str]] = field(default_factory=list)
+    # 這次沒有產生、但輸出資料夾裡還留著的舊檔（鍵是 ``output_key``）
+    stale: dict[str, dict[str, str]] = field(default_factory=dict)
 
 
 @dataclass
@@ -159,7 +161,13 @@ class MdPipelineReport:
 
     @property
     def issues(self) -> list[dict[str, str]]:
-        return [*self.scan.issues, *(self.output.issues if self.output else [])]
+        if self.output is None:
+            return list(self.scan.issues)
+        return [
+            *self.scan.issues,
+            *self.output.issues,
+            *self.output.stale.values(),
+        ]
 
     @property
     def _translation_failed(self) -> bool:
@@ -188,7 +196,10 @@ class MdPipelineReport:
             "blocks_missing": out.blocks_missing if out else 0,
             "blocks_rejected": out.blocks_rejected if out else 0,
             "skipped_manual_edit": out.skipped_manual_edit if out else 0,
-            "stale_files": out.stale_files if out else 0,
+            "stale_files": len(out.stale) if out else 0,
+            "stale_paths": [i["path"] for i in out.stale.values()][:_MAX_ISSUES]
+            if out
+            else [],
             "issues": self.issues[:_MAX_ISSUES],
             "timing_sec": dict(self.timing_sec),
         }
@@ -481,8 +492,15 @@ def export_md_overlay(
     options: MdPipelineOptions,
     *,
     session=None,
+    refreshed: set[str] | None = None,
 ) -> MdOutputReport:
-    """依 DB 的生效譯文輸出繁中指南；不修改來源，也不動 DB。"""
+    """依 DB 的生效譯文輸出繁中指南；不修改來源，也不動 DB。
+
+    ``refreshed`` 收集這次會產生的輸出檔（``output_key``）；同一次工作有多個來源資料夾時
+    共用一個，別的來源產生的檔案才不會被當成舊檔。
+    """
+    refreshed = set() if refreshed is None else refreshed
+    unavailable: list[tuple[MdSourceFile, bool]] = []
     output = Path(str(options.output_root or "")).expanduser()
     # 只有發布才寫輸出資料夾；同步 DB 步驟即使填了輸出資料夾也只計算輸出計畫
     write_files = options.publish and not options.dry_run
@@ -502,17 +520,19 @@ def export_md_overlay(
             report.blocks_translated += translated
             if translated == 0:
                 report.skipped_untranslated += 1
-                _note_stale_output(
-                    output, source, guard, report, report.blocks_rejected > rejected
-                )
+                unavailable.append((source, report.blocks_rejected > rejected))
                 continue
             report.files_planned += 1
+            refreshed.add(output_key(source.out_rel))
             if not write_files or guard is None:
                 continue
             if _write_output(output, source, current, guard, report, source_root):
                 wrote_resource_pack |= (
                     source.out_rel.split("/")[0].casefold() in _RESOURCE_ROOTS
                 )
+        for source, was_rejected in unavailable:
+            if output_key(source.out_rel) not in refreshed:
+                _note_stale_output(output, source, guard, report, was_rejected)
     finally:
         if guard is not None and write_files:
             guard.save()
@@ -537,16 +557,27 @@ def _note_stale_output(
         return
     reason = "譯文與原文不一致，全部沒有採用" if rejected else "目前沒有譯文"
     guard.mark_stale(source.out_rel, reason)
-    report.stale_files += 1
-    if len(report.issues) < _MAX_ISSUES:
-        edited = "，而且被手動修改過" if state == STALE_EDITED else ""
-        report.issues.append(
-            {
-                "path": source.out_rel,
-                "reason": "stale_output",
-                "detail": f"{reason}；輸出資料夾裡的是舊檔{edited}，沒有更新也沒有刪除",
-            }
-        )
+    edited = "，而且被手動修改過" if state == STALE_EDITED else ""
+    report.stale[output_key(source.out_rel)] = {
+        "path": source.out_rel,
+        "reason": "stale_output",
+        "detail": f"{reason}；輸出資料夾裡的是舊檔{edited}，沒有更新也沒有刪除",
+    }
+
+
+def settle_stale_outputs(
+    reports: Iterable[MdPipelineReport], refreshed: set[str]
+) -> None:
+    """多個來源資料夾都跑完後，拿掉後來由別的來源產生、或重複列出的舊檔。"""
+    seen = set(refreshed)
+    for report in reports:
+        output = getattr(report, "output", None)
+        if output is None:
+            continue
+        for key in list(output.stale):
+            if key in seen:
+                del output.stale[key]
+            seen.add(key)
 
 
 def _inside(path: Path, parent: Path) -> bool:
@@ -632,8 +663,12 @@ def run_md_pipeline(
     session=None,
     convert: Callable[[str], str] | None = None,
     translation_runner: Callable[..., Any] | None = None,
+    refreshed: set[str] | None = None,
 ) -> MdPipelineReport:
-    """來源分析 → DB 同步 → 可選 LM 翻譯 → 可選 overlay 輸出。"""
+    """來源分析 → DB 同步 → 可選 LM 翻譯 → 可選 overlay 輸出。
+
+    ``refreshed`` 見 :func:`export_md_overlay`。
+    """
     started = time.perf_counter()
     if db is None and not options.dry_run:
         raise MdPipelineError("正式同步需要資料庫；預覽模式可不提供資料庫")
@@ -676,7 +711,9 @@ def run_md_pipeline(
 
     if db is not None and options.output_root:
         phase = time.perf_counter()
-        report.output = export_md_overlay(db, scan, options, session=session)
+        report.output = export_md_overlay(
+            db, scan, options, session=session, refreshed=refreshed
+        )
         report.timing_sec["export"] = time.perf_counter() - phase
     report.timing_sec["total"] = time.perf_counter() - started
     return report

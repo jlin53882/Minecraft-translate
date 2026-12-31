@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
 
+from translation_tool.core.md_output_guard import MANIFEST_NAME, OutputGuard
 from translation_tool.core.output_bundler import bundle_outputs_generator
 from translation_tool.translation_db import md_pipeline
 from translation_tool.translation_db.md_pipeline import (
@@ -14,6 +16,7 @@ from translation_tool.translation_db.md_pipeline import (
     discover_md_source_folders,
     run_md_pipeline,
     scan_md_sources,
+    settle_stale_outputs,
 )
 from translation_tool.translation_db.repository import TranslationDB
 from translation_tool.translation_db.schema import KIND_GUIDE
@@ -345,6 +348,70 @@ def test_old_output_without_a_record_is_listed_but_untouched(tmp_path, db):
 
     assert run().as_dict()["stale_files"] == 1
     assert (guides / "a.md").read_text(encoding="utf-8") == "別人放的\n"
+
+
+def test_file_written_by_another_source_is_not_an_old_file(tmp_path, db):
+    """兩個來源檔對到同一個輸出檔時，另一個來源這次產生了它就不是舊檔。"""
+    _guides, options, _run = _stale_setup(tmp_path, db)
+    first, second = tmp_path / "in", tmp_path / "in2"
+    text = (first / "assets/demo/guide/a.md").read_text(encoding="utf-8")
+    _write(second / "assets/demo/guide/a.md", text.replace("holds 8", "has nine"))
+    for order in ([first, second], [second, first]):
+        refreshed: set[str] = set()
+        reports = [
+            run_md_pipeline(db, folder, options, refreshed=refreshed)
+            for folder in order
+        ]
+        settle_stale_outputs(reports, refreshed)
+        assert [r.as_dict()["stale_paths"] for r in reports] == [[], []]
+        assert _bundle_logs(Path(options.output_root), tmp_path) == []
+
+
+def test_old_files_stay_listed_when_there_are_many_other_issues(tmp_path, db):
+    _guides, _options, run = _stale_setup(tmp_path, db)
+    run()
+    _reject(db)
+    report = run()
+    report.scan.issues += [{"path": "x", "reason": "misaligned", "detail": ""}] * 300
+
+    summary = report.as_dict()
+
+    assert len(summary["issues"]) == 200
+    assert [Path(path).name for path in summary["stale_paths"]] == ["a.md", "b.md"]
+
+
+def test_old_files_in_a_wrapped_output_are_mentioned_when_packing(tmp_path):
+    out = tmp_path / "out"
+    rel = "root/assets/demo/guide/_zh_tw/a.md"
+    guard = OutputGuard(out)
+    _write(out / rel, "之前的內容\n")
+    guard.mark_stale(rel, "目前沒有譯文")
+    guard.save()
+
+    for _again in range(2):
+        (message,) = _bundle_logs(out, tmp_path)
+        assert "1 個指南檔" in message
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        {"path": "assets/\ud800.md"},
+        {"path": "assets/a.md", "reason": "\ud800"},
+        {"path": "assets/\0.md"},
+        {"path": "../a.md"},
+        {"path": "C:/a.md"},
+        {"path": ["a.md"]},
+        "a.md",
+    ],
+)
+def test_damaged_old_file_list_never_stops_a_publish(tmp_path, db, item):
+    _guides, options, run = _stale_setup(tmp_path, db)
+    out = Path(options.output_root)
+    _write(out / MANIFEST_NAME, json.dumps({"files": {}, "stale": [item]}))
+
+    assert run().as_dict()["output_files"] == 2
+    assert _bundle_logs(out, tmp_path) == []
 
 
 def test_interrupted_publish_keeps_the_old_file_list(tmp_path, db, monkeypatch):

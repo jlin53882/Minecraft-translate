@@ -631,12 +631,18 @@ def _source_locale_skip_message(skipped: list[str]) -> str:
 
 def _stale_guide_message(resource_folders: list[tuple[str, str, str]]) -> str:
     """指南輸出裡最近一次發布沒有重新產生的舊檔；照樣打包，只提醒。沒有時回傳空字串。"""
-    stale = [
-        path
-        for _label, folder, _base in resource_folders
-        for path in stale_outputs(Path(folder).parent)
-        if path.lower().startswith("assets/")
-    ]
+    stale: list[str] = []
+    seen: set[str] = set()
+    for _label, folder, _base in resource_folders:
+        assets = Path(folder)
+        # 輸出可能多包一層（``root/assets/``），紀錄檔放在輸出資料夾最上層
+        for output in list(assets.parents)[:2]:
+            for path in stale_outputs(output):
+                target = output / path
+                key = _norm(str(target))
+                if target.is_relative_to(assets) and key not in seen:
+                    seen.add(key)
+                    stale.append(path)
     if not stale:
         return ""
     more = " 等" if len(stale) > 3 else ""
