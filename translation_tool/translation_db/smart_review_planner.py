@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any
 
+from translation_tool.core.meaning_conflicts import meaning_conflicts
 from translation_tool.translation_db.models import SmartReviewSnapshot
 from translation_tool.translation_db.smart_review_escalation import (
     ADJACENT_FINGERPRINT,
@@ -356,14 +357,19 @@ def _rules_are_current(candidate: Mapping[str, Any]) -> bool:
 
     人工決定（已套用、已拒絕）不受提示詞改版影響；其他 AI 結果只有在規則指紋相同時才可
     重用，沒有指紋的舊紀錄無法證明規則相同，視為不同。沒有經過歷史讀取（未帶
-    ``_history_rules``）的候選不套用這項檢查。
+    ``_history_rules``）的候選不比對指紋。AI 建議的數字或方向與原文衝突時，同樣視為規則
+    不同而重新送審：指紋只涵蓋送給模型的內容，不含收到回覆後的檢查。
     """
-    if "_history_rules" not in candidate:
-        return True
     if candidate.get("status") in {
         SmartReviewStatus.APPLIED,
         SmartReviewStatus.REJECTED,
     }:
+        return True
+    if candidate.get("decision") == "suggest_revision" and meaning_conflicts(
+        str(candidate.get("en_us") or ""), str(candidate.get("suggested_zh_tw") or "")
+    ):
+        return False
+    if "_history_rules" not in candidate:
         return True
     return candidate["_history_rules"] == smart_review_rules_fingerprint()
 

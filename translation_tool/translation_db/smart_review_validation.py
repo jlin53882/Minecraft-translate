@@ -193,6 +193,23 @@ def _validate_item(
     }
 
 
+def suggestion_rejection(
+    en_us: object, proposed: object, suggested: object, *, kind: object
+) -> str | None:
+    """智慧校對的譯文寫入資料庫前的檢查；不能寫入時回傳原因代碼。
+
+    格式一律檢查。譯文就是 AI 建議、沒有被人改過時，另外檢查數字與方向：歷史裡的建議
+    可能是沒有這項檢查時產生的。人改過的內容以人的判斷為準。
+    """
+    source, text = str(en_us or ""), str(proposed or "")
+    if translation_issues(source, text, kind=str(kind or "lang"), repair=False):
+        return "suggested_zh_tw_format_invalid"
+    unedited = text.strip() == str(suggested or "").strip()
+    if unedited and meaning_conflicts(source, text):
+        return "suggested_zh_tw_meaning_conflict"
+    return None
+
+
 def parse_smart_review_response(
     raw: str,
     snapshots: Sequence[SmartReviewSnapshot],

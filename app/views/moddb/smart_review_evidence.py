@@ -33,7 +33,7 @@ _NOT_APPLICABLE = {
     SmartReviewStatus.NEEDS_CONTEXT: "AI 表示需要更多上下文才能判斷，沒有提供建議譯文。",
     SmartReviewStatus.NO_CHANGE: "AI 認為目前譯文不用修改，沒有建議譯文。",
     SmartReviewStatus.INVALID: "AI 的回應沒有通過驗證，不能套用。",
-    SmartReviewStatus.INVALID_FORMAT: "草稿的格式未通過檢查，這筆已鎖定；請重新校對。",
+    SmartReviewStatus.INVALID_FORMAT: "譯文的格式或數字、方向檢查未通過，這筆已鎖定；請重新校對。",
     SmartReviewStatus.STALE: "資料庫內容在校對後已變更，這筆已過期；請重新校對。",
 }
 _MANUAL_EDIT_HINTS = {
@@ -42,7 +42,7 @@ _MANUAL_EDIT_HINTS = {
     SmartReviewStatus.NEEDS_CONTEXT: "AI 沒有提供建議譯文；草稿預設為目前譯文，可直接修改後套用。",
     SmartReviewStatus.NO_CHANGE: "AI 認為不用修改；草稿預設為目前譯文，仍可修改後套用。",
     SmartReviewStatus.INVALID: "AI 的回應沒有通過驗證；草稿預設為目前譯文，可直接修改後套用。",
-    SmartReviewStatus.INVALID_FORMAT: "先前的草稿格式未通過檢查；請修正草稿後套用。",
+    SmartReviewStatus.INVALID_FORMAT: "格式或數字、方向檢查未通過；請修正草稿後套用。",
     SmartReviewStatus.STALE: "資料庫內容在校對後已變更；已對齊目前譯文，可直接修改後套用。",
 }
 _INVALID_STATUSES = frozenset(
