@@ -79,9 +79,11 @@ from translation_tool.core.provider_prompts import (
     add_item_keys,
     batch_size_cap,
     build_batch_prompt,
+    configured_prompt_text,
     dedicated_prompt,
     dedicated_provider,
     gemini_thinking_level,
+    request_history_token_limit,
     required_terms,
     uses_gemini_prompt,
 )
@@ -711,7 +713,9 @@ class _BatchRuntime:
     provider_attempts: int = 0
     remaining_item_ids: list[str] = field(default_factory=list)
     send_item_keys: bool = False  # 每一筆都附上鍵（Gemini 專用提示詞）
-    dedicated_prompt: bool = False  # 套用專用提示詞時才還原模型換過寫法的格式記號
+    # 套用專用提示詞時才還原模型換過寫法的格式記號、送出 flash-lite 的思考強度
+    dedicated_prompt: bool = False
+    history_token_limit: int | None = None  # 每次請求附上的歷史上限；None 表示全部
     terminology_cache: dict[int, tuple[tuple[str, str], ...]] = field(
         default_factory=dict
     )
@@ -743,6 +747,7 @@ class _BatchPromptContext:
     retry_same_as_source: bool
     gemini_prompt: bool = False
     dedicated_prompt: bool = False
+    history_token_limit: int | None = None
 
 
 @dataclass(frozen=True)
@@ -769,15 +774,6 @@ def _usable_model_indices(runtime: _BatchRuntime, quota) -> list[int]:
         if index not in runtime.missing_models
         and not quota.is_blocked(name, runtime.quota_owner)
     ]
-
-
-def _prompt_text(value: object, fallback: str) -> str:
-    """正規化設定提示詞，不把設定處理混入批次迴圈。"""
-    if isinstance(value, str):
-        return value
-    if isinstance(value, dict):
-        return str(value.get("content") or value.get("text") or value)
-    return str(value or fallback)
 
 
 def _estimate_conversation_history_tokens(
@@ -947,14 +943,8 @@ def _build_batch_prompt_context(
 ) -> _BatchPromptContext:
     """建立所有批次規劃器共用的提示詞與 Token 預算契約。"""
     profile = _detect_batch_profile(batch_items)
-    lang_prompt = _prompt_text(
-        lm_cfg.get("lang_system_prompt"),
-        "你正在翻譯 Minecraft 語言檔案（JSON格式）。",
-    )
-    patchouli_prompt = _prompt_text(
-        lm_cfg.get("patchouli_system_prompt"),
-        "你是專業的 Minecraft Patchouli 手冊翻譯員",
-    )
+    lang_prompt = configured_prompt_text(lm_cfg, "lang")
+    patchouli_prompt = configured_prompt_text(lm_cfg, "patch")
     fixed_prompt = lang_prompt if uses_lang_prompt(profile) else patchouli_prompt
     session_state = next(
         (
@@ -964,7 +954,10 @@ def _build_batch_prompt_context(
         ),
         None,
     )
-    conversation_history = session_state.snapshot() if session_state is not None else []
+    history_limit = request_history_token_limit(lm_cfg, profile)
+    conversation_history = (
+        session_state.snapshot(history_limit) if session_state is not None else []
+    )
     provider = dedicated_provider(lm_cfg)
     effective_prompt = build_batch_prompt(
         fixed_prompt,
@@ -1016,6 +1009,7 @@ def _build_batch_prompt_context(
         quality_retry_fixed_input_tokens=quality_retry_fixed_input_tokens,
         retry_same_as_source=retry_same_as_source,
         gemini_prompt=gemini_prompt,
+        history_token_limit=history_limit,
         dedicated_prompt=dedicated_prompt(
             fixed_prompt, provider=provider, profile=profile
         )
@@ -1044,10 +1038,11 @@ def _profile_max_batch_sizes(lm_cfg: dict) -> dict[str, int | str | None]:
         )
         for profile_name, key in _BATCH_PROFILE_SIZE_KEYS.items()
     }
-    cap = batch_size_cap(lm_cfg)
-    if cap is None:
-        return sizes
-    return {name: min(int(size or cap), cap) for name, size in sizes.items()}
+    caps = {name: batch_size_cap(lm_cfg, name) for name in sizes}
+    return {
+        name: size if caps[name] is None else min(int(size or caps[name]), caps[name])
+        for name, size in sizes.items()
+    }
 
 
 # 內部隱藏設定（不在設定頁，需手動編輯 config.json）的等待秒數上限；超出或非有限值時退回預設。
@@ -1196,6 +1191,7 @@ def _build_batch_runtime(
         remaining_item_ids=[str(index) for index in range(len(batch_items))],
         send_item_keys=prompt_context.gemini_prompt,
         dedicated_prompt=prompt_context.dedicated_prompt,
+        history_token_limit=prompt_context.history_token_limit,
         terminology_cache={
             id(item): tuple(
                 required_terms(
@@ -2625,8 +2621,14 @@ def _finish_successful_batch(
         conversation_history=conversation_history,
     )
     if runtime.session_state is not None:
+        if runtime.history_token_limit is not None:
+            # 請求只附了最近的歷史，更早的仍留在 session，供同模組的其他類型使用
+            new_turns = conversation_history[len(runtime.conversation_history) :]
+            conversation_history = [*runtime.session_state.snapshot(), *new_turns]
         runtime.session_state.replace(conversation_history)
-        runtime.conversation_history = runtime.session_state.snapshot()
+        runtime.conversation_history = runtime.session_state.snapshot(
+            runtime.history_token_limit
+        )
     else:
         runtime.conversation_history = conversation_history
     runtime.completed_calls += 1
@@ -2688,7 +2690,9 @@ def _provider_request_kwargs(
         profile_id = getattr(runtime, "chatgpt_profile_id", None)
         if profile_id:
             kwargs["profile_id"] = profile_id
-    elif level := gemini_thinking_level(runtime.lm_cfg, model_name):
+    elif getattr(runtime, "dedicated_prompt", False) and (
+        level := gemini_thinking_level(runtime.lm_cfg, model_name)
+    ):
         kwargs["reasoning_effort"] = level
     return kwargs
 
@@ -2979,7 +2983,7 @@ def _contract_resend_exhausted(runtime: _BatchRuntime, round_data: _BatchRound) 
     return runtime.contract_retry_rounds > CONTRACT_RESEND_MAX_RETRY_ROUNDS
 
 
-def _min_batch_sizes(lm_cfg: dict) -> tuple[int, int]:
+def _min_batch_sizes(lm_cfg: dict, profile: str) -> tuple[int, int]:
     """失敗縮批的下限（一般, 語言檔）。
 
     flash-lite 的每批上限通常已低於一般下限；照用原本的下限就完全不能縮批，所以改用上限的四分之一。
@@ -2988,7 +2992,7 @@ def _min_batch_sizes(lm_cfg: dict) -> tuple[int, int]:
         lm_cfg.get("min_batch_size")
         or get_schema_default("lm_translator.min_batch_size")
     )
-    cap = batch_size_cap(lm_cfg)
+    cap = batch_size_cap(lm_cfg, profile)
     if cap is None:
         return min_size, MIN_LANG_BATCH_SIZE
     floor = max(1, cap // 4)
@@ -3015,7 +3019,7 @@ def _apply_batch_shrink(
     shrink_factor = _batch_shrink_factor(runtime.lm_cfg)
     basis = min(runtime.batch_size, len(round_data.current_batch))
     new_size = int(basis * shrink_factor)
-    min_size, min_lang_size = _min_batch_sizes(runtime.lm_cfg)
+    min_size, min_lang_size = _min_batch_sizes(runtime.lm_cfg, runtime.batch_profile)
     if runtime.batch_profile == "lang" and new_size < min_lang_size:
         new_size = min_lang_size if basis > min_lang_size else 0
     elif new_size < min_size:

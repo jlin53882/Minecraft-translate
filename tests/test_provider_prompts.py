@@ -195,18 +195,38 @@ def test_planner_and_live_batches_use_the_same_cap(monkeypatch, extra, expected)
 
 
 @pytest.mark.parametrize(
-    ("extra", "limit"), [({}, 4_000), ({"provider": "chatgpt"}, 32_000)]
+    ("extra", "cache_type", "sent"),
+    [
+        ({}, "lang", 2),
+        ({}, "md", 6),
+        ({"lang_system_prompt": "自訂"}, "lang", 6),
+        ({"lang_system_prompt": "自訂"}, "patchouli", 2),
+        ({"gemini_prompt_strategy": "current"}, "lang", 6),
+    ],
 )
-def test_capped_batches_resend_less_module_history(monkeypatch, extra, limit):
-    lm_cfg = _lm_cfg(**extra)
+def test_capped_batches_resend_less_history_but_the_session_keeps_it(
+    run, monkeypatch, extra, cache_type, sent
+):
+    run.cfg = _lm_cfg(**extra)
     monkeypatch.setattr(
-        lm_moddb_context, "load_config", lambda: {"lm_translator": lm_cfg}
+        lm_moddb_context, "load_config", lambda: {"lm_translator": run.cfg}
     )
-    items = [_item("Copper Sieve", mod_id="demo")]
-
+    items = [_item("Copper Sieve", mod_id="demo", cache_type=cache_type)]
     lm_moddb_context.attach_moddb_context(items, operation_id="op")
+    session = items[0]["_translation_session"]
+    old = [
+        {"role": role, "text": f"{i}" + "銅篩" * 1500}
+        for i in range(3)
+        for role in ("user", "model")
+    ]
+    session.replace(old)
+    run.reply = lambda _text, _n: "銅篩"
 
-    assert items[0]["_translation_session"].max_history_tokens == limit
+    run.execute(items)
+
+    assert session.max_history_tokens == 32_000
+    assert run.calls[0]["conversation_history"] == old[-sent:]
+    assert session.history[:6] == old and len(session.history) == 8
 
 
 def test_item_keys_are_counted_in_the_token_estimate():
@@ -290,6 +310,50 @@ def test_gemini_flash_lite_requests(run):
     sent = [entry for call in run.calls for entry in call["payload"]["items"]]
     assert [entry["key"] for entry in sent] == [item["path"] for item in items]
     assert all("key" not in result for result in results)
+
+
+@pytest.mark.parametrize(
+    ("extra", "cache_type"),
+    [
+        ({"lang_system_prompt": "自訂提示詞"}, "lang"),
+        ({"lang_system_prompt": " "}, "lang"),
+        ({"patchouli_system_prompt": "自訂提示詞"}, "ftbquests"),
+        ({}, "md"),
+    ],
+)
+@pytest.mark.parametrize("broken", [(), (1,)])
+def test_batches_without_the_dedicated_prompt_behave_as_current(
+    run, extra, cache_type, broken
+):
+    """提示詞、思考強度、切批與失敗縮批都和 ``current`` 相同。"""
+    items = [
+        _item(f"Copper Sieve {i}", f"k{i}", cache_type=cache_type) for i in range(90)
+    ]
+    sent = []
+    for strategy in ("current", "detailed-v1"):
+        run.cfg = _lm_cfg(
+            **extra, gemini_prompt_strategy=strategy, initial_batch_size_md=90
+        )
+        run.calls.clear()
+        run.broken_calls = broken
+        run.execute([dict(item) for item in items])
+        sent.append(
+            [
+                {
+                    key: call.get(key)
+                    for key in ("payload", "system_prompt", "reasoning_effort")
+                }
+                for call in run.calls
+            ]
+        )
+        assert (
+            shared_loop.capped_batch_size(
+                90, run.cfg, main._detect_batch_profile(items)
+            )
+            == 90
+        )
+
+    assert sent[0] == sent[1] and sent[0][0]["reasoning_effort"] is None
 
 
 @pytest.mark.parametrize("strategy", ["current", None, "沒有這個版本", 3])
@@ -414,9 +478,11 @@ def test_shrinking_a_capped_batch_always_ends(run):
 
 
 def test_uncapped_batches_keep_their_shrink_limits():
-    assert main._min_batch_sizes(_lm_cfg(**CHATGPT)) == (50, main.MIN_LANG_BATCH_SIZE)
-    assert main._min_batch_sizes(_lm_cfg()) == (10, 10)
-    assert main._min_batch_sizes(_lm_cfg(gemini_lite_batch_size=2)) == (1, 1)
+    unchanged = (50, main.MIN_LANG_BATCH_SIZE)
+    assert main._min_batch_sizes(_lm_cfg(**CHATGPT), "lang") == unchanged
+    assert main._min_batch_sizes(_lm_cfg(), "md") == unchanged
+    assert main._min_batch_sizes(_lm_cfg(), "lang") == (10, 10)
+    assert main._min_batch_sizes(_lm_cfg(gemini_lite_batch_size=2), "lang") == (1, 1)
 
 
 # --- 還原格式記號 -----------------------------------------------------------

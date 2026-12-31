@@ -15,6 +15,7 @@ from typing import Any
 from translation_tool.core.common_batch_executor import CommonBatchExecutor
 from translation_tool.core.lm_batch_budget import (
     is_item_oversized,
+    profile_for_cache_type,
     select_batch_size,
 )
 from translation_tool.core.lm_batch_planner import next_batch
@@ -190,7 +191,7 @@ def _get_default_batch_size(
     suffix = _CACHE_TYPE_SIZE_KEYS.get(cache_type, "lang")
     default = get_default(f"lm_translator.initial_batch_size_{suffix}")
     size = int(lm_cfg.get(f"initial_batch_size_{suffix}", default) or default)
-    return capped_batch_size(size, lm_cfg)
+    return capped_batch_size(size, lm_cfg, profile_for_cache_type(cache_type))
 
 
 def translate_items_with_cache_loop(

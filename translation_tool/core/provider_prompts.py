@@ -13,7 +13,7 @@ import re
 from collections.abc import Sequence
 from typing import Any
 
-from translation_tool.core.lm_session import DEFAULT_SESSION_HISTORY_TOKEN_LIMIT
+from translation_tool.core.lm_batch_budget import uses_lang_prompt
 from translation_tool.core.official_locale import (
     build_translation_prompt,
     item_directive_section,
@@ -175,6 +175,21 @@ def dedicated_provider(lm_cfg: dict) -> str | None:
     return provider if lm_cfg.get(path) in versions else None
 
 
+def configured_prompt_text(lm_cfg: dict, profile: str) -> str:
+    """這個批次類型在設定裡的提示詞；沒有設定時用最短的說明。"""
+    if uses_lang_prompt(profile):
+        value = lm_cfg.get("lang_system_prompt")
+        fallback = "你正在翻譯 Minecraft 語言檔案（JSON格式）。"
+    else:
+        value = lm_cfg.get("patchouli_system_prompt")
+        fallback = "你是專業的 Minecraft Patchouli 手冊翻譯員"
+    if isinstance(value, str):
+        return value
+    if isinstance(value, dict):
+        return str(value.get("content") or value.get("text") or value)
+    return str(value or fallback)
+
+
 def _is_shipped_prompt(prompt: str) -> bool:
     """設定的提示詞是否為任何一版預設值（只差換行符號或行尾空白也算）。"""
     lines = prompt.replace("\r\n", "\n").strip().split("\n")
@@ -307,7 +322,10 @@ def is_flash_lite(model_name: str) -> bool:
 
 
 def gemini_thinking_level(lm_cfg: dict, model_name: str) -> str | None:
-    """flash-lite 要送出的思考強度；其他模型或未啟用專用策略時回傳 None，沿用模型自己的預設。"""
+    """flash-lite 要送出的思考強度；其他模型或未啟用專用策略時回傳 None，沿用模型自己的預設。
+
+    只有實際套用專用提示詞的批次才能呼叫。
+    """
     if dedicated_provider(lm_cfg) != "gemini" or not is_flash_lite(model_name):
         return None
     setting = SETTINGS_BY_PATH["lm_translator.gemini_thinking_level"]
@@ -315,9 +333,16 @@ def gemini_thinking_level(lm_cfg: dict, model_name: str) -> str | None:
     return level if level in setting.choices else setting.default
 
 
-def batch_size_cap(lm_cfg: dict) -> int | None:
-    """專用策略加上 flash-lite 時每批最多幾筆；其他情況，或設定為 0 時不另外限制。"""
-    if dedicated_provider(lm_cfg) != "gemini":
+def batch_size_cap(lm_cfg: dict, profile: str) -> int | None:
+    """這個批次類型套用 Gemini 專用提示詞、又啟用 flash-lite 時每批最多幾筆。
+
+    其他情況（含自訂提示詞與 Markdown），或設定為 0 時不另外限制。
+    """
+    if not uses_gemini_prompt(
+        configured_prompt_text(lm_cfg, profile),
+        provider=dedicated_provider(lm_cfg),
+        profile=profile,
+    ):
         return None
     models = get_models_config({"lm_translator": lm_cfg})
     if not any(cfg["enabled"] and is_flash_lite(name) for name, cfg in models.items()):
@@ -328,20 +353,18 @@ def batch_size_cap(lm_cfg: dict) -> int | None:
     return value or None
 
 
-def session_history_token_limit(lm_cfg: dict) -> int:
-    """同一模組各批之間保留的對話歷史上限。
+def request_history_token_limit(lm_cfg: dict, profile: str) -> int | None:
+    """這種批次每次請求最多附上多少對話歷史；None 表示附上 session 保留的全部。
 
     每次請求都會重送歷史；flash-lite 每批筆數少、請求次數多，保留完整歷史會讓輸入用量變成數倍，
-    只留最近一批左右，足以延續同一模組的譯名。
+    只附最近一批左右，足以延續同一模組的譯名。session 由同模組的各種類型共用，保留量不變。
     """
-    if batch_size_cap(lm_cfg) is None:
-        return DEFAULT_SESSION_HISTORY_TOKEN_LIMIT
-    return _CAPPED_HISTORY_TOKENS
+    return None if batch_size_cap(lm_cfg, profile) is None else _CAPPED_HISTORY_TOKENS
 
 
-def capped_batch_size(size: int, lm_cfg: dict) -> int:
+def capped_batch_size(size: int, lm_cfg: dict, profile: str) -> int:
     """套用 flash-lite 的每批上限。"""
-    cap = batch_size_cap(lm_cfg)
+    cap = batch_size_cap(lm_cfg, profile)
     return size if cap is None else min(size, cap)
 
 
@@ -350,11 +373,12 @@ __all__ = [
     "batch_size_cap",
     "build_batch_prompt",
     "capped_batch_size",
+    "configured_prompt_text",
     "dedicated_prompt",
     "dedicated_provider",
     "gemini_thinking_level",
     "is_flash_lite",
+    "request_history_token_limit",
     "required_terms",
-    "session_history_token_limit",
     "uses_gemini_prompt",
 ]
