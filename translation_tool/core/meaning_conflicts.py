@@ -421,7 +421,7 @@ def _changed_range(source: str, target: str) -> str | None:
         return None
     ratios = _allowed_ratios(source, target)
     if any(
-        a and b and max(a / b, b / a) in ratios
+        a != b and _converted(source, target, ratios, a, b)
         for a, b in zip(before, after, strict=True)
     ):
         return None
@@ -461,7 +461,7 @@ def _changed_scale(source: str, target: str) -> str | None:
         return None
     before, after = found[0][0], found[1][0]
     ratio = max(before / after, after / before)
-    if ratio in _PREFIX_RATIOS or (ratio - 1) * _ROUNDED_WITHIN <= 1:
+    if ratio in _allowed_ratios(source, target) or (ratio - 1) * _ROUNDED_WITHIN <= 1:
         return None
     if after in _mentioned(source) or before in _mentioned(target):
         return None  # 各自指句子裡的不同數字
@@ -503,7 +503,7 @@ def _changed_unit(source: str, target: str) -> str | None:
     )
     for (value, kind), name in sorted(before.items()):
         other = after.get((value, kind), name)
-        if other != name:
+        if value and other != name:  # 0 換成什麼單位都一樣
             return f"單位不同：原文是 {_shown(value)} {name}，譯文寫成{other}"
     return None
 
@@ -549,6 +549,7 @@ _OPPOSITES = tuple(
             (
                 r"\bdisabl|turn(?:s|ed)? off|\bnot\b|n't|\bno\b|unless|toggle|clos|shut|lock|hid|stop|when|while|if\b"
                 r"|\bto\b|remov|skip|suppress|ignor|bypass|mut(?:e|ing)|silen|blacklist|peace|hardcore"
+                r"|prevent|protect|prohibit|block|guard|immun|resist|anti"
             ),
             "啟|開|允許|能|可|顯示|讓|使|支援|勾選|激活|生效|不|別|勿|免|無|防止|阻止|取消",
             "停用|禁用|關閉",
@@ -558,7 +559,7 @@ _OPPOSITES = tuple(
             r"\benabl|turn(?:s|ed)? on|\bnot\b|n't|\bno\b|unless|toggle|open|when|while|if\b",
             (
                 "停|禁|關|不|無|未|取消|解除|移除|隱藏|略過|防止|阻止|沒|廢|免|失效|失去|消失|別|勿"
-                "|靜|抑制|封鎖|屏蔽|保護|防護|保險|癱瘓|黑名單|和平|穿透|穩定|後|時|會"
+                "|防|靜|抑制|封鎖|屏蔽|保護|防護|保險|癱瘓|黑名單|和平|穿透|穩定|後|時|會"
             ),
             "啟用|開啟",
         ),

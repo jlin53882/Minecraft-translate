@@ -254,6 +254,72 @@ def test_held_back_text_already_in_the_pack(
     assert (lang / target).read_text(encoding="utf-8") == old
 
 
+def _write_ai(db, items, texts):
+    db.ingest(VERSION, items)
+    db.write_back(
+        VERSION,
+        [
+            WriteBackItem(i.kind, i.mod_id, i.key, i.en_us, texts[i.en_us])
+            for i in items
+            if i.en_us in texts
+        ],
+    )
+
+
+@pytest.mark.parametrize("allow_partial", [True, False])
+def test_held_back_source_must_still_match_the_scan(db, tmp_path, allow_partial):
+    """擋下的條目原文已改時，不能拿資料庫裡過期的英文蓋掉既有的繁中。"""
+    root = tmp_path / "pack"
+    lang = root / "config/ftbquests/quests/lang"
+    for locale, key, text in (
+        ("en_us", "quest.1.title", "Slows nearby mobs"),
+        ("nb_no", "quest.2.title", "Annet"),
+    ):
+        (lang / locale).mkdir(parents=True)
+        (lang / locale / "one.snbt").write_text(
+            json.dumps({key: text}), encoding="utf-8"
+        )
+    texts = {"Slows nearby mobs": "加速附近的生物", "Annet": "其他"}
+    _write_ai(db, scan_pack_sources(root, VERSION).items, texts)
+    (lang / "en_us/one.snbt").write_text(
+        '{"quest.1.title": "Speeds up nearby mobs"}', encoding="utf-8"
+    )
+    (lang / "zh_tw").mkdir()
+    (lang / "zh_tw/one.snbt").write_text(
+        '{"quest.1.title": "加速附近的生物"}', encoding="utf-8"
+    )
+
+    with pytest.raises(PackOutputError) as caught:
+        export_pack_overlay(
+            db, root, VERSION, tmp_path / "out", allow_partial=allow_partial
+        )
+    if allow_partial:
+        (group,) = caught.value.report.skipped_groups
+        assert group.category == "source_changed"
+
+
+@pytest.mark.parametrize("allow_partial", [True, False])
+def test_unreadable_file_that_is_not_written_does_not_stop_the_rest(
+    db, tmp_path, allow_partial
+):
+    root = tmp_path / "pack"
+    for name, text in (("a", "Slows nearby mobs"), ("b", "Other")):
+        folder = root / f"kubejs/assets/{name}/lang"
+        folder.mkdir(parents=True)
+        (folder / "en_us.json").write_text(json.dumps({"k": text}), encoding="utf-8")
+    texts = {"Slows nearby mobs": "加速附近的生物", "Other": "其他"}
+    _write_ai(db, scan_pack_sources(root, VERSION).items, texts)
+    (root / "kubejs/assets/a/lang/zh_tw.json").write_text("{", encoding="utf-8")
+
+    report = export_pack_overlay(
+        db, root, VERSION, tmp_path / "out", allow_partial=allow_partial
+    )
+
+    written = Path(report.output_root) / "kubejs/assets/b/lang/zh_tw.json"
+    assert "其他" in written.read_text(encoding="utf-8")
+    assert "無法讀取" in report.held_back_left[0]
+
+
 def test_component_json_field_stays_untranslated_and_is_listed(pack, db, tmp_path):
     chapter = pack / "config/ftbquests/quests/chapters/one.snbt"
     chapter.write_text(

@@ -162,6 +162,15 @@ def test_clear_conflicts_are_reported(source, translated, found) -> None:
         ("Stores 2M FE, 100,000 per tick", "儲存兩百萬 FE，每刻 10 萬"),
         ("Lasts 5 seconds, stacks up to 5 times", "疊至 5 時，持續 5s"),
         ("Lasts 5 seconds after 3 hits", "命中 3 次後持續 5s"),
+        ("Drop chance: 0-0.25, with luck 10%", "掉落機率：0～25%，幸運時 10%"),
+        ("Produces 240K FE/min", "每秒產生 4K FE"),
+        ("Produces 100K FE/t", "每秒產生 200 萬 FE"),
+        ("Cooldown: 0 ticks", "冷卻時間：0 秒"),
+        # 開關的是預防或防護功能
+        ("Enable fire spread prevention", "停用火焰蔓延"),
+        ("Enable mob griefing prevention", "停用生物破壞"),
+        ("Enable PvP protection", "停用玩家對戰"),
+        ("Disable mob griefing", "啟用防生物破壞"),
         # 只少寫、只多寫或還沒翻譯：沒有把握，不回報
         ("Has 3 slots", "有欄位"),
         ("Has slots", "有 3 個欄位"),

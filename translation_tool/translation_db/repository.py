@@ -5215,6 +5215,7 @@ class TranslationDB(
         """
         stats = WriteBackStats()
         touched: list[int] = []
+        repaired: set[int] = set()  # 同一批已換過錯譯的條目；後面的重複項目一律略過
         with self._tx() as conn:
             effective_priority = self._stored_priority(conn)
             content_table = content_table_sql(conn)
@@ -5256,13 +5257,13 @@ class TranslationDB(
                         conn.execute(
                             "UPDATE entry SET en_us=? WHERE id=?", (item.en_us, eid)
                         )
-                written = (
-                    self._replace_conflicting_ai(
-                        conn, eid, item, text, effective_priority
-                    )
-                    if source == SRC_AI
-                    else None
-                )
+                written = None
+                if eid in repaired:
+                    written = False
+                elif source == SRC_AI:
+                    written = self._replace_conflicting_ai(conn, eid, item, text)
+                    if written:
+                        repaired.add(eid)
                 if written is None:
                     written = conn.execute(
                         "INSERT OR IGNORE INTO translation (entry_id, source, zh_tw) "
@@ -5275,7 +5276,7 @@ class TranslationDB(
                 else:
                     stats.skipped += 1
                 if fill_other_versions and not (
-                    source == SRC_AI
+                    source in AI_SOURCES
                     and self._is_unconfirmed_conflict(item.mod_id, item.en_us, text)
                 ):
                     blanks = conn.execute(
@@ -5314,15 +5315,13 @@ class TranslationDB(
         entry_id: int,
         item: WriteBackItem,
         text: str,
-        priority: tuple[int, ...],
     ) -> bool | None:
         """生效的是與原文衝突的未審核 AI 譯文時，把重翻結果寫成「AI 補譯修正」。
 
         這種譯文查詢時一律不沿用，重翻結果若因「已有 AI 譯文」而略過，錯譯會一直留在資料庫，
         下次又要重送。新譯文同樣有衝突、已經寫過，或條目在禁止改寫清單時不寫。舊譯文留在歷史。
 
-        回傳是否寫入；``None`` 表示不是這種條目，由呼叫端照一般規則新增。寫入後立刻更新生效
-        譯文，同一批的下一筆才不會再換一次。
+        回傳是否寫入；``None`` 表示不是這種條目，由呼叫端照一般規則新增。
         """
         current = conn.execute(
             "SELECT source, zh_tw, review_status FROM effective WHERE entry_id=?",
@@ -5337,13 +5336,11 @@ class TranslationDB(
             (repair is not None and repair[0] == text)
             or self._is_unconfirmed_conflict(item.mod_id, item.en_us, text)
             or (self._protected and self._protected.contains(conn, entry_id))
-            or not self._store_ai_repair(
-                conn, entry_id, current[1], text, repair, "AI 重翻（數字或方向衝突）"
-            )
         ):
             return False
-        self._refresh(conn, [entry_id], priority=priority)
-        return True
+        return self._store_ai_repair(
+            conn, entry_id, current[1], text, repair, "AI 重翻（數字或方向衝突）"
+        )
 
     @staticmethod
     def _ai_repair_row(conn: sqlite3.Connection, entry_id: int) -> tuple | None:

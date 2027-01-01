@@ -80,11 +80,23 @@ def test_file_created_by_the_tool_loses_every_old_value(pack: OverlayPack):
     assert json.loads(target.read_text(encoding="utf-8")) == {}
 
 
-def test_held_back_translation_is_removed_from_the_deployed_file(pack: OverlayPack):
+@pytest.mark.parametrize(
+    ("author", "expected"),
+    [
+        (None, {}),
+        ({"fresh.a": "加速附近的生物", "fresh.b": "作者的"}, {"fresh.b": "作者的"}),
+    ],
+    ids=["tool-file", "author-file-has-the-same-mistake"],
+)
+def test_held_back_translation_is_removed_from_the_deployed_file(
+    pack: OverlayPack, author, expected
+):
     """部署後才被判定數字或方向不符的 AI 譯文，整個檔案都被擋下時也要從遊戲檔案移除。"""
     source, wrong = "Slows nearby mobs", "加速附近的生物"
     pack.write("kubejs/assets/fresh/lang/en_us.json", {"fresh.a": source})
     pack.scan()
+    if author:
+        pack.write("kubejs/assets/fresh/lang/zh_tw.json", author)
     pack.translate({source: "減慢附近的生物"})
     pack.deploy()
     target = pack.root / "kubejs/assets/fresh/lang/zh_tw.json"
@@ -103,8 +115,12 @@ def test_held_back_translation_is_removed_from_the_deployed_file(pack: OverlayPa
     pack.deploy()
 
     assert len(pack.report.held_back) == 1
+    assert pack.report.held_back_left == []
     assert pack.report.managed_removed == 1
-    assert json.loads(target.read_text(encoding="utf-8")) == {}
+    assert json.loads(target.read_text(encoding="utf-8")) == expected
+
+    pack.deploy()  # 再部署一次結果相同，也不會被當成手動修改
+    assert json.loads(target.read_text(encoding="utf-8")) == expected
 
 
 def test_keys_now_provided_by_the_mod_are_removed(pack: OverlayPack):

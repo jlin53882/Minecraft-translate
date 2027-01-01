@@ -222,6 +222,39 @@ def test_the_same_entry_is_repaired_once_per_batch(tmp_path):
     db.close()
 
 
+@pytest.mark.parametrize("second", [SLOW_RIGHT, "讓附近的生物變慢"])
+def test_repairing_an_ai_repair_twice_in_one_batch_writes_once(tmp_path, second):
+    db = _slow_db(tmp_path / "t.db", SRC_AI_REPAIR)
+
+    stats = _write(db, SLOW_RIGHT, second)
+
+    assert (stats.written, stats.skipped) == (1, 1)
+    assert _rows(db) == [(SRC_AI_REPAIR, SLOW_RIGHT)]
+    db.close()
+
+
+def test_one_repair_per_batch_even_when_the_old_text_still_wins(tmp_path):
+    db = _slow_db(tmp_path / "t.db", SRC_AI)
+    db.set_priority((SRC_AI, SRC_AI_REPAIR, SRC_JAR_TW))
+
+    assert _write(db, SLOW_RIGHT, "讓附近的生物變慢").written == 1
+    assert _rows(db) == [(SRC_AI, SLOW_WRONG), (SRC_AI_REPAIR, SLOW_RIGHT)]
+    db.close()
+
+
+@pytest.mark.parametrize("written_as", [SRC_AI, SRC_AI_REPAIR])
+def test_conflicting_text_is_not_copied_whatever_ai_source_writes_it(
+    tmp_path, written_as
+):
+    db = TranslationDB(tmp_path / "t.db")
+    db.ingest("1.20.1", [ScanItem(KIND_LANG, "foo", "k", SLOW)])
+
+    for text, filled in (("加快生物", 0), (SLOW_RIGHT, 1)):
+        item = WriteBackItem(KIND_LANG, "foo", "k", SLOW, text)
+        assert db.write_back(VERSION, [item], source=written_as).filled_other == filled
+    db.close()
+
+
 def test_a_repair_hidden_by_the_source_order_is_not_written_again(tmp_path):
     db = _slow_db(tmp_path / "t.db", SRC_AI)
     db.set_priority((SRC_AI, SRC_AI_REPAIR, SRC_JAR_TW))
