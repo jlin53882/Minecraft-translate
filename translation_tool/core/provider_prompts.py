@@ -171,8 +171,9 @@ def dedicated_provider(lm_cfg: dict) -> str | None:
     if provider not in _DEDICATED_PROMPTS:
         return None
     path = f"{provider}_prompt_strategy"
-    versions = SETTINGS_BY_PATH[f"lm_translator.{path}"].choices[1:]
-    return provider if lm_cfg.get(path) in versions else None
+    setting = SETTINGS_BY_PATH[f"lm_translator.{path}"]
+    chosen = lm_cfg.get(path, get_default(setting.path))
+    return provider if chosen in setting.choices[1:] else None
 
 
 def configured_prompt_text(lm_cfg: dict, profile: str) -> str:

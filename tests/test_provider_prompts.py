@@ -452,10 +452,21 @@ def test_marker_style_is_only_restored_with_the_dedicated_prompt(run, strategy, 
     assert results[0]["text"] == r"保持乾燥！\n帶上船。"
 
 
-def test_new_settings_default_to_the_current_behaviour():
-    for provider in ("gemini", "chatgpt"):
-        assert get_default(f"lm_translator.{provider}_prompt_strategy") == "current"
-        assert prompts.dedicated_provider({"provider": provider}) is None
+def test_gemini_uses_the_dedicated_prompt_unless_told_otherwise(run):
+    """沒有調過設定的使用者（設定檔沒有這一欄）也要得到品質較好的做法。"""
+    assert get_default("lm_translator.gemini_prompt_strategy") == "detailed-v1"
+    assert get_default("lm_translator.chatgpt_prompt_strategy") == "current"
+    assert prompts.dedicated_provider({"provider": "chatgpt"}) is None
+    chosen = {"provider": "gemini", "gemini_prompt_strategy": "current"}
+    assert prompts.dedicated_provider(chosen) is None
+
+    run.cfg = _lm_cfg()
+    del run.cfg["gemini_prompt_strategy"]
+    run.execute([_item(f"Copper Sieve {i}", f"item.demo.k{i}") for i in range(41)])
+
+    assert [len(call["payload"]["items"]) for call in run.calls] == [40, 1]
+    assert {call["reasoning_effort"] for call in run.calls} == {"high"}
+    assert run.calls[0]["system_prompt"] != LANG_DEFAULT
 
 
 def test_long_keys_are_trimmed_from_the_front(run):

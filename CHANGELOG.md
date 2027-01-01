@@ -9,8 +9,12 @@
 
 ## [Unreleased]
 
+### Gemini 預設使用專用提示詞
+- 沒有調過設定就使用 `detailed-v1`，不必自己去設定頁開啟。flash-lite 會思考得比較久、每批最多 40 筆，所以請求次數與輸出用量會增加；想省額度可在設定頁改成 `current`。
+- 自己改過的提示詞照舊使用；設定檔已經明確選擇 `current` 的也不變。ChatGPT 的預設不變。
+
 ### 可以替 Gemini 與 ChatGPT 選用專用提示詞
-- 設定頁新增「提示詞策略」：Gemini 可選 `detailed-v1`（逐步說明加範例），ChatGPT 可選 `compact-v1`（精簡規則，較省 token）。預設都是 `current`，送出的內容與原本相同；隨時可以改回。
+- 設定頁新增「提示詞策略」：Gemini 可選 `detailed-v1`（逐步說明加範例），ChatGPT 可選 `compact-v1`（精簡規則，較省 token）。選 `current` 時送出的內容與原本相同；隨時可以切換。
 - 只有提示詞維持預設內容時才會套用；自己改過或清空的提示詞、Markdown 批次都照原本的方式送出。
 - 選 `detailed-v1` 並使用 Gemini 3 系列的 flash-lite 時，會要求較高的思考強度、每批最多 40 筆，並限制附上的對話歷史；思考強度與每批筆數可在設定頁調整。
 
