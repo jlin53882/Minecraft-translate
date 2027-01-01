@@ -22,7 +22,7 @@
 
 ### Gemini flash-lite 的每批上限與思考強度
 
-flash-lite 一批塞太多筆時品質會下降，而且它預設幾乎不思考。`gemini_prompt_strategy` 為 `detailed-v1`，而且設定檔啟用了 Gemini 3 系列的 flash-lite 時
+flash-lite 一批塞太多筆時品質會下降，而且它預設幾乎不思考。`gemini_prompt_strategy` 為 `detailed-v1`（預設），而且設定檔啟用了 Gemini 3 系列的 flash-lite 時
 （`translation_tool/core/provider_prompts.py`）：
 
 | 設定 | 預設 | 作用 |
@@ -139,8 +139,8 @@ request slot 在真正發送前仍可取消，但一旦提交就固定保留，�
 
 ## 依供應商切換的提示詞
 
-`lm_translator.gemini_prompt_strategy` 與 `lm_translator.chatgpt_prompt_strategy` 預設都是 `current`：送出設定頁的提示詞，
-行為與沒有專用提示詞時相同。選 `detailed-v1`（Gemini）或 `compact-v1`（ChatGPT），而且設定頁的提示詞維持預設內容時，
+`lm_translator.gemini_prompt_strategy` 預設是 `detailed-v1`，設定檔沒有這一欄也一樣；`lm_translator.chatgpt_prompt_strategy` 預設是 `current`。
+`current` 送出設定頁的提示詞，行為與沒有專用提示詞時相同。使用 `detailed-v1`（Gemini）或 `compact-v1`（ChatGPT），而且設定頁的提示詞維持預設內容時，
 `provider_prompts.build_batch_prompt` 改用專用提示詞；內容改過就照設定送出。改回 `current` 下一批就恢復。
 日後修改專用提示詞要新增版本名稱，不直接覆寫已發布的版本。
 是否為預設值以正規化後的 SHA-256 判斷，涵蓋曾經提供過的每一版預設值，所以設定檔存著舊版預設值也會套用。
