@@ -218,7 +218,7 @@ def test_conflicting_ai_translation_is_held_back(pack, db, tmp_path, trusted):
 def test_held_back_text_already_in_the_pack(
     db, tmp_path, folder, source, target, other_text
 ):
-    """模組包既有檔案裡完全相同的錯譯一併換回原文；沒輸出該檔時要說明還留著。"""
+    """模組包既有檔案裡相同的舊值不刪改（可能是使用者自己寫的），但要列出來。"""
     root = tmp_path / "pack"
     lang = root / folder
     lang.mkdir(parents=True)
@@ -244,13 +244,12 @@ def test_held_back_text_already_in_the_pack(
 
     assert len(report.held_back) == 1
     output = tmp_path / "out" / folder / target
+    assert report.held_back_left == [f"{folder}/{target}:quest.1.title"]
     if other_text is None:
-        assert report.held_back_left == [f"{folder}/{target}:quest.1.title"]
         assert not output.exists()
         return
     text = output.read_text(encoding="utf-8")
-    assert report.held_back_left == []
-    assert "加速附近的生物" not in text and "其他" in text
+    assert "加速附近的生物" in text and "其他" in text
     assert (lang / target).read_text(encoding="utf-8") == old
 
 
@@ -298,9 +297,42 @@ def test_held_back_source_must_still_match_the_scan(db, tmp_path, allow_partial)
         assert group.category == "source_changed"
 
 
+@pytest.mark.parametrize("removed", ["key", "file"])
+def test_old_value_is_listed_when_its_quest_source_is_gone(db, tmp_path, removed):
+    root = tmp_path / "pack"
+    lang = root / "config/ftbquests/quests/lang"
+    lang.mkdir(parents=True)
+    (lang / "en_us.snbt").write_text(
+        '{"quest.1.title": "Slows nearby mobs"}', encoding="utf-8"
+    )
+    (root / "kubejs/assets/b/lang").mkdir(parents=True)
+    (root / "kubejs/assets/b/lang/en_us.json").write_text('{"k": "Other"}')
+    texts = {"Slows nearby mobs": "加速附近的生物", "Other": "其他"}
+    _write_ai(db, scan_pack_sources(root, VERSION).items, texts)
+    (lang / "zh_tw.snbt").write_text(
+        '{"quest.1.title": "加速附近的生物"}', encoding="utf-8"
+    )
+    if removed == "file":
+        (lang / "en_us.snbt").unlink()
+    else:
+        (lang / "en_us.snbt").write_text("{}", encoding="utf-8")
+
+    report = export_pack_overlay(
+        db, root, VERSION, tmp_path / "out", allow_partial=True
+    )
+
+    assert len(report.skipped_groups) == 1
+    assert report.held_back_left == [
+        "config/ftbquests/quests/lang/zh_tw.snbt:quest.1.title"
+    ]
+
+
+@pytest.mark.parametrize(
+    "damaged", ["{", '{"k":' + "[" * 100_000], ids=["broken", "too-deep"]
+)
 @pytest.mark.parametrize("allow_partial", [True, False])
 def test_unreadable_file_that_is_not_written_does_not_stop_the_rest(
-    db, tmp_path, allow_partial
+    db, tmp_path, allow_partial, damaged
 ):
     root = tmp_path / "pack"
     for name, text in (("a", "Slows nearby mobs"), ("b", "Other")):
@@ -309,7 +341,7 @@ def test_unreadable_file_that_is_not_written_does_not_stop_the_rest(
         (folder / "en_us.json").write_text(json.dumps({"k": text}), encoding="utf-8")
     texts = {"Slows nearby mobs": "加速附近的生物", "Other": "其他"}
     _write_ai(db, scan_pack_sources(root, VERSION).items, texts)
-    (root / "kubejs/assets/a/lang/zh_tw.json").write_text("{", encoding="utf-8")
+    (root / "kubejs/assets/a/lang/zh_tw.json").write_text(damaged, encoding="utf-8")
 
     report = export_pack_overlay(
         db, root, VERSION, tmp_path / "out", allow_partial=allow_partial

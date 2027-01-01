@@ -169,6 +169,8 @@ def test_clear_conflicts_are_reported(source, translated, found) -> None:
         # 開關的是預防或防護功能
         ("Enable fire spread prevention", "停用火焰蔓延"),
         ("Enable mob griefing prevention", "停用生物破壞"),
+        ("Disables item drops on death", "啟用死亡保留物品模式"),
+        ("Disable player collisions", "啟用玩家互相穿越模式"),
         ("Enable PvP protection", "停用玩家對戰"),
         ("Disable mob griefing", "啟用防生物破壞"),
         # 只少寫、只多寫或還沒翻譯：沒有把握，不回報

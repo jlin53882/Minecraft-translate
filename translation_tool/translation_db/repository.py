@@ -5257,10 +5257,11 @@ class TranslationDB(
                         conn.execute(
                             "UPDATE entry SET en_us=? WHERE id=?", (item.en_us, eid)
                         )
-                written = None
                 if eid in repaired:
-                    written = False
-                elif source == SRC_AI:
+                    stats.skipped += 1
+                    continue
+                written = None
+                if source == SRC_AI:
                     written = self._replace_conflicting_ai(conn, eid, item, text)
                     if written:
                         repaired.add(eid)
@@ -6292,8 +6293,13 @@ class TranslationDB(
         mc_version: str,
         original: str,
         source: int = SRC_AI,
+        *,
+        zh_tw: str,
     ) -> bool:
-        """這個原文（主原文或其他原文）的這一種 AI 譯文是否已審核；找不到對應的列時視為已審核。
+        """這個原文（主原文或其他原文）的這一份 AI 譯文是否已審核；找不到對應的列時視為已審核。
+
+        ``zh_tw`` 是呼叫端手上的譯文：查詢後若已換成別的譯文，新譯文的審核不算在舊譯文上
+        （前後空白可能因配合原文而不同，不比對）。
 
         只看 ``original`` 自己的譯文列：主原文與其他原文可能有相同的中文，審核狀態各自獨立。
 
@@ -6310,18 +6316,19 @@ class TranslationDB(
                     "v.en_us",
                 )
             )
-        states = [
-            row[0]
+        rows = [
+            row
             for joined, original_column in tables
             for row in self._q(
-                f"SELECT {translation_review_sql('t', self.has_review_state)} "
+                f"SELECT {translation_review_sql('t', self.has_review_state)}, t.zh_tw "
                 f"FROM entry e JOIN {joined} WHERE e.kind=? AND e.mod_id=? "
                 f"AND e.key=? AND e.mc_version=? AND t.source=? AND {original_column}=?",
                 (kind, mod_id, key, mc_version, source, original),
             )
         ]
-        return not states or any(
-            is_effectively_reviewed(source, state) for state in states
+        return not rows or any(
+            stored.strip() == zh_tw.strip() and is_effectively_reviewed(source, state)
+            for state, stored in rows
         )
 
     def _reviewed_lang_candidate_rows(

@@ -242,6 +242,49 @@ def test_one_repair_per_batch_even_when_the_old_text_still_wins(tmp_path):
     db.close()
 
 
+def test_a_skipped_duplicate_is_not_copied_to_other_versions(tmp_path):
+    """原文只差大小寫算同一個條目；略過的第二筆也不能填進別的版本。"""
+    db = TranslationDB(tmp_path / "t.db")
+    db.ingest(VERSION, [ScanItem(KIND_LANG, "foo", "k", "Restores 8 hunger")])
+    db.ingest("1.20.1", [ScanItem(KIND_LANG, "foo", "k", "Restores 8 Hunger")])
+
+    def write(en, zh):
+        return WriteBackItem(KIND_LANG, "foo", "k", en, zh)
+
+    db.write_back(VERSION, [write("Restores 8 hunger", "恢復 4 點飢餓值")])
+    stats = db.write_back(
+        VERSION,
+        [
+            write("Restores 8 hunger", "恢復 8 點飢餓值"),
+            write("Restores 8 Hunger", "恢復 8 點生命值"),
+        ],
+    )
+
+    assert (stats.written, stats.skipped, stats.filled_other) == (1, 1, 0)
+    db.close()
+
+
+def test_review_of_a_newer_text_does_not_cover_a_cached_old_one(tmp_path):
+    """查詢器還留著舊錯譯時，別人改好並審核的是新譯文，舊的仍不可信。"""
+    db = _slow_db(tmp_path / "t.db", SRC_AI_REPAIR)
+    resolver = TranslationResolver(db, VERSION)
+
+    def conflicts():
+        hit = resolver.lookup(KIND_LANG, "foo", "k", SLOW)
+        assert hit is not None and hit.zh_tw == SLOW_WRONG
+        return resolver.untrusted_conflicts(KIND_LANG, "foo", "k", SLOW, hit)
+
+    assert conflicts()
+    other = TranslationDB(tmp_path / "t.db")
+    _write(other, SLOW_RIGHT)
+    with other._tx() as conn:
+        conn.execute("UPDATE translation SET review_status='reviewed'")
+    other.close()
+
+    assert conflicts()
+    db.close()
+
+
 @pytest.mark.parametrize("written_as", [SRC_AI, SRC_AI_REPAIR])
 def test_conflicting_text_is_not_copied_whatever_ai_source_writes_it(
     tmp_path, written_as

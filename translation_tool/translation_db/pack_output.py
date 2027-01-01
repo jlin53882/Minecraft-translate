@@ -420,7 +420,7 @@ def _export_from_view(
     items, held = _hold_back_conflicts(db, items, report, progress)
     report.has_deployment_records = bool(pack.managed)
     _note(progress, f"📋 overlay 規劃：候選 {len(items):,} 筆")
-    plans, clearable = _plan_from_valid_sources(
+    plans = _plan_from_valid_sources(
         pack, items, held, report, source_issues if allow_partial else None, progress
     )
     # 先驗證全部來源再排除：被排除的計畫所引用的來源過期時，同樣不可發布。
@@ -452,7 +452,6 @@ def _export_from_view(
     try:
         _note(progress, "✍️ 寫入暫存輸出")
         report.entries_applied = _write_plan(pack, stage, plans, report)
-        _clear_held_values(pack, stage, clearable)
         if not report.ok:
             raise PackOutputError(_format_report_error(report))
         raise_if_cancelled()
@@ -466,9 +465,7 @@ def _export_from_view(
             progress,
             f"✅ 重掃描驗證通過：{report.entries_rescan_verified:,} 筆",
         )
-        _restage_managed_files(
-            pack, stage, (candidates, clearable), plans, report, progress
-        )
+        _restage_managed_files(pack, stage, candidates, plans, report, progress)
         _note_held_values_left(pack, stage, held, report, progress)
         report.files_written = sum(
             path.is_file() and MANAGED_DIR not in path.parts
@@ -506,8 +503,8 @@ def _plan_from_valid_sources(
     report: PackOutputReport,
     source_issues: Iterable[dict[str, str]] | None,
     progress: Callable[[str], None] | None,
-) -> tuple[list[_PlannedTranslation], list[EffectivePackTranslation]]:
-    """規劃輸出並驗證來源檔；回傳（計畫, 來源已驗證、可以清掉舊值的擋下條目）。
+) -> list[_PlannedTranslation]:
+    """規劃輸出並驗證來源檔，包含擋下條目的來源。
 
     ``source_issues`` 為 ``None`` 表示不允許部分輸出：任何來源有問題就整批停止。
     """
@@ -521,11 +518,11 @@ def _plan_from_valid_sources(
             raise PackOutputError(_format_report_error(report))
     _note(progress, f"✅ 來源檔驗證通過：{report.source_files_checked:,} 個檔案")
     skipped = {group.target.casefold() for group in report.skipped_groups}
-    clearable = [i for i in held if _output_group(i).casefold() not in skipped]
+    checked = [i for i in held if _output_group(i).casefold() not in skipped]
     report.source_sha256 = _planned_source_hashes(
-        pack, [*plans, *_source_checks(clearable)]
+        pack, [*plans, *_source_checks(checked)]
     )
-    return plans, clearable
+    return plans
 
 
 def _note(progress: Callable[[str], None] | None, message: str) -> None:
@@ -950,42 +947,23 @@ def _hold_back_conflicts(
 def _source_checks(
     held: list[EffectivePackTranslation],
 ) -> list[_PlannedTranslation]:
-    """擋下的條目不寫入，但輸出內容仍依它們的原文判斷，來源檔要一起驗證。"""
+    """擋下的條目不寫入，但來源變動時判斷已經過期，同一組要一起驗證。"""
     return [_PlannedTranslation(item, "", "") for item in held]
 
 
 def _held_files(
     held: list[EffectivePackTranslation],
-) -> dict[tuple[str, str], list[EffectivePackTranslation]]:
-    """擋下的語系檔譯文，依（輸出檔, 來源檔）分組；直接改寫的腳本與任務檔沒有舊值問題。"""
-    groups: dict[tuple[str, str], list[EffectivePackTranslation]] = defaultdict(list)
+) -> dict[str, list[EffectivePackTranslation]]:
+    """擋下的語系檔譯文，依輸出檔分組；直接改寫的腳本與任務檔沒有舊值問題。"""
+    groups: dict[str, list[EffectivePackTranslation]] = defaultdict(list)
     for item in held:
         origin = item.origin
         if _is_kubejs_json_origin(origin):
-            relative = f"kubejs/{_kubejs_lang_target(origin.source_path)}"
+            groups[f"kubejs/{_kubejs_lang_target(origin.source_path)}"].append(item)
         elif origin.source_kind == KIND_FTB_QUEST_LANG:
             target = _ftb_lang_target(origin.source_path)
-            relative = f"config/ftbquests/quests/{target}"
-        else:
-            continue
-        groups[relative, origin.source_path].append(item)
+            groups[f"config/ftbquests/quests/{target}"].append(item)
     return groups
-
-
-def _clear_held_values(
-    pack: _PackView,
-    stage: Path,
-    held: list[EffectivePackTranslation],
-) -> None:
-    """輸出的語系檔以既有內容為基底，擋下的譯文可能早就在裡面：完全相同的換回原文。
-
-    值不同的可能是人工改過，保留。``held`` 只能是來源檔已驗證過的條目，否則會拿
-    資料庫裡過期的原文蓋掉正確的舊值。
-    """
-    for (relative, _source), items in _held_files(held).items():
-        staged = stage / relative
-        if staged.is_file():
-            _clear_values(relative, _source_path(pack, items[0]), staged, items)
 
 
 def _note_held_values_left(
@@ -995,81 +973,60 @@ def _note_held_values_left(
     report: PackOutputReport,
     progress: Callable[[str], None] | None,
 ) -> None:
-    """列出發布後遊戲仍會顯示的錯譯：檔案這次沒有輸出，模組包維持現狀。"""
-    for (relative, _source), items in _held_files(held).items():
+    """列出發布後語系檔裡仍與擋下的譯文相同的舊值。
+
+    只提醒、不刪改：同樣的文字可能是使用者自己寫的，也不一定有原文可以退回。重新翻譯
+    或人工校對後再輸出，就會換成新譯文。
+    """
+    for relative, items in _held_files(held).items():
         final = stage / relative
         if not final.is_file():
             final = pack.root / relative
         if not final.is_file():
             continue
         try:
-            with tempfile.TemporaryDirectory(prefix="pack-output-held-") as temp:
-                trial = Path(temp) / final.name  # 只在暫存複本上比對
-                shutil.copy2(final, trial)
-                left = _clear_values(
-                    relative, _source_path(pack, items[0]), trial, items
-                )
-        except (PackOutputError, OSError, ValueError):
-            # 這次沒有輸出的檔案讀不懂，不影響其他檔案發布
+            same = (
+                _same_json_values(final, items)
+                if relative.startswith("kubejs/")
+                else _same_ftb_values(final, items)
+            )
+        except (PackOutputError, OSError, ValueError, RecursionError):
+            # 只是為了提醒而讀，讀不懂時不影響發布
             report.held_back_left.append(f"{relative}（檔案無法讀取，未能確認）")
             continue
-        report.held_back_left.extend(f"{relative}:{key}" for key in left)
+        report.held_back_left.extend(f"{relative}:{key}" for key in dict.fromkeys(same))
     if report.held_back_left:
         _note(
             progress,
-            f"⚠️ 其中 {len(report.held_back_left):,} 筆錯的舊譯文可能還在語系檔裡"
-            "（這次沒有輸出那個檔案），遊戲仍會顯示："
+            f"⚠️ 其中 {len(report.held_back_left):,} 筆的舊譯文可能還在語系檔裡，"
+            "遊戲仍會顯示；重新翻譯或到條目校對改好後再輸出："
             + "、".join(report.held_back_left[:5]),
         )
 
 
-def _clear_values(
-    relative: str, source: Path, path: Path, items: list[EffectivePackTranslation]
-) -> list[str]:
-    if relative.startswith("kubejs/"):
-        return _clear_json_values(path, items)
-    return _clear_ftb_values(source, path, items)
-
-
-def _clear_json_values(path: Path, items: list[EffectivePackTranslation]) -> list[str]:
-    """拿掉語系 JSON 裡與擋下的譯文相同的鍵，遊戲改顯示原文；回傳改動的鍵。"""
+def _same_json_values(path: Path, items: list[EffectivePackTranslation]) -> list[str]:
     values = _read_json_object(path)
-    cleared = [
+    return [
         key for item in items if values.get(key := _lang_key(item.key)) == item.zh_tw
     ]
-    for key in cleared:
-        values.pop(key, None)
-    if cleared:
-        path.write_text(
-            json.dumps(values, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-        )
-    return cleared
 
 
-def _clear_ftb_values(
-    source: Path, path: Path, items: list[EffectivePackTranslation]
-) -> list[str]:
-    """把任務語系檔裡與擋下的譯文相同的值換回原文；回傳改動的鍵。"""
-    keys = {
-        key: item
+def _same_ftb_values(path: Path, items: list[EffectivePackTranslation]) -> list[str]:
+    """任務語系檔裡與擋下的譯文相同的鍵；以檔案自己為範本，在暫存複本上比對。"""
+    updates = {
+        key: _plan_value(item)
         for item in items
         if (key := _ftb_lang_update_key(item.origin.selector)) is not None
     }
-    with tempfile.TemporaryDirectory(prefix="pack-output-probe-") as temp:
-        probe = Path(temp) / path.name
-        shutil.copy2(path, probe)
-        _changed, _candidates, details = patch_lang_snbt_file(
-            str(source),
-            str(probe),
-            {key: _plan_value(item) for key, item in keys.items()},
-            return_details=True,
+    with tempfile.TemporaryDirectory(prefix="pack-output-held-") as temp:
+        trial = Path(temp) / path.name
+        shutil.copy2(path, trial)
+        _changed, candidates, details = patch_lang_snbt_file(
+            str(path), str(trial), updates, return_details=True
         )
-    cleared = list(details["unchanged_keys"])
-    if cleared:
-        patch_lang_snbt_file(
-            str(source), str(path), {key: keys[key].en_us for key in cleared}
-        )
-    return cleared
+    if updates and not candidates and not details["missing_in_template"]:
+        raise ValueError(f"任務語系檔無法解析：{path}")
+    return list(details["unchanged_keys"])
 
 
 def _make_plan(
@@ -1338,20 +1295,18 @@ def _planned_kubejs_values(
 def _restage_managed_files(
     pack: _PackView,
     stage: Path,
-    selection: tuple[list[EffectivePackTranslation], list[EffectivePackTranslation]],
+    items: list[EffectivePackTranslation],
     plans: list[_PlannedTranslation],
     report: PackOutputReport,
     progress: Callable[[str], None] | None,
 ) -> None:
     """補上「先前部署過、本次不再有譯文」的還原檔，並寫出新的部署紀錄。
 
-    ``selection`` 是（這次考慮過的全部條目, 其中被擋下的）；部署前的原始內容
-    可能就有相同的錯譯，還原後一樣要換回原文。
+    ``items`` 是這次考慮過的全部條目，包含被擋下的。
 
     只處理本次確實考慮過、且沒有被略過的目標；其他檔案不寫進輸出，模組包維持現狀，
     紀錄原樣保留，才不會因為這次少讀到資料就把既有中文清掉。
     """
-    items, held = selection
     skipped = {group.target.casefold() for group in report.skipped_groups}
     considered = {
         group.removeprefix("kubejs/")
@@ -1378,16 +1333,10 @@ def _restage_managed_files(
             pack, relative, entry, written.get(relative) or {}
         )
         if relative not in written:
-            staged = stage / "kubejs" / relative
-            _stage_restored_file(staged, restored)
-            _clear_held_values(
-                pack,
-                stage,
-                [item for item in held if _target_for(item) == relative],
-            )
+            content = _stage_restored_file(stage / "kubejs" / relative, restored)
             if restored.manual_keys:
                 managed[relative] = ManagedFile(
-                    content_hash(staged.read_bytes()),
+                    content_hash(content),
                     entry.original,
                     _remembered_keys(entry, restored),
                 )
@@ -1422,11 +1371,12 @@ def _note_managed_changes(
         )
 
 
-def _stage_restored_file(path: Path, restored: RestoredFile) -> None:
+def _stage_restored_file(path: Path, restored: RestoredFile) -> bytes:
     """把還原後的來源內容放進輸出；來源原本沒有的語系檔以空物件代表。"""
     content = b"{}\n" if restored.content is None else restored.content
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(content)
+    return content
 
 
 def _without_expired_consent(

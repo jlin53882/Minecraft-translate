@@ -238,7 +238,13 @@ class TranslationResolver:
             return []
         issues = meaning_conflicts(en_us, hit.zh_tw)
         if not issues or self.db.ai_translation_reviewed(
-            kind, mod_id, key, hit.mc_version, hit.original, hit.source
+            kind,
+            mod_id,
+            key,
+            hit.mc_version,
+            hit.original,
+            hit.source,
+            zh_tw=hit.zh_tw,
         ):
             return []
         if self.db.has_reviewed_twin(mod_id, hit.original, hit.zh_tw):
