@@ -167,12 +167,10 @@ def attach_moddb_context(
     mix in one request.
     """
     lm_config = load_config().get("lm_translator", {})
-    estimator = BudgetConfig.from_config(
-        lm_config if isinstance(lm_config, dict) else {}
-    ).token_estimator
-    if isinstance(lm_config, dict) and not lm_config.get(
-        "moddb_reviewed_glossary", True
-    ):
+    if not isinstance(lm_config, dict):
+        lm_config = {}
+    estimator = BudgetConfig.from_config(lm_config).token_estimator
+    if not lm_config.get("moddb_reviewed_glossary", True):
         _clear_reviewed_context(items)
         reviewed_glossary_loader = None
         reviewed_exact_loader = None
@@ -193,7 +191,8 @@ def attach_moddb_context(
         sessions.setdefault(
             session_key,
             TranslationSessionState(
-                f"moddb:{operation_id}:{session_key}", estimator=estimator
+                f"moddb:{operation_id}:{session_key}",
+                estimator=estimator,
             ),
         )
         item["_translation_session"] = sessions[session_key]

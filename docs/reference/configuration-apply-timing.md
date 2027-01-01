@@ -34,7 +34,8 @@
 |---|---|
 | `lm_translator.keys` | 每次取 key 都重讀設定檔，**進行中的任務也會看到新增的 key**（例如額度用盡後補一把）。未實測 |
 | `lm_translator.models.*.enabled`、`temperature`、`patchouli_system_prompt`、`lang_system_prompt` | 每次呼叫 `translate_batch_smart` 重讀（約每個檔案一次，未確認頻率） |
-| `initial_batch_size_*`、`min_batch_size`、`batch_shrink_factor`、`batch_write_interval` | 任務 / 批次開始時讀 |
+| `lm_translator.gemini_thinking_level` | 每次呼叫 `translate_batch_smart` 重讀 |
+| `initial_batch_size_*`、`gemini_lite_batch_size`、`min_batch_size`、`batch_shrink_factor`、`batch_write_interval` | 任務 / 批次開始時讀 |
 | `token_budget_*`、`max_output_tokens`、`output_token_factor`、`budget_*` | 每批重讀；學到的預算是行程內狀態 |
 | `lm_translator.token_estimator.*` | 設定 Schema 標示為 `next_batch`；新批次可讀取，但既有 ModDB session 的 estimator 在建立 session 時綁定，進行中的 session 不保證同步更新 |
 | `key_failure_cooldown_sec` | 每次判斷冷卻時讀 |

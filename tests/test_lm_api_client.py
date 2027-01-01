@@ -425,3 +425,35 @@ def test_post_with_retry_stops_waiting_for_response_when_cancelled():
     while not response.close.called and time.monotonic() < deadline:
         time.sleep(0.01)
     response.close.assert_called_once()
+
+
+@pytest.mark.parametrize("effort", [None, "high"])
+def test_gemini_thinking_level_is_sent_only_when_requested(monkeypatch, effort):
+    from translation_tool.core import lm_api_client
+
+    sent = {}
+
+    class Response:
+        ok = True
+
+        @staticmethod
+        def json():
+            return {"candidates": [{"content": {"parts": [{"text": "{}"}]}}]}
+
+    def fake_post(_url, **kwargs):
+        sent.update(kwargs["json"]["generationConfig"])
+        return Response()
+
+    monkeypatch.setattr(lm_api_client, "_post_with_retry", fake_post)
+    lm_api_client.call_gemini_requests(
+        model_name="gemini-3.1-flash-lite",
+        system_prompt="s",
+        payload={"items": [{"id": "0", "value": "x"}]},
+        api_key="k",
+        temperature=1.0,
+        reasoning_effort=effort,
+        provider="gemini",
+        lm_config={},
+    )
+
+    assert sent.get("thinkingConfig") == ({"thinkingLevel": effort} if effort else None)
