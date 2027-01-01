@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import traceback
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -175,7 +176,7 @@ def _stale_message(summary: dict[str, Any]) -> str:
     more = " 等" if summary["stale_files"] > 3 else ""
     return (
         f"輸出資料夾裡有 {summary['stale_files']:,} 個舊檔這次沒有可用的譯文，"
-        f"不是這次的成品：{'、'.join(paths[:3])}{more}；不需要時請自行刪除"
+        f"不是這次的成品：{'、'.join(paths[:3])}{more}；不需要時請先確認並備份，再自行刪除"
     )
 
 
@@ -184,6 +185,7 @@ def _run_sources(
 ) -> list[Any]:
     """逐一處理來源資料夾；舊檔要等全部跑完才能確定（別的來源可能產生同一個檔案）。"""
     convert = _zh_cn_converter() if options.read_zh_cn else None
+    options = replace(options, source_roots=tuple(sources))
     refreshed: set[str] = set()
     reports = [
         run_md_pipeline(

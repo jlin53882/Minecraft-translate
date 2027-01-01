@@ -78,6 +78,8 @@ class MdPipelineOptions:
     output_root: str | None = None
     translate_missing: bool = False
     read_zh_cn: bool = True
+    # 同一次工作的全部來源資料夾；輸出不可寫進任何一個
+    source_roots: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.version.strip():
@@ -509,8 +511,8 @@ def export_md_overlay(
     # 只有發布才寫輸出資料夾；同步 DB 步驟即使填了輸出資料夾也只計算輸出計畫
     write_files = options.publish and not options.dry_run
     report = MdOutputReport(str(output), not write_files)
-    source_root = Path(scan.root)
-    if options.output_root and _inside(output.resolve(), source_root):
+    source_roots = [Path(root).resolve() for root in (scan.root, *options.source_roots)]
+    if options.output_root and _inside(output.resolve(), source_roots[0]):
         raise MdPipelineError("輸出資料夾不可放在來源資料夾內")
     resolver = (
         None
@@ -534,14 +536,14 @@ def export_md_overlay(
             refreshed.add(output_key(source.out_rel))
             if not write_files or guard is None:
                 continue
-            if _write_output(output, source, current, guard, report, source_root):
+            if _write_output(output, source, current, guard, report, source_roots):
                 wrote_resource_pack |= (
                     source.out_rel.split("/")[0].casefold() in _RESOURCE_ROOTS
                 )
         for source, was_rejected in unavailable:
             if output_key(source.out_rel) not in refreshed:
                 _note_stale_output(
-                    output, source, guard, report, source_root, was_rejected
+                    output, source, guard, report, source_roots, was_rejected
                 )
     finally:
         if guard is not None and write_files:
@@ -556,12 +558,12 @@ def _note_stale_output(
     source: MdSourceFile,
     guard: OutputGuard | None,
     report: MdOutputReport,
-    source_root: Path,
+    source_roots: list[Path],
     rejected: bool,
 ) -> None:
     """整份沒有可用譯文時，之前輸出的檔案不刪除，但要列出來，避免當成這次的成品。"""
     target = output / source.out_rel
-    if guard is None or not _is_safe_target(target, output, source_root):
+    if guard is None or not _is_safe_target(target, output, source_roots):
         return
     state = guard.stale_state(source.out_rel, target)
     if state is None:
@@ -600,11 +602,11 @@ def _inside(path: Path, parent: Path) -> bool:
     return True
 
 
-def _is_safe_target(target: Path, output: Path, source_root: Path) -> bool:
-    """在輸出資料夾內，且不落在來源資料夾內（輸出在來源上層時路徑可能剛好重疊）。"""
+def _is_safe_target(target: Path, output: Path, source_roots: list[Path]) -> bool:
+    """在輸出資料夾內，且不落在任何來源資料夾內（輸出在來源上層時路徑可能剛好重疊）。"""
     resolved = target.resolve()
-    return _inside(resolved, output.resolve()) and not _inside(
-        resolved, source_root.resolve()
+    return _inside(resolved, output.resolve()) and not any(
+        _inside(resolved, root) for root in source_roots
     )
 
 
@@ -614,10 +616,10 @@ def _write_output(
     blocks: list[str],
     guard: OutputGuard,
     report: MdOutputReport,
-    source_root: Path,
+    source_roots: list[Path],
 ) -> bool:
     target = output / source.out_rel
-    if not _is_safe_target(target, output, source_root):
+    if not _is_safe_target(target, output, source_roots):
         report.issues.append(
             {"path": source.rel, "reason": "unsafe_path", "detail": source.out_rel}
         )

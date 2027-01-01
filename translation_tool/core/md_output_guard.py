@@ -16,10 +16,14 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 from collections.abc import Iterable
 from pathlib import Path, PureWindowsPath
 
+from translation_tool.utils.file_replace import atomic_write_text
+
 MANIFEST_NAME = ".md_output_hashes.json"
+_SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
 # 舊檔與上次寫入內容的關係
@@ -56,6 +60,10 @@ def _is_plain_text(value: object) -> bool:
     except UnicodeEncodeError:
         return False
     return True
+
+
+def _is_digest(value: object) -> bool:
+    return isinstance(value, str) and _SHA256.fullmatch(value) is not None
 
 
 def _is_output_path(value: object) -> bool:
@@ -119,7 +127,7 @@ def stale_files_message(files: Iterable[str]) -> str:
     more = " 等" if len(stale) > 3 else ""
     return (
         f"警告：{len(stale)} 個指南檔是之前輸出的舊檔（最近一次發布沒有可用的譯文），"
-        f"仍會打包：{'、'.join(stale[:3])}{more}；不需要時請先刪除"
+        f"仍會打包：{'、'.join(stale[:3])}{more}；不需要時請先確認並備份，再刪除"
     )
 
 
@@ -139,7 +147,7 @@ class OutputGuard:
             return
         except (OSError, ValueError, RecursionError):
             data = None
-        raw = data.get("files", {}) if isinstance(data, dict) else None
+        raw = data.get("files") if isinstance(data, dict) else None
         if not isinstance(raw, dict):
             self._unverified = self._dirty = True
             raw = {}
@@ -147,7 +155,7 @@ class OutputGuard:
             self._unverified = True
         # 雜湊損毀的項目留空字串：不會與任何內容相符，該檔仍受保護
         self._hashes = {
-            output_key(path): digest if _is_plain_text(digest) else ""
+            output_key(path): digest if _is_digest(digest) else ""
             for path, digest in raw.items()
             if _is_plain_text(path)
         }
@@ -218,10 +226,8 @@ class OutputGuard:
             payload["unverified"] = True
         if self._stale:
             payload["stale"] = [self._stale[key] for key in sorted(self._stale)]
-        tmp = self._path.with_suffix(".tmp")
-        tmp.write_text(
+        atomic_write_text(
+            self._path,
             json.dumps(payload, ensure_ascii=False, indent=1, sort_keys=True),
-            encoding="utf-8",
         )
-        os.replace(tmp, self._path)
         self._dirty = False

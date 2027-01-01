@@ -637,9 +637,9 @@ def _prune_staging(staging_dir: str, expected: set[str]) -> int:
 
 def _materialize_bundle_plan(
     plan: dict[str, tuple[str, list[_BundleSourceCandidate]]], staging_dir: str
-) -> tuple[int, int, int, int, set[str], list[str]]:
-    """將已解析的輸出 plan 寫入 staging，回傳計數、預期檔案集合與內容被採用的來源檔。"""
-    adopted: list[str] = []
+) -> tuple[int, int, int, int, set[str], dict[str, list[str]]]:
+    """將已解析的輸出 plan 寫入 staging，回傳計數、預期檔案集合與各檔仍留有內容的來源檔。"""
+    adopted: dict[str, list[str]] = {}
     copied = merged = written = unchanged = 0
     expected: set[str] = set()
     for key, (rel_path, candidates) in plan.items():
@@ -652,7 +652,8 @@ def _materialize_bundle_plan(
         # 逐一疊加來源，語意與舊版「依序寫入 staging」相同：JSON 物件與前一份合併，
         # 否則整個覆蓋。state 要嘛是來源檔路徑（原樣複製），要嘛是合併後的 dict。
         state: str | dict = srcs[0].path
-        used = [srcs[0].path]
+        state_path = srcs[0].path
+        owners: dict[str, str] = {}  # 合併後每個 JSON 鍵的內容來自哪一份
         copied += 1
         for candidate in srcs[1:]:
             src = candidate.path
@@ -660,15 +661,18 @@ def _materialize_bundle_plan(
                 base = state if isinstance(state, dict) else _read_json_dict(state)
                 extra = _read_json_dict(src)
                 if base is not None and extra is not None:
+                    owners = {
+                        **(owners or dict.fromkeys(base, state_path)),
+                        **dict.fromkeys(extra, src),
+                    }
                     base.update(extra)
                     state = base
-                    used.append(src)
                     merged += 1
                     continue
-            state = src
-            used = [src]
+            state = state_path = src
+            owners = {}
             copied += 1
-        adopted.extend(used)
+        adopted[key] = list(dict.fromkeys(owners.values())) or [state_path]
 
         if isinstance(state, dict):
             # 與完整重建時的文字模式寫入保持相同換行格式，避免 Windows 增量結果與參考結果不同。
@@ -940,9 +944,6 @@ def build_bundle_staging(
     copied, merged, written, unchanged, expected, adopted = _materialize_bundle_plan(
         plan, staging_dir
     )
-    # 暫存資料夾沒有指南的輸出紀錄，要在這裡依來源檔提醒
-    if stale_message := stale_files_message(adopted):
-        warnings.append(stale_message.removeprefix("警告："))
     # 先刪掉上一輪不再屬於本輪 plan 的檔案，再解析指南引用。否則舊的
     # _zh_tw 支援鏡像會被當成現有輸出，遮住來源更新或在來源刪除後被重新鏡像。
     removed = _prune_staging(staging_dir, expected)
@@ -957,6 +958,10 @@ def build_bundle_staging(
     # 原文語系檔要留到鏡像完成後才移除：繁中指南找不到中性來源時會改用 _zh_cn 支援檔。
     source_locale_keys = _source_locale_plan_keys(plan)
     expected -= source_locale_keys
+    # 暫存資料夾沒有指南的輸出紀錄，要在這裡依留下來的來源檔提醒
+    kept = [path for key in adopted.keys() & expected for path in adopted[key]]
+    if stale_message := stale_files_message(sorted(kept)):
+        warnings.append(stale_message.removeprefix("警告："))
     manifest_path = _write_output_manifest(
         sources,
         plan,

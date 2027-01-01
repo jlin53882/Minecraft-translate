@@ -51,7 +51,7 @@ ZIP_COMPRESS_LEVEL = 6
 # 打包狀態 sidecar（#165 方向 2）：放在 ZIP 旁，記錄「上次成功打包」的輸入指紋與 ZIP 雜湊。
 # 絕不會進入資源包；格式版本不符一律視為無效並重建。
 BUNDLE_STATE_SUFFIX = ".bundle-state.json"
-BUNDLE_STATE_VERSION = 2
+BUNDLE_STATE_VERSION = 3
 _HASH_CHUNK = 1024 * 1024
 
 
@@ -605,8 +605,10 @@ def _collect_sources(
     folders, _ignored = _resource_pack_folders(input_root_dir, extra_folders)
     sources: list[tuple[str, str, str]] = []
     for label, folder, base in folders:
-        for _is_legacy, archive_name, full in _folder_candidates(folder, base, exclude):
-            sources.append((label, archive_name, full))
+        for is_legacy, archive_name, full in _folder_candidates(folder, base, exclude):
+            # 舊別名與標準路徑的 ZIP 路徑相同，但會不會收錄不同，指紋必須分得出來
+            kind = f"{label}（舊別名）" if is_legacy else label
+            sources.append((kind, archive_name, full))
 
     pack_mcmeta, pack_png = find_source_pack_files(input_root_dir, extra_folders)
     for path in (pack_mcmeta, pack_png):

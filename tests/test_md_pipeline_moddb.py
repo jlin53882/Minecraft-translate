@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import os
 import zipfile
 from pathlib import Path
 
 import pytest
 
+from app.services_impl.md_pipeline_service import _run_sources
 from app.services_impl.pipelines.bundle_service import build_bundle_staging
 from translation_tool.core.md_output_guard import MANIFEST_NAME, OutputGuard
 from translation_tool.core.output_bundler import bundle_outputs_generator
@@ -441,11 +443,12 @@ _TOO_DEEP = '{"files": {}, "stale": ' + "[" * 200_000 + "]" * 200_000 + "}"
     [
         "{",
         "[]",
+        "{}",
         '{"files": []}',
         '{"files": {}, "stale": [' + "9" * 5000 + "]}",
         _TOO_DEEP,
     ],
-    ids=["truncated", "list", "files-list", "long-number", "too-deep"],
+    ids=["truncated", "list", "no-files", "files-list", "long-number", "too-deep"],
 )
 def test_damaged_record_never_overwrites_an_edited_file(tmp_path, db, damaged):
     """紀錄讀不懂時無法分辨是不是使用者改過的，內容不同就不覆蓋。"""
@@ -523,6 +526,86 @@ def test_source_files_are_never_listed_as_old_output(tmp_path, db):
 
     assert report.as_dict()["stale_files"] == 0
     assert not (parent / MANIFEST_NAME).exists()
+
+
+def test_files_of_another_source_are_never_touched(tmp_path, db, monkeypatch):
+    """輸出資料夾在多個來源的上層時，算出的路徑可能是另一個來源裡的檔案。"""
+    parent = tmp_path / "P"
+    first, second = parent / "a", parent / "b"
+    _write(first / "b" / "en_us" / "x.md", EN)
+    _write(second / "zh_tw" / "x.md", "來源自己的檔案\n")
+    options = MdPipelineOptions(
+        version="1.21.1", dry_run=False, publish=True, output_root=str(parent)
+    )
+    sources = [str(first), str(second)]
+
+    for translated in (False, True):
+        if translated:
+            _seed_translation(db, first)
+        reports = _run_sources(db, sources, options, None, None)
+        assert all(r.as_dict()["stale_files"] == 0 for r in reports)
+        text = (second / "zh_tw" / "x.md").read_text(encoding="utf-8")
+        assert text == "來源自己的檔案\n"
+    assert any(i["reason"] == "unsafe_path" for i in reports[0].output.issues)
+
+
+def test_saving_the_record_never_writes_through_an_existing_file(tmp_path, db):
+    guides, options, run = _stale_setup(tmp_path, db)
+    out = Path(options.output_root)
+    run()
+    (guides / "a.md").write_text("我改過的\n", encoding="utf-8")
+    os.link(guides / "a.md", out / ".md_output_hashes.tmp")
+    _reject(db)
+
+    assert run().as_dict()["stale_files"] == 2
+    assert (guides / "a.md").read_text(encoding="utf-8") == "我改過的\n"
+
+
+def _mark_stale(out, rel, text):
+    _write(out / rel, text)
+    guard = OutputGuard(out)
+    guard.mark_stale(rel, "目前沒有譯文")
+    guard.save()
+
+
+def test_staging_ignores_old_files_that_leave_nothing_in_the_pack(tmp_path):
+    old, new = tmp_path / "old", tmp_path / "new"
+    locale_file = "assets/demo/guide/zh_tw/page_en_us.md"
+    meta = "assets/oracle_index/books/demo/translated/zh_tw/_meta.json"
+    _mark_stale(old, locale_file, "OLD\n")
+    _mark_stale(old, meta, '{"test": "Old"}')
+    _write(new / meta, '{"test": "New"}')
+
+    for _again in range(2):
+        assert _staging_warnings(tmp_path, old, new) == []
+
+    _write(new / meta, '{"other": "New"}')  # 舊檔仍有內容留在合併結果裡
+    (message,) = _staging_warnings(tmp_path, old, new)
+    assert "1 個指南檔" in message
+
+
+def test_reused_zip_follows_a_page_moved_to_the_old_alias(tmp_path):
+    first, second = tmp_path / "first", tmp_path / "second"
+    page = "assets/demo/guides/demo/guide/_zh_tw/machines/page.md"
+    alias = "assets/demo/guides/_zh_tw/demo/guide/machines/page.md"
+    _mark_stale(first, page, "OLD\n")
+    _write(second / page, "FRESH\n")
+    target = tmp_path / "p.zip"
+
+    def pack():
+        steps = bundle_outputs_generator(
+            str(first), str(target), pack_format=34, extra_folders=[str(second)]
+        )
+        logs = [step["log"] for step in steps if "舊檔" in str(step.get("log"))]
+        with zipfile.ZipFile(target) as packed:
+            pages = [packed.read(n) for n in packed.namelist() if n.endswith(".md")]
+        return len(logs), [text.strip() for text in pages]
+
+    assert pack() == (1, [b"OLD", b"FRESH"])
+    (first / page).unlink()
+    (first / MANIFEST_NAME).unlink()
+    _mark_stale(first, alias, "OLD\n")
+    assert pack() == (0, [b"FRESH"])
 
 
 def test_old_files_stay_listed_when_there_are_many_other_issues(tmp_path, db):
