@@ -188,7 +188,7 @@ class PackOutputReport:
     unapplied: list[str] = field(default_factory=list)
     # 未審核的 AI 譯文數字或方向與原文衝突，維持原文的條目（``來源檔:鍵``）
     held_back: list[str] = field(default_factory=list)
-    # 上面的條目中，錯的舊譯文還留在模組包既有檔案、而這次沒有輸出該檔的
+    # 上面的條目中，發布後語系檔裡仍有相同舊譯文的（只提醒，不刪改）
     held_back_left: list[str] = field(default_factory=list)
     # 以下只在部分輸出模式使用
     skipped_groups: list[SkippedOutputGroup] = field(default_factory=list)
