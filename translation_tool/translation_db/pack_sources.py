@@ -1418,6 +1418,7 @@ def _scan_ftb_quest_data_files(
         scanned = len(result.items)
         _scan_quest_value(data, rel, version, scope, digest, result, "root")
         _drop_unwritable_components(data, rel, result, scanned)
+        _retire_quest_origin(COMPONENT_PATH_MARK, rel, scope, digest, result)
         result.mark_source("ftb_quests", rel)
     if json5_files:
         result.issues.append(
@@ -1622,6 +1623,21 @@ def _append_quest_text(
     )
 
 
+def _retire_quest_origin(
+    selector: str, rel: str, scope: str, digest: str, result: PackScanResult
+) -> None:
+    """標記任務檔裡已失效的來源；留著舊版雜湊會讓同檔的其他譯文也無法輸出。"""
+    result.stale_origins.append(
+        EntryOrigin(
+            pack_scope=scope,
+            source_kind=KIND_FTB_QUESTS,
+            source_path=rel,
+            selector=selector,
+            source_hash=digest,
+        )
+    )
+
+
 def _append_component_items(
     text: str,
     rel: str,
@@ -1633,6 +1649,7 @@ def _append_component_items(
     result: PackScanResult,
 ) -> None:
     """文字元件逐段產生條目；欄位後面的 ``@json:`` 路徑指出是哪一段。"""
+    _retire_quest_origin(selector, rel, scope, digest, result)  # 之前可能是一般文字
     segments = component_texts(text)
     if segments is None or has_literal_translate(text):
         result.issues.append(

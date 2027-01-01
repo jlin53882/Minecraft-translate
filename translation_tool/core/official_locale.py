@@ -964,12 +964,15 @@ def build_translation_prompt(
     if include_moddb_reviewed and (reviewed := reviewed_terms_section(items)):
         sections.append(f"\n{reviewed}")
 
-    return limit_prompt(base_prompt, "\n\n".join(sections))
+    return limit_prompt(base_prompt + split_sentences, "\n\n".join(sections))
 
 
-def limit_prompt(base_prompt: str, prompt: str) -> str:
-    """限制基礎提示詞之後附加內容的總長度，超過時從後段截掉。"""
-    return prompt[: len(base_prompt) + _MAX_PROMPT_CHARS]
+def limit_prompt(uncounted: str, prompt: str) -> str:
+    """限制附加內容的總長度，超過時從後段截掉。
+
+    ``uncounted`` 是不計入上限的部分：基礎提示詞與依批次大小增減的完整句子。
+    """
+    return prompt[: len(uncounted) + _MAX_PROMPT_CHARS]
 
 
 def official_terms_section(items: list[dict[str, Any]]) -> str:

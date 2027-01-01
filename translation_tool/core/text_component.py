@@ -271,11 +271,13 @@ def split_sentence_section(
     """同一個元件拆成多筆送出時，告訴模型哪幾筆連起來是一句話；沒有時回傳空字串。
 
     滑鼠提示與本文是兩段獨立的話，各自成組。每筆文字最多重複一次，長度由批次大小限制。
+    不同任務不會併成一組；同一段出現兩份（新舊原文同時待譯）時無法確定哪些屬於同一句，不列。
     """
     ids = item_ids if item_ids is not None else [str(i) for i in range(len(items))]
     groups: dict[tuple[str, str], list[tuple[str, str, str]]] = {}
     for item_id, item in zip(ids, items, strict=True):
         field, mark, path = str(item.get("path") or "").partition(COMPONENT_PATH_MARK)
+        object_id = "".join(_KEY_ID.findall(path))
         path = _KEY_ID.sub("", path)
         if item.get("_kind") != _QUEST_KIND:
             continue
@@ -284,12 +286,14 @@ def split_sentence_section(
                 (path.partition(h)[0] + h for h in _HOVER_FIELDS if h in path), ""
             )
             text = str(item.get("text") or "")
-            groups.setdefault((field, hover), []).append((path, str(item_id), text))
+            groups.setdefault((field + object_id, hover), []).append(
+                (path, str(item_id), text)
+            )
     lines = []
     for parts in groups.values():
         parts.sort(key=lambda part: _fragment_order(part[0]))
         sentence = "｜".join(text for _path, _id, text in parts)
-        if len(parts) > 1:
+        if len(parts) > 1 and len({path for path, _id, _text in parts}) == len(parts):
             shown = "、".join(item_id for _path, item_id, _text in parts)
             lines.append(f"- id {shown}：{sentence}")
     if not lines:

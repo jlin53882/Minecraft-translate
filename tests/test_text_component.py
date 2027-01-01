@@ -6,6 +6,7 @@ import pytest
 
 from translation_tool.core.format_diagnostics import analyze_format_diagnostics
 from translation_tool.core.official_locale import build_translation_prompt
+from translation_tool.core.provider_prompts import build_batch_prompt
 from translation_tool.core.text_component import (
     component_texts,
     has_literal_translate,
@@ -202,10 +203,12 @@ def test_every_quality_check_sees_a_damaged_component(link):
     assert not before and after and deltas
 
 
-def _fragment(path: str, text: str, field: str = "root.title") -> dict:
+def _fragment(
+    path: str, text: str, field: str = "root.title", object_id: str = "3A5F"
+) -> dict:
     # 與掃描產生的條目鍵相同：路徑後面還有任務 ID
     return {
-        "path": f"a.snbt|{field}@json:{path}|id:3A5F",
+        "path": f"a.snbt|{field}@json:{path}|id:{object_id}",
         "text": text,
         "cache_type": "ftbquests",
         "_kind": "ftb_quests",
@@ -234,6 +237,39 @@ def test_fragments_of_one_component_are_shown_as_a_sentence():
     # 別種條目的鍵剛好長得像，也不是拆開的句子
     others = [{**item, "_kind": "kubejs_lang"} for item in items]
     assert split_sentence_section(others) == ""
+
+
+def test_fragments_of_different_or_ambiguous_components_are_not_joined():
+    first = [_fragment("text", "Smelt "), _fragment("extra[0].text", "Iron")]
+    other = [
+        _fragment("text", "Craft ", object_id="BB"),
+        _fragment("extra[0].text", "Sword", object_id="BB"),
+    ]
+
+    assert split_sentence_section(first + other).splitlines()[2:] == [
+        "- id 0、1：Smelt ｜Iron",
+        "- id 2、3：Craft ｜Sword",
+    ]
+    # 同一段有新舊兩份原文，分不出誰和誰是同一句
+    assert split_sentence_section([*first, _fragment("text", "Melt ")]) == ""
+
+
+@pytest.mark.parametrize("provider", [None, "gemini", "chatgpt"])
+def test_long_sentences_do_not_cut_the_rest_of_the_prompt(provider):
+    prompt = get_default("lm_translator.patchouli_system_prompt")
+    items = [
+        _fragment(path, letter * 700, f"root.quests[{index}].title")
+        for index in range(20)
+        for path, letter in (("text", "a"), ("extra[0].text", "b"))
+    ]
+
+    def build(batch):
+        return build_batch_prompt(prompt, batch, provider=provider, profile="ftb")
+
+    sentences = split_sentence_section(items)
+    assert len(sentences) > 24_000 and sentences in build(items)
+    without = [{**item, "_kind": "other"} for item in items]
+    assert len(build(items)) >= len(build(without)) + len(sentences)
 
 
 def test_long_or_many_sentences_are_all_shown():
