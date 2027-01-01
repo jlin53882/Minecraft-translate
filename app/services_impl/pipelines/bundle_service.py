@@ -35,6 +35,7 @@ from translation_tool.core.guide_translation import (
     select_guideme_canonical_candidates,
 )
 from translation_tool.core.locale_path import carries_source_locale
+from translation_tool.core.md_output_guard import stale_files_message
 from translation_tool.core.neutral_book_json import load_neutral_book_json
 from translation_tool.core.output_bundler import (
     DEFAULT_OUTPUT_ZIP_NAME,  # noqa: F401 - View 由此取用
@@ -636,8 +637,9 @@ def _prune_staging(staging_dir: str, expected: set[str]) -> int:
 
 def _materialize_bundle_plan(
     plan: dict[str, tuple[str, list[_BundleSourceCandidate]]], staging_dir: str
-) -> tuple[int, int, int, int, set[str]]:
-    """將已解析的輸出 plan 寫入 staging，回傳計數與預期檔案集合。"""
+) -> tuple[int, int, int, int, set[str], list[str]]:
+    """將已解析的輸出 plan 寫入 staging，回傳計數、預期檔案集合與內容被採用的來源檔。"""
+    adopted: list[str] = []
     copied = merged = written = unchanged = 0
     expected: set[str] = set()
     for key, (rel_path, candidates) in plan.items():
@@ -650,6 +652,7 @@ def _materialize_bundle_plan(
         # 逐一疊加來源，語意與舊版「依序寫入 staging」相同：JSON 物件與前一份合併，
         # 否則整個覆蓋。state 要嘛是來源檔路徑（原樣複製），要嘛是合併後的 dict。
         state: str | dict = srcs[0].path
+        used = [srcs[0].path]
         copied += 1
         for candidate in srcs[1:]:
             src = candidate.path
@@ -659,10 +662,13 @@ def _materialize_bundle_plan(
                 if base is not None and extra is not None:
                     base.update(extra)
                     state = base
+                    used.append(src)
                     merged += 1
                     continue
             state = src
+            used = [src]
             copied += 1
+        adopted.extend(used)
 
         if isinstance(state, dict):
             # 與完整重建時的文字模式寫入保持相同換行格式，避免 Windows 增量結果與參考結果不同。
@@ -685,7 +691,7 @@ def _materialize_bundle_plan(
             unchanged += 1
         else:
             written += 1
-    return copied, merged, written, unchanged, expected
+    return copied, merged, written, unchanged, expected, adopted
 
 
 _SOURCE_LOCALE_REASON = "source_locale_not_bundled"
@@ -931,9 +937,12 @@ def build_bundle_staging(
     excluded, warnings = _collect_excluded_outputs(sources)
     _normalize_staging_case(staging_dir, canon)
 
-    copied, merged, written, unchanged, expected = _materialize_bundle_plan(
+    copied, merged, written, unchanged, expected, adopted = _materialize_bundle_plan(
         plan, staging_dir
     )
+    # 暫存資料夾沒有指南的輸出紀錄，要在這裡依來源檔提醒
+    if stale_message := stale_files_message(adopted):
+        warnings.append(stale_message.removeprefix("警告："))
     # 先刪掉上一輪不再屬於本輪 plan 的檔案，再解析指南引用。否則舊的
     # _zh_tw 支援鏡像會被當成現有輸出，遮住來源更新或在來源刪除後被重新鏡像。
     removed = _prune_staging(staging_dir, expected)

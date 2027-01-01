@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+import zipfile
 from pathlib import Path
 
 import pytest
 
+from app.services_impl.pipelines.bundle_service import build_bundle_staging
 from translation_tool.core.md_output_guard import MANIFEST_NAME, OutputGuard
 from translation_tool.core.output_bundler import bundle_outputs_generator
 from translation_tool.translation_db import md_pipeline
@@ -291,6 +293,11 @@ def _reject(db, name="", text="容納 4 個齒輪。"):
     db._conn.commit()
 
 
+def _staging_warnings(tmp_path, *sources):
+    stats = build_bundle_staging([str(s) for s in sources], str(tmp_path / "staging"))
+    return [text for text in stats["warnings"] if "舊檔" in text]
+
+
 def _bundle_logs(out, tmp_path):
     steps = bundle_outputs_generator(str(out), str(tmp_path / "p.zip"), pack_format=34)
     return [step["log"] for step in steps if "舊檔" in str(step.get("log"))]
@@ -318,6 +325,13 @@ def test_old_output_is_reported_when_every_translation_is_rejected(tmp_path, db)
     for _again in range(2):  # 沿用上次的 ZIP 時也要提醒
         (message,) = _bundle_logs(out, tmp_path)
         assert "2 個指南檔" in message and "a.md" in message
+    *_steps, last = bundle_outputs_generator(
+        str(out), str(tmp_path / "p.zip"), pack_format=34
+    )
+    assert last["bundle_result"]["reused"] is True
+    with zipfile.ZipFile(tmp_path / "p.zip") as packed:
+        names = packed.namelist()
+    assert "assets/demo/guide/_zh_tw/a.md" in names
 
 
 def test_old_output_list_follows_each_publish(tmp_path, db):
@@ -371,6 +385,144 @@ def test_file_written_by_another_source_is_not_an_old_file(tmp_path, db):
         settle_stale_outputs(reports, refreshed)
         assert [r.as_dict()["stale_paths"] for r in reports] == [[], []]
         assert _bundle_logs(Path(options.output_root), tmp_path) == []
+
+
+def test_staging_mentions_only_old_files_that_are_used(tmp_path, db):
+    """一鍵流水線先建暫存再打包；舊檔被後面的來源蓋掉時不用提醒。"""
+    _guides, options, run = _stale_setup(tmp_path, db)
+    out, other = Path(options.output_root), tmp_path / "other"
+    run()
+    _reject(db)
+    run()
+
+    for _again in range(2):
+        (message,) = _staging_warnings(tmp_path, out)
+        assert "2 個指南檔" in message
+
+    _write(other / "assets/demo/guide/_zh_tw/a.md", "新的\n")
+    (message,) = _staging_warnings(tmp_path, out, other)
+    assert "1 個指南檔" in message and "b.md" in message
+    (message,) = _staging_warnings(tmp_path, other, out)
+    assert "2 個指南檔" in message
+
+
+def test_old_alias_replaced_by_the_canonical_path_is_not_mentioned(tmp_path):
+    out = tmp_path / "out"
+    alias = "assets/demo/guides/_zh_tw/demo/guide/machines/page.md"
+    _write(out / alias, "OLD\n")
+    guard = OutputGuard(out)
+    guard.mark_stale(alias, "目前沒有譯文")
+    guard.save()
+    assert len(_bundle_logs(out, tmp_path)) == 1
+
+    _write(out / "assets/demo/guides/demo/guide/_zh_tw/machines/page.md", "FRESH\n")
+
+    for _again in range(2):
+        assert _bundle_logs(out, tmp_path) == []
+    assert _staging_warnings(tmp_path, out) == []
+
+
+def test_preview_without_a_database_lists_old_files(tmp_path, db):
+    _guides, options, run = _stale_setup(tmp_path, db)
+    run()
+    preview = MdPipelineOptions(version="1.21.1", output_root=options.output_root)
+
+    summary = run_md_pipeline(None, tmp_path / "in", preview).as_dict()
+
+    assert (summary["stale_files"], summary["output_planned"]) == (2, 0)
+    assert summary["status"] == "DONE_WITH_WARNINGS"
+
+
+_TOO_DEEP = '{"files": {}, "stale": ' + "[" * 200_000 + "]" * 200_000 + "}"
+
+
+@pytest.mark.parametrize(
+    "damaged",
+    [
+        "{",
+        "[]",
+        '{"files": []}',
+        '{"files": {}, "stale": [' + "9" * 5000 + "]}",
+        _TOO_DEEP,
+    ],
+    ids=["truncated", "list", "files-list", "long-number", "too-deep"],
+)
+def test_damaged_record_never_overwrites_an_edited_file(tmp_path, db, damaged):
+    """紀錄讀不懂時無法分辨是不是使用者改過的，內容不同就不覆蓋。"""
+    guides, options, run = _stale_setup(tmp_path, db)
+    out = Path(options.output_root)
+    run()
+    (guides / "a.md").write_text("我改過的\n", encoding="utf-8")
+    (out / MANIFEST_NAME).write_text(damaged, encoding="utf-8")
+
+    for _again in range(2):  # 新的紀錄也要記得這件事
+        report = run().output
+        assert (report.files_written, report.skipped_manual_edit) == (1, 1)
+        assert (guides / "a.md").read_text(encoding="utf-8") == "我改過的\n"
+
+    (guides / "a.md").unlink()
+    assert run().output.files_written == 2
+
+
+def test_damaged_hashes_are_handled_one_by_one(tmp_path, db):
+    guides, options, run = _stale_setup(tmp_path, db)
+    out = Path(options.output_root)
+    run()
+    record = json.loads((out / MANIFEST_NAME).read_text(encoding="utf-8"))
+    for key in record["files"]:
+        if key.endswith("a.md"):
+            record["files"][key] = "\ud800"
+    record["files"]["\ud800"] = "x"
+    (out / MANIFEST_NAME).write_text(json.dumps(record), encoding="utf-8")
+    for name in ("a", "b"):
+        (guides / f"{name}.md").write_text("我改過的\n", encoding="utf-8")
+
+    assert run().output.skipped_manual_edit == 2
+    _reject(db)
+    assert run().as_dict()["stale_files"] == 2
+
+
+def test_old_file_path_spelled_differently_is_cleared(tmp_path, db):
+    guides, options, run = _stale_setup(tmp_path, db)
+    out = Path(options.output_root)
+    run()
+    (guides / "a.md").write_text("我改過的\n", encoding="utf-8")
+    record = json.loads((out / MANIFEST_NAME).read_text(encoding="utf-8"))
+    record["stale"] = [{"path": "./assets/demo//guide/_zh_tw/a.md", "reason": ""}]
+    (out / MANIFEST_NAME).write_text(json.dumps(record), encoding="utf-8")
+    assert len(_bundle_logs(out, tmp_path)) == 1
+
+    assert run().output.skipped_manual_edit == 1
+    assert _bundle_logs(out, tmp_path) == []
+
+
+def test_old_file_list_forgets_deleted_files(tmp_path, db):
+    guides, _options, run = _stale_setup(tmp_path, db)
+    run()
+    _reject(db)
+    run()
+    (guides / "a.md").unlink()
+    run()
+    _write(guides / "a.md", "使用者自己放的\n")
+
+    assert OutputGuard(Path(_options.output_root))._stale.keys() == {
+        "assets/demo/guide/_zh_tw/b.md"
+    }
+
+
+def test_source_files_are_never_listed_as_old_output(tmp_path, db):
+    """輸出資料夾在來源上層時，算出的路徑可能剛好是來源裡的檔案。"""
+    parent = tmp_path / "P"
+    _write(parent / "a" / "a" / "en_us" / "x.md", EN)
+    _write(parent / "a" / "zh_tw" / "x.md", "來源自己的檔案\n")
+    options = MdPipelineOptions(
+        version="1.21.1", dry_run=False, publish=True, output_root=str(parent)
+    )
+
+    report = run_md_pipeline(db, parent / "a", options)
+
+    assert report.as_dict()["stale_files"] == 0
+    assert not (parent / MANIFEST_NAME).exists()
 
 
 def test_old_files_stay_listed_when_there_are_many_other_issues(tmp_path, db):

@@ -445,7 +445,7 @@ def sync_database(
 
 
 def _resolve_blocks(
-    resolver: TranslationResolver, source: MdSourceFile, report: MdOutputReport
+    resolver: TranslationResolver | None, source: MdSourceFile, report: MdOutputReport
 ) -> tuple[list[str], int]:
     """一個檔案各段落的輸出文字：DB 有譯文且特殊字元／指南標記與原文一致才採用，否則保留原文。
 
@@ -456,6 +456,9 @@ def _resolve_blocks(
 
     current = [b.text for b in source.blocks]
     translated = 0
+    if resolver is None:
+        report.blocks_missing += len(source.translatable)
+        return current, translated
     for index in sorted(source.translatable):
         block = source.blocks[index]
         hit = resolver.lookup(
@@ -487,7 +490,7 @@ def _resolve_blocks(
 
 
 def export_md_overlay(
-    db: TranslationDB,
+    db: TranslationDB | None,
     scan: MdScanResult,
     options: MdPipelineOptions,
     *,
@@ -498,6 +501,7 @@ def export_md_overlay(
 
     ``refreshed`` 收集這次會產生的輸出檔（``output_key``）；同一次工作有多個來源資料夾時
     共用一個，別的來源產生的檔案才不會被當成舊檔。
+    預覽時資料庫可以還沒建立（``db`` 為 ``None``），視同沒有任何譯文。
     """
     refreshed = set() if refreshed is None else refreshed
     unavailable: list[tuple[MdSourceFile, bool]] = []
@@ -508,7 +512,11 @@ def export_md_overlay(
     source_root = Path(scan.root)
     if options.output_root and _inside(output.resolve(), source_root):
         raise MdPipelineError("輸出資料夾不可放在來源資料夾內")
-    resolver = TranslationResolver(db, options.version, cross_version=False)
+    resolver = (
+        None
+        if db is None
+        else TranslationResolver(db, options.version, cross_version=False)
+    )
     guard = OutputGuard(output) if options.output_root else None
     wrote_resource_pack = False
     try:
@@ -532,7 +540,9 @@ def export_md_overlay(
                 )
         for source, was_rejected in unavailable:
             if output_key(source.out_rel) not in refreshed:
-                _note_stale_output(output, source, guard, report, was_rejected)
+                _note_stale_output(
+                    output, source, guard, report, source_root, was_rejected
+                )
     finally:
         if guard is not None and write_files:
             guard.save()
@@ -546,14 +556,16 @@ def _note_stale_output(
     source: MdSourceFile,
     guard: OutputGuard | None,
     report: MdOutputReport,
+    source_root: Path,
     rejected: bool,
 ) -> None:
     """整份沒有可用譯文時，之前輸出的檔案不刪除，但要列出來，避免當成這次的成品。"""
     target = output / source.out_rel
-    if guard is None or not _inside(target.resolve(), output.resolve()):
+    if guard is None or not _is_safe_target(target, output, source_root):
         return
     state = guard.stale_state(source.out_rel, target)
     if state is None:
+        guard.clear_stale(source.out_rel)
         return
     reason = "譯文與原文不一致，全部沒有採用" if rejected else "目前沒有譯文"
     guard.mark_stale(source.out_rel, reason)
@@ -588,6 +600,14 @@ def _inside(path: Path, parent: Path) -> bool:
     return True
 
 
+def _is_safe_target(target: Path, output: Path, source_root: Path) -> bool:
+    """在輸出資料夾內，且不落在來源資料夾內（輸出在來源上層時路徑可能剛好重疊）。"""
+    resolved = target.resolve()
+    return _inside(resolved, output.resolve()) and not _inside(
+        resolved, source_root.resolve()
+    )
+
+
 def _write_output(
     output: Path,
     source: MdSourceFile,
@@ -597,24 +617,9 @@ def _write_output(
     source_root: Path,
 ) -> bool:
     target = output / source.out_rel
-    resolved = target.resolve()
-    # 輸出必須在輸出資料夾內，且不可落在來源資料夾內（輸出在來源上層時路徑可能剛好重疊）
-    if not _inside(resolved, output.resolve()) or _inside(
-        resolved, source_root.resolve()
-    ):
+    if not _is_safe_target(target, output, source_root):
         report.issues.append(
             {"path": source.rel, "reason": "unsafe_path", "detail": source.out_rel}
-        )
-        return False
-    if guard.is_manually_edited(source.out_rel, target):
-        report.skipped_manual_edit += 1
-        guard.clear_stale(source.out_rel)
-        report.issues.append(
-            {
-                "path": source.out_rel,
-                "reason": "manual_edit",
-                "detail": "輸出檔在上次寫入後被手動修改過，不覆蓋；要重新產生請先刪除該檔",
-            }
         )
         return False
     doc = {
@@ -627,8 +632,21 @@ def _write_output(
     else:
         doc["ranges"] = [[b.start_line, b.end_line] for b in source.blocks]
         doc["prefixes"] = [b.prefix for b in source.blocks]
+    text = render_guide(doc)
+    if guard.is_manually_edited(source.out_rel, target, text):
+        report.skipped_manual_edit += 1
+        guard.clear_stale(source.out_rel)
+        report.issues.append(
+            {
+                "path": source.out_rel,
+                "reason": "manual_edit",
+                "detail": "輸出檔被手動修改過，或紀錄檔損毀而無法確認，不覆蓋；"
+                "要重新產生請先備份自己的修改，再刪除該檔",
+            }
+        )
+        return False
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(render_guide(doc), encoding="utf-8")
+    target.write_text(text, encoding="utf-8")
     guard.record(source.out_rel, target)
     report.files_written += 1
     return True
@@ -710,7 +728,7 @@ def run_md_pipeline(
     _raise_if_cancelled(session)
     _set_progress(session, 0.95)
 
-    if db is not None and options.output_root:
+    if options.output_root:
         phase = time.perf_counter()
         report.output = export_md_overlay(
             db, scan, options, session=session, refreshed=refreshed

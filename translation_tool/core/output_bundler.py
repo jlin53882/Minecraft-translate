@@ -31,7 +31,7 @@ from translation_tool.core.guide_translation import (
     select_guideme_canonical_candidates,
 )
 from translation_tool.core.locale_path import carries_source_locale
-from translation_tool.core.md_output_guard import stale_outputs
+from translation_tool.core.md_output_guard import stale_files_message
 from translation_tool.core.pack_mcmeta import (
     DEFAULT_PACK_FORMAT,
     build_pack_mcmeta,
@@ -629,29 +629,6 @@ def _source_locale_skip_message(skipped: list[str]) -> str:
     )
 
 
-def _stale_guide_message(resource_folders: list[tuple[str, str, str]]) -> str:
-    """指南輸出裡最近一次發布沒有重新產生的舊檔；照樣打包，只提醒。沒有時回傳空字串。"""
-    stale: list[str] = []
-    seen: set[str] = set()
-    for _label, folder, _base in resource_folders:
-        assets = Path(folder)
-        # 輸出可能多包一層（``root/assets/``），紀錄檔放在輸出資料夾最上層
-        for output in list(assets.parents)[:2]:
-            for path in stale_outputs(output):
-                target = output / path
-                key = _norm(str(target))
-                if target.is_relative_to(assets) and key not in seen:
-                    seen.add(key)
-                    stale.append(path)
-    if not stale:
-        return ""
-    more = " 等" if len(stale) > 3 else ""
-    return (
-        f"警告：{len(stale)} 個指南檔是之前輸出的舊檔（最近一次發布沒有可用的譯文），"
-        f"仍會打包：{'、'.join(stale[:3])}{more}；不需要時請先刪除"
-    )
-
-
 def _plan_resource_pack_writes(
     resource_folders: list[tuple[str, str, str]],
     exclude: frozenset[str] | None = None,
@@ -1085,10 +1062,6 @@ def bundle_outputs_generator(
             ),
         }
 
-    if stale_message := _stale_guide_message(resource_folders):
-        yield {"progress": 0.0, "log": stale_message}
-        log_warning(stale_message)
-
     seen_files: dict = {}
     tmp_zip_path = output_zip_path + ".tmp"
     exclude = _output_artifacts(output_zip_path)
@@ -1099,6 +1072,16 @@ def bundle_outputs_generator(
         sources = _collect_sources(
             input_root_dir, extra_sources, exclude, raw_plans=raw_plans
         )
+        source_locale_skipped: list[str] = []
+        write_plan = _plan_resource_pack_writes(
+            resource_folders, exclude, source_locale_skipped
+        )
+        packed = [item for items in write_plan.values() for item in items]
+        packed.extend(item for plan in raw_plans for item in plan.entries)
+        # 沿用上次的 ZIP 時也要提醒
+        if stale_message := stale_files_message(path for _name, path in packed):
+            yield {"progress": 0.0, "log": stale_message}
+            log_warning(stale_message)
         fingerprint = _compute_fingerprint(
             sources, description, pack_format, max_pack_format, pack_image_path
         )
@@ -1116,13 +1099,7 @@ def bundle_outputs_generator(
             return
         # 重建期間不得留下舊的有效狀態：任何中途失敗／取消，下次都必須重建。
         _remove_quietly(_state_path(output_zip_path))
-        source_locale_skipped: list[str] = []
-        write_plan = _plan_resource_pack_writes(
-            resource_folders, exclude, source_locale_skipped
-        )
-        planned_file_count = sum(len(items) for items in write_plan.values()) + sum(
-            len(plan.entries) for plan in raw_plans
-        )
+        planned_file_count = len(packed)
         tracker = _ProgressTracker(planned_file_count)
 
         for ignored in ignored_sources:
