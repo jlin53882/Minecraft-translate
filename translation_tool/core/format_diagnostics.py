@@ -808,9 +808,10 @@ def _component_diagnostics(
     source: str, translated: str, kind: str
 ) -> tuple[FormatDiagnostic, ...]:
     """任務文字裡的文字元件行：JSON 必須完整，且只能翻譯可見文字。"""
-    if kind not in _COMPONENT_KINDS or not (expected := component_lines(source)):
+    if kind not in _COMPONENT_KINDS:
         return ()
-    found = component_lines(translated)
+    # 原文沒有元件時也要比對：譯文不能自己加上跳頁等動作
+    expected, found = component_lines(source), component_lines(translated)
     if expected == found:
         return ()
     lost = (Counter(expected) - Counter(found)).total()

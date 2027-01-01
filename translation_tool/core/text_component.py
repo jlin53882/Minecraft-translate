@@ -39,14 +39,11 @@ _COMPONENT_FIELDS = frozenset(
 # FTB 任務欄位拆成多個條目時，鍵裡接在欄位後面、指出是哪一段的記號
 COMPONENT_PATH_MARK = "@json:"
 _QUEST_KIND = "ftb_quests"  # 只有任務本體的欄位會拆成片段
-_MAX_SENTENCES = 40
-_MAX_SENTENCE_CHARS = 400
 _KEY_ID = re.compile(r"\|id:[^|]*$")  # 條目鍵在路徑後面接的任務 ID
 _PATH_TOKEN = re.compile(r"\d+|[^\d.\[\]]+")
-# 解析不了的文字裡有這些欄位，就是寫壞或巢狀過深的元件，不是一般說明
-_COMPONENT_KEY = re.compile(
-    r'"(?:text|translate|extra|with|selector|keybind|click_?[Ee]vent|hover_?[Ee]vent)"\s*:'
-)
+_QUOTED_KEY = re.compile(r'("(?:[^"\\]|\\.)*")\s*:')
+# 語系鍵：以點分隔的英數片段。沒有點的單字（``Next``）分不出是文字還是鍵，當成文字保守處理
+_TRANSLATION_KEY = re.compile(r"[\w:/-]+(?:\.[\w:/-]+)+", re.ASCII)
 _HOVER_FIELDS = ("hoverEvent", "hover_event")
 _WS = re.compile(r"[ \t\r\n]*")
 _SCALAR = re.compile(r"[^,\]}\s]+")
@@ -73,12 +70,29 @@ def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return result
 
 
+def _not_json(name: str) -> None:
+    raise ValueError(name)
+
+
 def _load(raw: str) -> Any:
-    """解析元件；不是 JSON、鍵重複或巢狀過深時回傳 None。"""
+    """解析元件；不是標準 JSON、鍵重複或巢狀過深時回傳 None。"""
     try:
-        return json.loads(raw, object_pairs_hook=_unique_object)
+        return json.loads(
+            raw, object_pairs_hook=_unique_object, parse_constant=_not_json
+        )
     except (ValueError, RecursionError):
         return None
+
+
+def _mentions_component_field(raw: str) -> bool:
+    """解析不了的文字裡有元件欄位，就是寫壞或巢狀過深的元件，不是一般說明。"""
+    for match in _QUOTED_KEY.finditer(raw):
+        try:
+            if json.loads(match.group(1)) in _COMPONENT_FIELDS:
+                return True
+        except ValueError:
+            continue
+    return False
 
 
 def looks_like_component(raw: str) -> bool:
@@ -92,7 +106,7 @@ def looks_like_component(raw: str) -> bool:
     try:
         value = json.loads(candidate)
     except (ValueError, RecursionError):
-        return _COMPONENT_KEY.search(candidate) is not None
+        return _mentions_component_field(candidate)
     if isinstance(value, dict):
         return not _COMPONENT_FIELDS.isdisjoint(value)
     return isinstance(value, list) and any(
@@ -153,6 +167,7 @@ def _string_spans(raw: str) -> dict[str, tuple[int, int]]:
             child = f"{path}[{index}]"
             if is_object:
                 key, at = scanstring(raw, at + 1)
+                key.encode("utf-8")
                 child = f"{path}.{key}" if path else key
                 at = skip(at) + 1
             at = read(at, child)
@@ -181,12 +196,13 @@ def component_texts(raw: str) -> list[ComponentText] | None:
 
 
 def has_literal_translate(raw: str) -> bool:
-    """任何一層的 ``translate`` 直接寫了文字（含空白，不是語系鍵）；換掉它會改到翻譯鍵。"""
+    """任何一層的 ``translate`` 直接寫了文字，不是語系鍵；換掉它會改到翻譯鍵。"""
     pending = [_load(raw)]
     while pending:
         value = pending.pop()
         if isinstance(value, dict):
-            if re.search(r"\s", str(value.get("translate") or "")):
+            key = value.get("translate")
+            if key and not _TRANSLATION_KEY.fullmatch(str(key)):
                 return True
             pending.extend(value.values())
         elif isinstance(value, list):
@@ -254,7 +270,7 @@ def split_sentence_section(
 ) -> str:
     """同一個元件拆成多筆送出時，告訴模型哪幾筆連起來是一句話；沒有時回傳空字串。
 
-    滑鼠提示與本文是兩段獨立的話，各自成組。
+    滑鼠提示與本文是兩段獨立的話，各自成組。每筆文字最多重複一次，長度由批次大小限制。
     """
     ids = item_ids if item_ids is not None else [str(i) for i in range(len(items))]
     groups: dict[tuple[str, str], list[tuple[str, str, str]]] = {}
@@ -273,7 +289,7 @@ def split_sentence_section(
     for parts in groups.values():
         parts.sort(key=lambda part: _fragment_order(part[0]))
         sentence = "｜".join(text for _path, _id, text in parts)
-        if len(parts) > 1 and len(sentence) <= _MAX_SENTENCE_CHARS:
+        if len(parts) > 1:
             shown = "、".join(item_id for _path, item_id, _text in parts)
             lines.append(f"- id {shown}：{sentence}")
     if not lines:
@@ -285,7 +301,7 @@ def split_sentence_section(
                 "下列各行的 id 在畫面上依序接成一段話（｜是分界，不要輸出）。"
                 "請讓譯文依同樣順序接起來通順，每個 id 只回覆自己那一段。"
             ),
-            *lines[:_MAX_SENTENCES],
+            *lines,
         ]
     )
 

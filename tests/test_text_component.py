@@ -73,6 +73,8 @@ def test_structural_fields_cannot_be_replaced(texts):
         '{"text":"a\\ud83d"}',
         '{"text":"a","clickEvent":{"value":"\\ud800"}}',
         '{"text":"A","extra":[{"text":"B"}],"extra[0].text":"KEEP"}',
+        '{"text":"a","metadata":{"\\ud800":"A"}}',
+        '{"text":"a","x":NaN}',
         "plain",
         '"a"',
     ],
@@ -84,6 +86,8 @@ def test_structural_fields_cannot_be_replaced(texts):
         "surrogate",
         "hidden-surrogate",
         "same-path",
+        "surrogate-key",
+        "not-a-json-number",
         "plain",
         "string",
     ],
@@ -95,8 +99,14 @@ def test_unsafe_input_is_refused(raw):
 
 @pytest.mark.parametrize(
     "raw",
-    ['{"text":"Hi"', '{"text":"a","extra":[' * 1500 + '"z"' + "]}" * 1500],
-    ids=["broken", "too-deep"],
+    [
+        '{"text":"Hi"',
+        '{"score":{"name":"A","objective":"B"}',
+        '{"color":"gold","bold":true',
+        '{"\\u0074ext":"Hi"',
+        '{"text":"a","extra":[' * 1500 + '"z"' + "]}" * 1500,
+    ],
+    ids=["broken", "score", "style", "escaped-key", "too-deep"],
 )
 def test_a_component_that_cannot_be_read_is_not_plain_text(raw):
     assert looks_like_component(raw)
@@ -109,6 +119,10 @@ def test_a_component_that_cannot_be_read_is_not_plain_text(raw):
         ('{"translate":"Click here","extra":[{"text":"now"}]}', True),
         ('{"translate":"Click\\u0020here"}', True),
         ('{"text":"a","extra":[{"translate":"Click here"}]}', True),
+        ('{"translate":"下一頁！","extra":[{"text":"Hi"}]}', True),
+        ('{"translate":"Next","extra":[{"text":"Hi"}]}', True),
+        ('{"translate":"Next...","extra":[{"text":"Hi"}]}', True),
+        ('{"translate":"block.my-mod.a_b","extra":[{"text":"Hi"}]}', False),
     ],
 )
 def test_text_written_as_a_translation_key_is_found(raw, literal):
@@ -131,6 +145,23 @@ _PAGES = f"Read\n{{@pagebreak}}\n{LINK}"
 def test_component_lines_keep_their_place_and_target(source, translated, ok):
     statuses = format_flag_statuses(source, translated, kind="ftb_quest_lang")
     assert (statuses == {"mismatch"}) is not ok
+
+
+def test_translation_cannot_add_a_component():
+    result = analyze_format_diagnostics(
+        "Read\nIntro", f"{LINK}\n說明", kind="ftb_quest_lang"
+    )
+
+    found = [i.delta for i in result.diagnostics if i.identifier == "component-json"]
+    assert found == [1]
+
+
+def test_translating_one_fragment_keeps_the_others():
+    raw = r'{"text":"A \u0042","extra":[{"text":"two"},{"text":"\u0043"}]}'
+
+    assert replace_component_texts(raw, {"extra[0].text": "二"}) == raw.replace(
+        '"two"', '"二"'
+    )
 
 
 def test_plain_text_in_brackets_is_not_a_component():
@@ -203,6 +234,16 @@ def test_fragments_of_one_component_are_shown_as_a_sentence():
     # 別種條目的鍵剛好長得像，也不是拆開的句子
     others = [{**item, "_kind": "kubejs_lang"} for item in items]
     assert split_sentence_section(others) == ""
+
+
+def test_long_or_many_sentences_are_all_shown():
+    items = [
+        _fragment(path, letter * 300, f"root.quests[{index}].title")
+        for index in range(50)
+        for path, letter in (("text", "a"), ("extra[0].text", "b"))
+    ]
+
+    assert split_sentence_section(items).count("a" * 300 + "｜" + "b" * 300) == 50
 
 
 def test_the_prompt_includes_the_whole_sentence():

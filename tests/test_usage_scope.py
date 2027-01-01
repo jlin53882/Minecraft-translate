@@ -18,6 +18,7 @@ from translation_tool.core.official_locale import (
     terminology_terms_for_item,
 )
 from translation_tool.translation_db import (
+    KIND_FTB_QUESTS,
     KIND_KUBEJS_LANG,
     KIND_LANG,
     KIND_PATCHOULI,
@@ -122,7 +123,7 @@ def test_usage_key(kind, text, key, expected):
 
 
 def test_sql_and_python_agree(db):
-    kinds = (KIND_LANG, KIND_KUBEJS_LANG, KIND_PATCHOULI)
+    kinds = (KIND_LANG, KIND_KUBEJS_LANG, KIND_PATCHOULI, KIND_FTB_QUESTS)
     texts = (
         "o",
         "O",
