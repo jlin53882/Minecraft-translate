@@ -107,6 +107,9 @@ def test_live_flag_is_required(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(pe, "live_sender", lambda *_: pytest.fail("不該送出"))
     pe.main(["run", str(folder), "--config", "none.json", "--max-requests", "9"])
     assert "不會送出" in capsys.readouterr().out
+    for short in ("--l", "--liv"):
+        with pytest.raises(SystemExit):
+            pe.main(["run", str(folder), "--config", "x", "--max-requests", "9", short])
     assert not (folder / "ledger.jsonl").exists()
 
 
@@ -139,7 +142,7 @@ def test_missing_answers_are_not_counted_as_passed(tmp_path):
     pe.blind(folder)
     summary = pe.report(folder, [_ratings(folder, {})])
 
-    assert sorted(v["tested"] for v in summary["variants"].values()) == [0, 1, 3]
+    assert sorted(v["answered"] for v in summary["variants"].values()) == [0, 1, 3]
     assert summary["paired"]["samples"] == 0
 
 
@@ -176,7 +179,11 @@ def test_live_request_uses_the_configured_model(
     sent = {}
     monkeypatch.setattr(pe.lm_api_client, "NETWORK_RETRY_ATTEMPTS", 3)
     monkeypatch.setattr(
-        pe.lm_api_client, "call_gemini_requests", lambda **kw: sent.update(kw) or "{}"
+        pe.lm_api_client,
+        "call_gemini_requests",
+        lambda **kw: (
+            sent.update(kw, tries=pe.lm_api_client.NETWORK_RETRY_ATTEMPTS) or "{}"
+        ),
     )
     config = {
         "lm_translator": {
@@ -191,4 +198,216 @@ def test_live_request_uses_the_configured_model(
     send({"variant": variant, "system": "s", "payload": {"items": []}}, {})
 
     assert (sent["model_name"], sent["reasoning_effort"]) == (model, effort)
-    assert pe.lm_api_client.NETWORK_RETRY_ATTEMPTS == 1
+    # 送出時關閉自動重送，送完還原，不影響同程序的其他請求
+    assert (sent["tries"], pe.lm_api_client.NETWORK_RETRY_ATTEMPTS) == (1, 3)
+
+
+def test_a_second_run_in_the_same_folder_is_refused(tmp_path):
+    folder = _frozen(tmp_path)
+    inner = []
+
+    def send(request, meta):
+        with pytest.raises(SystemExit, match="另一個 run"):
+            pe.run(folder, lambda *_: inner.append(1), max_requests=9)
+        return "{}"
+
+    pe.run(folder, send, max_requests=1)
+    assert inner == [] and len(pe._lines(folder / "ledger.jsonl")) == 1
+
+
+@pytest.mark.parametrize("change", ["provider", "seed", "sha256"])
+def test_an_edited_manifest_is_refused(tmp_path, change):
+    path = _frozen(tmp_path) / "frozen.json"
+    frozen = json.loads(path.read_text(encoding="utf-8"))
+    frozen[change] = {"provider": "gemini", "seed": 2, "sha256": {}}[change]
+    path.write_text(json.dumps(frozen), encoding="utf-8")
+    with pytest.raises(SystemExit, match="凍結之後被改過"):
+        pe.run(path.parent, lambda *_: pytest.fail("不該送出"), max_requests=9)
+
+
+def test_changes_made_while_running_stop_the_next_request(tmp_path):
+    folder = _frozen(tmp_path)
+    calls = []
+
+    def send(request, meta):
+        calls.append(request["id"])
+        path = folder / "samples.json"
+        path.write_text(path.read_text(encoding="utf-8") + " ", encoding="utf-8")
+        return "{}"
+
+    with pytest.raises(SystemExit, match="凍結之後被改過"):
+        pe.run(folder, send, max_requests=9)
+    assert len(calls) == 1
+
+
+class _Unauthorized:
+    status_code = 401
+    ok = False
+
+    def close(self):
+        pass
+
+
+def test_chatgpt_login_refresh_does_not_send_a_second_request(tmp_path, monkeypatch):
+    """登入過期時產品會換新登入再送一次；評測要停下來，次數才不會超過上限。"""
+    from translation_tool.core import openai_codex_client as client
+
+    sent = []
+    monkeypatch.setattr(
+        client, "_stream_request", lambda **kw: sent.append(kw) or _Unauthorized()
+    )
+    monkeypatch.setattr(client, "get_chatgpt_access_token", lambda **_: "token")
+    folder = _frozen(tmp_path)
+    config = {"lm_translator": {"chatgpt_model": "gpt-demo"}}
+
+    pe.run(folder, pe.live_sender(config, "chatgpt"), max_requests=9)
+
+    assert len(sent) == len(pe._lines(folder / "ledger.jsonl")) == 1
+    assert "重送" in pe._lines(folder / "results.jsonl")[0]["problem"]
+
+
+def test_keys_never_reach_the_screen_or_the_files(tmp_path, monkeypatch, capsys):
+    secret = "demo-secret-value-123456"
+    folder = _frozen(tmp_path)
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"lm_translator": {"keys": secret}}), encoding="utf-8")
+    with pytest.raises(SystemExit) as caught:
+        args = ["run", str(folder), "--config", str(config)]
+        pe.main([*args, "--max-requests", "1", "--live"])
+    assert secret not in str(caught.value) and caught.value.__suppress_context__
+
+    monkeypatch.setattr("translation_tool.utils.redaction._known_secrets", {secret})
+    twice = [{"id": secret, "value": "a"}] * 2
+    leaks = [
+        json.dumps({"items": twice}),
+        json.dumps({"items": [{"id": "0", "value": secret}]}),
+    ]
+    pe.run(folder, lambda *_: leaks[0], max_requests=1)
+    pe.run(folder, lambda *_: leaks[1], max_requests=4)
+    written = "".join(p.read_text(encoding="utf-8") for p in folder.glob("*.jsonl"))
+    shown = capsys.readouterr()
+    assert secret not in written + shown.out + shown.err
+
+
+def test_the_blind_sheet_only_has_public_fields(tmp_path):
+    folder = tmp_path / "eval"
+    sample = {**SAMPLES[0], "provider": "x", "api_key": "y", "variants": ["z"]}
+    pe.freeze(folder, [sample], "chatgpt", 2, seed=1)
+    pe.run(folder, _sender()[0], max_requests=9)
+    pe.blind(folder)
+    (row,) = json.loads((folder / "blind.json").read_text(encoding="utf-8"))
+    assert set(row) == {*pe.PUBLIC_FIELDS, "translations"} - {"answer"}
+    assert all(set(item) == {"code", "text"} for item in row["translations"])
+
+
+def test_blank_replies_count_as_unanswered(tmp_path):
+    folder = _frozen(tmp_path)
+    pe.run(folder, _sender({"Lead": "  "})[0], max_requests=9)
+    pe.blind(folder)
+    summary = pe.report(folder, [_ratings(folder, {})])
+    new = summary["variants"]["dedicated"]
+    assert (new["answered"], new["unanswered"], new["untested"]) == (2, 1, 0)
+    assert summary["details"]["dedicated"]["Q3"]["passed"] is False
+    assert summary["paired"]["samples"] == 2
+    assert summary["paired"]["regressed"] == []
+
+
+@pytest.mark.parametrize(
+    "change", [{"id": 1}, {"id": " "}, {"source": ""}, {"kind": "other"}, {"key": None}]
+)
+def test_unusable_samples_are_refused_before_freezing(tmp_path, change):
+    with pytest.raises(SystemExit, match="第 1 題"):
+        pe.freeze(tmp_path / "x", [{**SAMPLES[0], **change}], "chatgpt", 2, seed=1)
+
+
+def test_ratings_only_fit_the_translations_they_were_made_for(tmp_path):
+    folder = _frozen(tmp_path)
+    pe.run(folder, _sender()[0], max_requests=1)
+    pe.blind(folder)
+    ratings = _ratings(folder, {})
+    changed = {"Copper Sieve": "銅製篩子", "Lead": "領先"}
+    pe.run(folder, _sender(changed)[0], max_requests=9)
+    with pytest.raises(SystemExit, match="重新執行 blind"):
+        pe.report(folder, [ratings])
+    pe.blind(folder)
+    with pytest.raises(SystemExit, match="別一輪"):
+        pe.report(folder, [ratings])
+    again = _ratings(folder, {})
+    assert ratings.keys() < again.keys()  # 沒變的譯文沿用原本的代碼
+    pe.report(folder, [again])
+
+
+def test_interrupted_and_failed_requests_stay_in_the_totals(tmp_path):
+    folder = _frozen(tmp_path, size=3)
+
+    def interrupted(request, meta):
+        raise KeyboardInterrupt
+
+    def unusable(request, meta):
+        meta.update(prompt_tokens=100, candidates_tokens=10)
+        return "not json"
+
+    with pytest.raises(KeyboardInterrupt):
+        pe.run(folder, interrupted, max_requests=9)
+    pe.blind(folder)
+    summary = pe.report(folder, [_ratings(folder, {})])
+    first = next(
+        v for v in summary["variants"].values() if v.get("usage", {}).get("attempts")
+    )
+    assert (first["unanswered"], first["untested"]) == (3, 0)
+    assert first["usage"]["input_tokens"] is None
+    assert first["usage"]["input_tokens_missing_attempts"] == 1
+
+    pe.run(folder, unusable, max_requests=3)
+    pe.run(folder, _sender()[0], max_requests=9)
+    pe.blind(folder)
+    usage = [
+        pe.report(folder, [_ratings(folder, {})])["variants"][v]["usage"]
+        for v in pe.VARIANTS
+    ]
+    assert sum(u["attempts"] for u in usage) == 5
+    assert sum(u["failed_attempts"] for u in usage) == 3
+    assert sum(u["input_tokens_reported"] for u in usage) == 400
+    assert sum(u["system_tokens_estimated_unsent"] for u in usage) == 0
+
+
+def test_a_half_written_line_does_not_break_the_next_run(tmp_path):
+    folder = _frozen(tmp_path)
+    pe.run(folder, _sender()[0], max_requests=1)
+    for name in ("ledger.jsonl", "results.jsonl"):
+        with (folder / name).open("a", encoding="utf-8") as file:
+            file.write('{"id": "0')
+    send, calls = _sender()
+    pe.run(folder, send, max_requests=9)
+    assert len(calls) == 3 and len(pe._lines(folder / "ledger.jsonl")) == 5
+    pe.blind(folder)
+    pe.report(folder, [_ratings(folder, {})])
+
+
+def test_first_reply_is_judged_the_way_the_product_sees_it(tmp_path):
+    """專用提示詞會還原色碼寫法；現行提示詞與必用官方術語則照產品規則退回。"""
+    samples = [_sample(1, "&aTest"), _sample(2, "Iron Sword")]
+    replies = {"&aTest": "§a測試", "Iron Sword": "鐵製長劍"}
+    folder = tmp_path / "eval"
+    pe.freeze(folder, samples, "chatgpt", 5, seed=1)
+
+    def send(request, meta):
+        items = request["payload"]["items"]
+        found = [{"id": i["id"], "value": replies[i["value"]]} for i in items]
+        return json.dumps({"items": found})
+
+    pe.run(folder, send, max_requests=9)
+    pe.blind(folder)
+    details = pe.report(folder, [_ratings(folder, {})])["details"]
+
+    assert details["current"]["Q1"]["product_rejected"]
+    assert details["dedicated"]["Q1"]["passed"]
+    assert "鐵劍" in str(details["dedicated"]["Q2"]["product_rejected"])
+
+
+def test_quest_samples_carry_the_format_spec_of_the_product(tmp_path):
+    folder = tmp_path / "eval"
+    sample = _sample(1, "&aTest %s", kind="ftbquests")
+    pe.freeze(folder, [sample], "chatgpt", 5, seed=1)
+    for request in json.loads((folder / "requests.json").read_text(encoding="utf-8")):
+        assert "format_spec" in request["payload"]["items"][0]

@@ -2,6 +2,15 @@
 
 `tools/prompt_eval.py` 比較同一個供應商的現行提示詞與專用提示詞。CI 只跑離線測試（`tests/test_prompt_eval.py`），不需要登入、金鑰、資料庫或遊戲。
 
+## 題目檔
+
+```json
+[{"id": "Q1", "group": "一般", "type": "短詞", "kind": "lang", "key": "item.demo.lead",
+  "source": "Lead", "answer": "拴繩", "reference": "鉛"}]
+```
+
+`id`、`group`、`type`、`kind`、`key`、`source` 必須是有內容的文字；`answer` 與 `reference` 可省略。盲評表只會出現 `reference` 以外的這些欄位，題目檔另外附的欄位不會交給評審。
+
 ## 流程
 
 ```bash
@@ -11,19 +20,20 @@ python -m tools.prompt_eval blind D:/eval/r1
 python -m tools.prompt_eval report D:/eval/r1 甲.json 乙.json
 ```
 
-1. `freeze` 用產品的組裝程式產生兩種提示詞的請求，並把題目與請求的 SHA-256 寫進 `frozen.json`。兩種提示詞的批次、題序與內容相同，只差系統提示詞（Gemini 專用版另外附上鍵）；同模組已審核譯名不放進提示詞，避免洩漏答案。凍結後改過任何一個檔案，後面的步驟都會停止。
-2. `run` 沒有加 `--live` 時不送出請求。每次送出前先寫入 `ledger.jsonl`，失敗與中斷的請求也算在 `--max-requests` 內。重跑只補沒有有效結果的批次；供應商回報錯誤時立即停止，不自動重試。
-3. `blind` 產生 `blind.json`（給評審）與 `blind_key.json`（評完才看）。同一題相同的譯文只出現一次，題目附的 `reference` 會混進去。
+1. `freeze` 用產品的組裝程式產生兩種提示詞的請求，並把題目與請求的 SHA-256 寫進 `frozen.json`。兩種提示詞的批次、題序與內容相同，只差系統提示詞（Gemini 專用版另外附上鍵）；同模組已審核譯名不放進提示詞，避免洩漏答案。凍結後改過任何一個檔案或 `frozen.json`，後面的步驟都會停止，執行到一半改也一樣。
+2. `run` 沒有加 `--live` 時不送出請求。每次送出前先寫入 `ledger.jsonl`，失敗與中斷的請求也算在 `--max-requests` 內。重跑只補沒有有效結果的批次；供應商回報錯誤時立即停止，不自動重試。每次只連線一次：產品遇到登入過期或額度用完時的自動重送會被擋下，重跑才會再送。同一個工作夾一次只能執行一個 `run`。
+3. `blind` 產生 `blind.json`（給評審）與 `blind_key.json`（評完才看）。同一題相同的譯文只出現一次，題目附的 `reference` 會混進去。評的是產品整理過的第一次回覆（例如專用提示詞會把 `§` 還原成原文的 `&`），原始回覆留在 `results.jsonl`。代碼由題號與譯文算出：補跑之後要重新執行 `blind`，沒變的譯文代碼不變，只需要補評新的代碼；評分和目前的譯文對不上時 `report` 會停止。
 4. 評審各自交一份 `{代碼: {"grade": 評等, "unusable": 是否影響使用, "reason": 理由}}`。評等是「正確」「可接受」「輕微問題」「重大錯誤」「無法判定」。
 5. `report` 寫出 `report.json`。多位評審時採較嚴的評等。
 
 ## 讀報告
 
 - `passed`：語意正確或可接受、產品檢查沒有退回，而且沒有評審判定影響使用。
+- `product_rejected`：產品會要求重送的格式、數字方向與必用術語問題；只是和原文相同不算。
 - `product_rejected`、`unusable` 與 `grades` 分開計算，不互相取代。
 - `reversal_checked` 是原文有數字、單位、方向或否定詞可以檢查的題數，`reversal_found` 是找到衝突的題數。原文沒有可檢查的內容時，明細記為「未測」。
-- 沒有送出的題目列在 `untested`；有送出但沒有譯文的是「未回覆」，不算通過。
+- 沒有送出的題目列在 `untested`；有送出但中斷、格式錯誤或譯文空白的列在 `unanswered`，不算通過。兩種提示詞都有譯文的題目才列入 `paired`。
 - `after_product_retry` 固定是「未測」：評的是第一次回覆，不含產品的品質重送。
-- 用量只加總供應商回報的數字；任何一批沒有回報，該欄就是空值。`prompt_tokens_estimated` 是估計值。
+- 用量包含失敗與重跑的每一次送出。任何一次沒有回報，`input_tokens`、`output_tokens` 就是空值，`*_reported` 是有回報的部分，`*_missing_attempts` 是沒有回報的次數。`system_tokens_estimated_sent`、`system_tokens_estimated_unsent` 是系統提示詞的估計值，分開列出已送出與未送出。
 
 工作夾含有模組原文與模型回覆，請放在專案資料夾外，不要提交到 Git。看過結果的題目只能當回歸題，調整提示詞之後要換新的題目驗收。
