@@ -672,7 +672,12 @@ def _materialize_bundle_plan(
             state = state_path = src
             owners = {}
             copied += 1
-        adopted[key] = list(dict.fromkeys(owners.values())) or [state_path]
+        # 合併結果沒有任何鍵時，沒有來源留有內容
+        adopted[key] = (
+            list(dict.fromkeys(owners.values()))
+            if isinstance(state, dict)
+            else [state_path]
+        )
 
         if isinstance(state, dict):
             # 與完整重建時的文字模式寫入保持相同換行格式，避免 Windows 增量結果與參考結果不同。

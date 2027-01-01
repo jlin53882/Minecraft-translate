@@ -512,8 +512,8 @@ def export_md_overlay(
     write_files = options.publish and not options.dry_run
     report = MdOutputReport(str(output), not write_files)
     source_roots = [Path(root).resolve() for root in (scan.root, *options.source_roots)]
-    if options.output_root and _inside(output.resolve(), source_roots[0]):
-        raise MdPipelineError("輸出資料夾不可放在來源資料夾內")
+    if options.output_root:
+        _require_output_outside(output, source_roots)
     resolver = (
         None
         if db is None
@@ -570,7 +570,7 @@ def _note_stale_output(
         guard.clear_stale(source.out_rel)
         return
     reason = "譯文與原文不一致，全部沒有採用" if rejected else "目前沒有譯文"
-    guard.mark_stale(source.out_rel, reason)
+    guard.mark_stale(source.out_rel, target, reason)
     edited = "，而且被手動修改過" if state == STALE_EDITED else ""
     report.stale[output_key(source.out_rel)] = {
         "path": source.out_rel,
@@ -600,6 +600,13 @@ def _inside(path: Path, parent: Path) -> bool:
     except ValueError:
         return False
     return True
+
+
+def _require_output_outside(output: Path, source_roots: list[Path]) -> None:
+    """輸出資料夾不可在同一次工作的任何一個來源內：光是更新輸出紀錄就會改到來源裡的檔案。"""
+    resolved = output.resolve()
+    if any(_inside(resolved, root) for root in source_roots):
+        raise MdPipelineError("輸出資料夾不可放在來源資料夾內")
 
 
 def _is_safe_target(target: Path, output: Path, source_roots: list[Path]) -> bool:

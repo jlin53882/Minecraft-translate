@@ -413,7 +413,7 @@ def test_old_alias_replaced_by_the_canonical_path_is_not_mentioned(tmp_path):
     alias = "assets/demo/guides/_zh_tw/demo/guide/machines/page.md"
     _write(out / alias, "OLD\n")
     guard = OutputGuard(out)
-    guard.mark_stale(alias, "目前沒有譯文")
+    guard.mark_stale(alias, out / alias, "目前沒有譯文")
     guard.save()
     assert len(_bundle_logs(out, tmp_path)) == 1
 
@@ -491,7 +491,10 @@ def test_old_file_path_spelled_differently_is_cleared(tmp_path, db):
     run()
     (guides / "a.md").write_text("我改過的\n", encoding="utf-8")
     record = json.loads((out / MANIFEST_NAME).read_text(encoding="utf-8"))
-    record["stale"] = [{"path": "./assets/demo//guide/_zh_tw/a.md", "reason": ""}]
+    mtime = (guides / "a.md").stat().st_mtime_ns
+    record["stale"] = [
+        {"path": "./assets/demo//guide/_zh_tw/a.md", "reason": "", "mtime_ns": mtime}
+    ]
     (out / MANIFEST_NAME).write_text(json.dumps(record), encoding="utf-8")
     assert len(_bundle_logs(out, tmp_path)) == 1
 
@@ -564,7 +567,7 @@ def test_saving_the_record_never_writes_through_an_existing_file(tmp_path, db):
 def _mark_stale(out, rel, text):
     _write(out / rel, text)
     guard = OutputGuard(out)
-    guard.mark_stale(rel, "目前沒有譯文")
+    guard.mark_stale(rel, out / rel, "目前沒有譯文")
     guard.save()
 
 
@@ -582,6 +585,67 @@ def test_staging_ignores_old_files_that_leave_nothing_in_the_pack(tmp_path):
     _write(new / meta, '{"other": "New"}')  # 舊檔仍有內容留在合併結果裡
     (message,) = _staging_warnings(tmp_path, old, new)
     assert "1 個指南檔" in message
+
+
+def test_empty_merged_json_mentions_no_old_file(tmp_path):
+    old, new = tmp_path / "old", tmp_path / "new"
+    meta = "assets/oracle_index/books/demo/translated/zh_tw/_meta.json"
+    _mark_stale(old, meta, "{}")
+    _write(new / meta, "{}")
+
+    assert _staging_warnings(tmp_path, old, new) == []
+    assert len(_staging_warnings(tmp_path, old)) == 1
+
+
+def _make_older(path):
+    """讓檔案看起來是一分鐘前寫的，避免測試在同一個時間刻度內改寫。"""
+    then = path.stat().st_mtime_ns - 60 * 10**9
+    os.utime(path, ns=(then, then))
+
+
+@pytest.mark.parametrize("edited", [False, True])
+def test_old_file_rewritten_through_a_nested_output_is_not_mentioned(
+    tmp_path, db, edited
+):
+    """上層與下層資料夾各有一份紀錄；檔案後來由另一層發布或被使用者改過就不是舊檔。"""
+    src, out = tmp_path / "src", tmp_path / "out"
+    _write(src / "root/assets/demo/guide/en_us/a.md", EN)
+    target = out / "root/assets/demo/guide/zh_tw/a.md"
+
+    def publish(source, output):
+        options = MdPipelineOptions(
+            version="1.21.1", dry_run=False, publish=True, output_root=str(output)
+        )
+        return run_md_pipeline(db, source, options).output
+
+    _write(target, "之前的內容\n")
+    _make_older(target)
+    assert len(publish(src, out).stale) == 1
+    assert len(_bundle_logs(out, tmp_path)) == 1
+
+    if edited:
+        target.write_text("我改過的\n", encoding="utf-8")
+    else:
+        _seed_translation(db, src / "root")
+        assert publish(src / "root", out / "root").files_written == 1
+    for _again in range(2):
+        assert _bundle_logs(out, tmp_path) == []
+    assert _staging_warnings(tmp_path, out / "root") == []
+
+
+def test_output_inside_a_later_source_changes_nothing(tmp_path, db):
+    first, second = tmp_path / "A", tmp_path / "B"
+    _write(first / "assets/demo/guide/a.md", EN)
+    _write(second / "assets/demo/guide/b.md", EN)
+    record = _write(second / "out" / MANIFEST_NAME, "壞掉的紀錄")
+    options = MdPipelineOptions(
+        version="1.21.1", dry_run=False, publish=True, output_root=str(second / "out")
+    )
+
+    with pytest.raises(MdPipelineError):
+        _run_sources(db, [str(first), str(second)], options, None, None)
+
+    assert record.read_text(encoding="utf-8") == "壞掉的紀錄"
 
 
 def test_reused_zip_follows_a_page_moved_to_the_old_alias(tmp_path):
@@ -626,7 +690,7 @@ def test_old_files_in_a_wrapped_output_are_mentioned_when_packing(tmp_path):
     rel = "root/assets/demo/guide/_zh_tw/a.md"
     guard = OutputGuard(out)
     _write(out / rel, "之前的內容\n")
-    guard.mark_stale(rel, "目前沒有譯文")
+    guard.mark_stale(rel, out / rel, "目前沒有譯文")
     guard.save()
 
     for _again in range(2):

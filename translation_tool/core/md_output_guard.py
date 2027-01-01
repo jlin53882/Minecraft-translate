@@ -8,7 +8,8 @@ Step 3 每寫一個完成檔就記下內容雜湊；下次要覆寫同一個檔�
 紀錄檔存在但讀不懂時無法分辨，既有檔案一律當成使用者改過，不覆蓋；這個狀態會存進新的紀錄檔。
 
 同一份紀錄也列出「舊檔」：檔案還在，但最近一次發布沒有可用的譯文、沒有重新產生它。
-舊檔不刪除，只供報告與打包時提醒。
+舊檔不刪除，只供報告與打包時提醒。紀錄同時記下檔案當時的修改時間；之後被任何一次發布
+（包括輸出到上層或下層資料夾的發布）或使用者改寫過，就不再算舊檔。
 """
 
 from __future__ import annotations
@@ -17,8 +18,10 @@ import hashlib
 import json
 import os
 import re
+import stat
 from collections.abc import Iterable
 from pathlib import Path, PureWindowsPath
+from typing import Any
 
 from translation_tool.utils.file_replace import atomic_write_text
 
@@ -74,13 +77,23 @@ def _is_output_path(value: object) -> bool:
     return bool(path.parts) and not path.anchor and ".." not in path.parts
 
 
-def _stale_items(data: object) -> list[dict[str, str]]:
+def _mtime_ns(path: Path) -> int | None:
+    """檔案的修改時間；檔案不存在或讀不到時回傳 None。"""
+    try:
+        info = path.stat()
+    except (OSError, ValueError):
+        return None
+    return info.st_mtime_ns if stat.S_ISREG(info.st_mode) else None
+
+
+def _stale_items(data: object) -> list[dict[str, Any]]:
     """紀錄檔裡格式正確的舊檔清單；損毀的項目略過，不影響發布與打包。"""
     raw = data.get("stale") if isinstance(data, dict) else None
     return [
         {
             "path": PureWindowsPath(item["path"]).as_posix(),
             "reason": reason if _is_plain_text(reason := item.get("reason")) else "",
+            "mtime_ns": mtime if type(mtime := item.get("mtime_ns")) is int else None,
         }
         for item in (raw if isinstance(raw, list) else [])
         if isinstance(item, dict) and _is_output_path(item.get("path"))
@@ -88,13 +101,16 @@ def _stale_items(data: object) -> list[dict[str, str]]:
 
 
 def stale_outputs(folder: Path) -> list[str]:
-    """資料夾裡仍存在、但最近一次發布沒有重新產生的檔案（相對路徑）。"""
+    """資料夾裡仍存在、列為舊檔之後沒有再被改寫的檔案（相對路徑）。"""
     try:
         data = json.loads((folder / MANIFEST_NAME).read_text(encoding="utf-8"))
     except (OSError, ValueError, RecursionError):
         return []
     return [
-        item["path"] for item in _stale_items(data) if (folder / item["path"]).is_file()
+        item["path"]
+        for item in _stale_items(data)
+        if item["mtime_ns"] is not None
+        and _mtime_ns(folder / item["path"]) == item["mtime_ns"]
     ]
 
 
@@ -137,7 +153,7 @@ class OutputGuard:
     def __init__(self, final_dir: Path) -> None:
         self._path = final_dir / MANIFEST_NAME
         self._hashes: dict[str, str] = {}
-        self._stale: dict[str, dict[str, str]] = {}
+        self._stale: dict[str, dict[str, Any]] = {}
         self._dirty = False
         # 紀錄曾經損毀：沒有雜湊的既有檔案無法確認是不是使用者改過的
         self._unverified = False
@@ -197,9 +213,13 @@ class OutputGuard:
             else STALE_UNCHANGED
         )
 
-    def mark_stale(self, out_rel: str, reason: str) -> None:
+    def mark_stale(self, out_rel: str, out_path: Path, reason: str) -> None:
         """記下舊檔，讓之後的打包能提醒；檔案本身不動。"""
-        item = {"path": PureWindowsPath(out_rel).as_posix(), "reason": reason}
+        item = {
+            "path": PureWindowsPath(out_rel).as_posix(),
+            "reason": reason,
+            "mtime_ns": _mtime_ns(out_path),
+        }
         if self._stale.get(output_key(out_rel)) != item:
             self._stale[output_key(out_rel)] = item
             self._dirty = True
