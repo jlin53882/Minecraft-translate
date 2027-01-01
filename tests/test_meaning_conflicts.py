@@ -171,6 +171,9 @@ def test_clear_conflicts_are_reported(source, translated, found) -> None:
         ("Enable mob griefing prevention", "停用生物破壞"),
         ("Disables item drops on death", "啟用死亡保留物品模式"),
         ("Disable player collisions", "啟用玩家互相穿越模式"),
+        ("Drops 0-2 stacks of stone", "掉落 0～128 個石頭"),
+        ("0-100% chance", "機率 0～1"),
+        ("Default 10% (range: 0-100%)", "預設 0.1（範圍 0 至 100%）"),
         ("Enable PvP protection", "停用玩家對戰"),
         ("Disable mob griefing", "啟用防生物破壞"),
         # 只少寫、只多寫或還沒翻譯：沒有把握，不回報

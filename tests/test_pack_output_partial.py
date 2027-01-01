@@ -327,6 +327,23 @@ def test_old_value_is_listed_when_its_quest_source_is_gone(db, tmp_path, removed
     ]
 
 
+def test_quest_list_with_other_lines_is_not_reported_as_the_old_value(db, tmp_path):
+    root = tmp_path / "pack"
+    lang = root / "config/ftbquests/quests/lang"
+    lang.mkdir(parents=True)
+    texts = {"quest.1.quest_desc": ["Slows nearby mobs"], "quest.2.title": "Other"}
+    (lang / "en_us.snbt").write_text(json.dumps(texts), encoding="utf-8")
+    zh = {"Slows nearby mobs": "加速附近的生物", "Other": "其他"}
+    _write_ai(db, scan_pack_sources(root, VERSION).items, zh)
+    old = {"quest.1.quest_desc": ["減慢附近的生物", "另外一行"]}
+    (lang / "zh_tw.snbt").write_text(json.dumps(old), encoding="utf-8")
+
+    report = export_pack_overlay(db, root, VERSION, tmp_path / "out")
+
+    assert len(report.held_back) == 1
+    assert report.held_back_left == []
+
+
 @pytest.mark.parametrize(
     "damaged", ["{", '{"k":' + "[" * 100_000], ids=["broken", "too-deep"]
 )

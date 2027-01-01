@@ -6296,14 +6296,15 @@ class TranslationDB(
         *,
         zh_tw: str,
     ) -> bool:
-        """這個原文（主原文或其他原文）的這一份 AI 譯文是否已審核；找不到對應的列時視為已審核。
+        """這個原文（主原文或其他原文）的這一份 AI 譯文是否已審核；找不到對應的列時視為未審核。
 
         ``zh_tw`` 是呼叫端手上的譯文：查詢後若已換成別的譯文，新譯文的審核不算在舊譯文上
         （前後空白可能因配合原文而不同，不比對）。
 
         只看 ``original`` 自己的譯文列：主原文與其他原文可能有相同的中文，審核狀態各自獨立。
 
-        只給 ``TranslationResolver`` 判斷能不能退回譯文，不確定時保留既有譯文。
+        只給 ``TranslationResolver`` 判斷有衝突的譯文能不能沿用：譯文可能在查詢之後被還原移除，
+        沒有審核依據就不沿用。
         """
         tables = [("translation t ON t.entry_id = e.id", "e.en_us")]
         if variants.tables_available(self._conn):
@@ -6326,7 +6327,7 @@ class TranslationDB(
                 (kind, mod_id, key, mc_version, source, original),
             )
         ]
-        return not rows or any(
+        return any(
             stored.strip() == zh_tw.strip() and is_effectively_reviewed(source, state)
             for state, stored in rows
         )

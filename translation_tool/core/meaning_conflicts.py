@@ -240,6 +240,19 @@ def _has_number(text: str, value: Fraction, after: str) -> bool:
     return re.search(rf"(?<![\d.]){number}(?![.,]?\d){after}", text) is not None
 
 
+def _percent_as_decimal(
+    source: str, target: str, wanted: Fraction, actual: Fraction
+) -> bool:
+    """0.25 寫成 25%，或 25% 寫成 0.25；同一句另有百分比（幸運時 10%）也算換算。"""
+    if wanted <= 1 and actual == wanted * 100:
+        decimal, percent = (source, wanted), (target, actual)
+    elif actual <= 1 and wanted == actual * 100:
+        decimal, percent = (target, actual), (source, wanted)
+    else:
+        return False
+    return _has_number(*percent, r"\s?[%％]") and not _has_number(*decimal, r"\s?[%％]")
+
+
 def _converted(
     source: str,
     target: str,
@@ -250,13 +263,7 @@ def _converted(
     """譯文的數字是原文換單位、換成倍率或換成反面說法得到的。"""
     if not wanted or not actual:
         return False
-    # 0.25 寫成 25%；同一句另有百分比（幸運時 10%）也算換算
-    if (
-        wanted <= 1
-        and actual == wanted * 100
-        and _has_number(target, actual, r"\s?[%％]")
-        and not _has_number(source, wanted, r"\s?%")
-    ):
+    if _percent_as_decimal(source, target, wanted, actual):
         return True
     if (
         wanted == actual * 2
@@ -419,6 +426,8 @@ def _changed_range(source: str, target: str) -> str | None:
         return None
     if set(after) <= _mentioned(source) or set(before) <= _mentioned(target):
         return None
+    if before[0] == 0 and max(before[1] / after[1], after[1] / before[1]) % 1 == 0:
+        return None  # 起點是零時換算只會改變終點（0-2 組＝0～128 個）
     ratios = _allowed_ratios(source, target)
     if any(
         a != b and _converted(source, target, ratios, a, b)

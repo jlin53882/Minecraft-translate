@@ -33,7 +33,10 @@ from translation_tool.plugins.ftbquests.ftbquests_json5 import (
     fill_missing_json5_lang,
     read_json5_lang,
 )
-from translation_tool.plugins.ftbquests.ftbquests_snbt_extractor import walk_snbt_file
+from translation_tool.plugins.ftbquests.ftbquests_snbt_extractor import (
+    extract_lang_file,
+    walk_snbt_file,
+)
 from translation_tool.plugins.ftbquests.ftbquests_snbt_inject import (
     patch_lang_snbt_file,
     patch_quest_snbt_file,
@@ -1012,21 +1015,20 @@ def _same_json_values(path: Path, items: list[EffectivePackTranslation]) -> list
 
 
 def _same_ftb_values(path: Path, items: list[EffectivePackTranslation]) -> list[str]:
-    """任務語系檔裡與擋下的譯文相同的鍵；以檔案自己為範本，在暫存複本上比對。"""
-    updates = {
-        key: _plan_value(item)
+    """任務語系檔裡與擋下的譯文相同的鍵；清單的取法與掃描一致。"""
+    if path.suffix.lower() == JSON5_SUFFIX:
+        root = read_json5_lang(path)
+    else:
+        root = walk_snbt_file(str(path))
+    if root is None:
+        raise ValueError(f"任務語系檔無法解析：{path}")
+    values = extract_lang_file("", root)
+    return [
+        key
         for item in items
         if (key := _ftb_lang_update_key(item.origin.selector)) is not None
-    }
-    with tempfile.TemporaryDirectory(prefix="pack-output-held-") as temp:
-        trial = Path(temp) / path.name
-        shutil.copy2(path, trial)
-        _changed, candidates, details = patch_lang_snbt_file(
-            str(path), str(trial), updates, return_details=True
-        )
-    if updates and not candidates and not details["missing_in_template"]:
-        raise ValueError(f"任務語系檔無法解析：{path}")
-    return list(details["unchanged_keys"])
+        and values.get(f"|{key}") == _plan_value(item)
+    ]
 
 
 def _make_plan(

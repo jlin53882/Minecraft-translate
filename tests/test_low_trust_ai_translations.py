@@ -264,8 +264,9 @@ def test_a_skipped_duplicate_is_not_copied_to_other_versions(tmp_path):
     db.close()
 
 
-def test_review_of_a_newer_text_does_not_cover_a_cached_old_one(tmp_path):
-    """查詢器還留著舊錯譯時，別人改好並審核的是新譯文，舊的仍不可信。"""
+@pytest.mark.parametrize("change", ["rewritten", "removed"])
+def test_a_cached_old_text_is_not_trusted_after_its_row_changed(tmp_path, change):
+    """查詢器還留著舊錯譯時，別人改好並審核、或還原移除了那一列，舊的仍不可信。"""
     db = _slow_db(tmp_path / "t.db", SRC_AI_REPAIR)
     resolver = TranslationResolver(db, VERSION)
 
@@ -278,7 +279,11 @@ def test_review_of_a_newer_text_does_not_cover_a_cached_old_one(tmp_path):
     other = TranslationDB(tmp_path / "t.db")
     _write(other, SLOW_RIGHT)
     with other._tx() as conn:
-        conn.execute("UPDATE translation SET review_status='reviewed'")
+        conn.execute(
+            "UPDATE translation SET review_status='reviewed'"
+            if change == "rewritten"
+            else "DELETE FROM translation"
+        )
     other.close()
 
     assert conflicts()
