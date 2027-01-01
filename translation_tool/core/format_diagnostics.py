@@ -33,7 +33,7 @@ from translation_tool.core.printf_contract import (
     compare_printf_contract,
     printf_arguments,
 )
-from translation_tool.core.text_component import component_lines, component_structure
+from translation_tool.core.text_component import component_lines
 
 DiagnosticDirection = Literal["missing", "extra"]
 LocationConfidence = Literal["unknown", "exact"]
@@ -808,27 +808,25 @@ def _component_diagnostics(
     source: str, translated: str, kind: str
 ) -> tuple[FormatDiagnostic, ...]:
     """任務文字裡的文字元件行：JSON 必須完整，且只能翻譯可見文字。"""
-    if kind not in _COMPONENT_KINDS or not (lines := component_lines(source)):
+    if kind not in _COMPONENT_KINDS or not (expected := component_lines(source)):
         return ()
-    expected = [component_structure(line) for line in lines]
-    found = [component_structure(line) for line in component_lines(translated)]
+    found = component_lines(translated)
     if expected == found:
         return ()
     lost = (Counter(expected) - Counter(found)).total()
     added = (Counter(found) - Counter(expected)).total()
-    missing = bool(lost) or not added  # 內容相同只是順序不同時，也算有一行不在原位
-    delta = -max(lost, 1) if missing else added
+    delta = -lost if lost else added
     return (
         FormatDiagnostic(
             identifier="component-json",
             category="markup",
-            direction="missing" if missing else "extra",
-            source_count=len(lines),
-            target_count=len(lines) + delta,
+            direction="missing" if lost else "extra",
+            source_count=len(expected),
+            target_count=len(expected) + delta,
             delta=delta,
             display_label="文字元件 JSON",
             note="文字元件 JSON 的結構被改動（只能翻譯 text 等可見文字，"
-            "跳頁目標、動作、樣式與括號引號要照原文）",
+            "跳頁目標、動作、樣式與括號引號要照原文，也要留在原本那一行）",
         ),
     )
 

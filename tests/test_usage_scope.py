@@ -146,6 +146,7 @@ def test_sql_and_python_agree(db):
         ".x",
         "Item.a",
         "items.a",
+        "a.snbt|root.title@json:text|id:1",
     )
     sql = f"SELECT {usage_key_sql('?1', '?2', '?3')}"
     for row in itertools.product(kinds, texts, keys):

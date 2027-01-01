@@ -997,7 +997,14 @@ def test_ftb_component_json_sends_only_the_visible_text(tmp_path):
 
 @pytest.mark.parametrize(
     "component",
-    ['{"text":"Warning","text":"Danger"}', '{"translate":"Click here to open"}'],
+    [
+        '{"text":"Warning","text":"Danger"}',
+        '{"translate":"Click here to open"}',
+        '{"translate":"Click here","extra":[{"text":"now"}]}',
+        '{"text":"a","extra":[' * 1500 + '"z"' + "]}" * 1500,
+        '{"text":"Warning","color":"red"',
+    ],
+    ids=["duplicate", "literal", "literal-mixed", "too-deep", "broken"],
 )
 def test_ftb_component_that_cannot_be_written_back_is_reported(tmp_path, component):
     result = _scan_component(tmp_path, component)

@@ -28,6 +28,7 @@ from translation_tool.core.source_locale import normalize_source_locale
 from translation_tool.core.text_component import (
     COMPONENT_PATH_MARK,
     component_texts,
+    has_literal_translate,
     looks_like_component,
 )
 from translation_tool.plugins.ftbquests.ftbquests_json5 import (
@@ -93,8 +94,6 @@ _SLOW_SOURCE_FILE_SECONDS = 1.0
 # 任務檔是工具不支援的格式：其他來源照常處理，但要讓使用者知道任務沒有翻譯
 FTB_JSON5_UNSUPPORTED = "ftb_json5_unsupported"
 FTB_COMPONENT_UNSUPPORTED = "ftb_component_json_unsupported"
-# 文字直接寫在 translate 裡（含空白，不是語系鍵）；換掉它會改到翻譯鍵，所以只提示
-_LITERAL_TRANSLATE = re.compile(r'"translate"\s*:\s*"[^"\s]+\s[^"]*"')
 
 
 def _log_slow_source_operation(kind: str, path: Path, elapsed: float) -> None:
@@ -1635,7 +1634,7 @@ def _append_component_items(
 ) -> None:
     """文字元件逐段產生條目；欄位後面的 ``@json:`` 路徑指出是哪一段。"""
     segments = component_texts(text)
-    if segments is None or (not segments and _LITERAL_TRANSLATE.search(text)):
+    if segments is None or has_literal_translate(text):
         result.issues.append(
             _issue(Path(rel), FTB_COMPONENT_UNSUPPORTED, f"selector={selector}")
         )

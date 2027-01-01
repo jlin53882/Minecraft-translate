@@ -38,10 +38,15 @@ _COMPONENT_FIELDS = frozenset(
 )
 # FTB 任務欄位拆成多個條目時，鍵裡接在欄位後面、指出是哪一段的記號
 COMPONENT_PATH_MARK = "@json:"
+_QUEST_KIND = "ftb_quests"  # 只有任務本體的欄位會拆成片段
 _MAX_SENTENCES = 40
 _MAX_SENTENCE_CHARS = 400
 _KEY_ID = re.compile(r"\|id:[^|]*$")  # 條目鍵在路徑後面接的任務 ID
 _PATH_TOKEN = re.compile(r"\d+|[^\d.\[\]]+")
+# 解析不了的文字裡有這些欄位，就是寫壞或巢狀過深的元件，不是一般說明
+_COMPONENT_KEY = re.compile(
+    r'"(?:text|translate|extra|with|selector|keybind|click_?[Ee]vent|hover_?[Ee]vent)"\s*:'
+)
 _HOVER_FIELDS = ("hoverEvent", "hover_event")
 _WS = re.compile(r"[ \t\r\n]*")
 _SCALAR = re.compile(r"[^,\]}\s]+")
@@ -77,14 +82,17 @@ def _load(raw: str) -> Any:
 
 
 def looks_like_component(raw: str) -> bool:
-    """文字是否為 Minecraft Component JSON；看起來像 JSON 的一般說明不算。"""
+    """文字是否為 Minecraft Component JSON；看起來像 JSON 的一般說明不算。
+
+    解析不了但有元件欄位的也算：呼叫端要把它當成讀不懂的元件保留，不能當成一般文字翻譯。
+    """
     candidate = raw.strip()
     if not candidate.startswith(("{", "[")):
         return False
     try:
         value = json.loads(candidate)
     except (ValueError, RecursionError):
-        return False
+        return _COMPONENT_KEY.search(candidate) is not None
     if isinstance(value, dict):
         return not _COMPONENT_FIELDS.isdisjoint(value)
     return isinstance(value, list) and any(
@@ -117,7 +125,10 @@ def _visible_paths(value: Any, path: str = "") -> Iterator[tuple[str, str]]:
 
 
 def _string_spans(raw: str) -> dict[str, tuple[int, int]]:
-    """每個字串值的路徑與含引號的位置；``raw`` 必須已確認是合法 JSON。"""
+    """每個字串值的路徑與含引號的位置；``raw`` 必須已確認是合法 JSON。
+
+    鍵名本身帶有 ``.`` 或 ``[`` 時可能和別的節點同路徑，無法分辨要換哪一個，視為不支援。
+    """
     spans: dict[str, tuple[int, int]] = {}
 
     def skip(at: int) -> int:
@@ -127,7 +138,10 @@ def _string_spans(raw: str) -> dict[str, tuple[int, int]]:
     def read(at: int, path: str) -> int:
         at = skip(at)
         if raw[at] == '"':
-            _value, end = scanstring(raw, at + 1)
+            value, end = scanstring(raw, at + 1)
+            value.encode("utf-8")  # 只有半個 emoji 的跳脫碼無法存進資料庫
+            if path in spans:
+                raise _DuplicateKeyError
             spans[path] = (at, end)
             return skip(end)
         if raw[at] not in "[{":
@@ -158,15 +172,26 @@ def component_texts(raw: str) -> list[ComponentText] | None:
         return None
     try:
         spans = _string_spans(raw)
-        found = [
+        return [
             ComponentText(path, text, *spans[path])
             for path, text in _visible_paths(value)
         ]
-        for item in found:
-            item.text.encode("utf-8")  # 只有半個 emoji 的跳脫碼無法存進資料庫
-    except (RecursionError, UnicodeEncodeError):
+    except (RecursionError, UnicodeEncodeError, _DuplicateKeyError):
         return None
-    return found
+
+
+def has_literal_translate(raw: str) -> bool:
+    """任何一層的 ``translate`` 直接寫了文字（含空白，不是語系鍵）；換掉它會改到翻譯鍵。"""
+    pending = [_load(raw)]
+    while pending:
+        value = pending.pop()
+        if isinstance(value, dict):
+            if re.search(r"\s", str(value.get("translate") or "")):
+                return True
+            pending.extend(value.values())
+        elif isinstance(value, list):
+            pending.extend(value)
+    return False
 
 
 def replace_component_texts(raw: str, texts: Mapping[str, str]) -> str | None:
@@ -197,12 +222,18 @@ def component_structure(raw: str) -> str | None:
         return None
 
 
-def component_lines(text: str) -> list[str]:
-    """多行文字裡本身就是文字元件的各行（FTB Quests 語系檔的說明會混用兩種行）。"""
+def component_lines(text: str) -> list[tuple[int, str]]:
+    """多行文字裡本身就是文字元件的各行：``(第幾行, 結構)``，供比對譯文。
+
+    FTB Quests 語系檔的說明會混用兩種行，行的位置決定它在換頁標記的哪一邊。
+    讀不懂結構的元件以整行原文代表，只有逐字保留才算相同。
+    """
     if '"' not in text or "{" not in text:
         return []
     return [
-        line for line in text.splitlines() if "{" in line and looks_like_component(line)
+        (index, component_structure(line) or line)
+        for index, line in enumerate(text.splitlines())
+        if "{" in line and looks_like_component(line)
     ]
 
 
@@ -230,6 +261,8 @@ def split_sentence_section(
     for item_id, item in zip(ids, items, strict=True):
         field, mark, path = str(item.get("path") or "").partition(COMPONENT_PATH_MARK)
         path = _KEY_ID.sub("", path)
+        if item.get("_kind") != _QUEST_KIND:
+            continue
         if mark and "with[" not in path:  # with 是翻譯鍵的參數，不是接續的句子
             hover = next(
                 (path.partition(h)[0] + h for h in _HOVER_FIELDS if h in path), ""
@@ -263,6 +296,7 @@ __all__ = [
     "component_lines",
     "component_structure",
     "component_texts",
+    "has_literal_translate",
     "looks_like_component",
     "replace_component_texts",
     "split_sentence_section",

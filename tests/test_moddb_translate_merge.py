@@ -15,6 +15,7 @@ from app.views.moddb.operation_summaries import (
     translation_written_delta,
 )
 from tests.test_moddb_translate import _known_lang_item, run
+from translation_tool.core.official_locale import build_translation_prompt
 from translation_tool.translation_db import DbSettings, ScanItem, TranslationDB
 from translation_tool.translation_db.schema import KIND_KUBEJS_LANG, KIND_LANG, SRC_AI
 
@@ -57,6 +58,32 @@ def _pack_item(namespace: str, pack: str, key: str, en_us: str) -> ScanItem:
 
 
 # ------------------------------------------------------------------ 分組規則
+def test_repeated_words_of_one_quest_sentence_stay_separate():
+    """文字元件拆成的片段各自送 AI：同一句裡的兩個 Can 可以是「能否」與「罐頭」。"""
+    place = "a.snbt|root.title@json:{}|id:1"
+    rows = [
+        (i, "ftb_quests", "ftbquests@p", place.format(path), text)
+        for i, (path, text) in enumerate(
+            (
+                ("text", "Can"),
+                ("extra[0].text", " you open the "),
+                ("extra[1].text", "Can"),
+            ),
+            1,
+        )
+    ]
+
+    selection = select_merged_rows(rows, {})
+    prompt = build_translation_prompt(
+        "base",
+        moddb_translate_service.build_items(list(selection.rows)),
+        profile="lang",
+    )
+
+    assert selection.ai_count == 3
+    assert "- id 0、1、2：Can｜ you open the ｜Can" in prompt
+
+
 def test_merge_key_ignores_pack_version_but_not_kind_text_or_locale():
     base = merge_key((1, KIND_KUBEJS_LANG, f"ars@{PACK_85}", "a", "Cinder Hat"), None)
     assert base == merge_key(
