@@ -174,55 +174,6 @@ def test_text_already_written_by_another_file_is_counted_as_superseded(
     assert (group["entries"], group["superseded"]) == (1, 1)
 
 
-def test_component_json_texts_are_translated_in_place(pack, db, tmp_path):
-    # 兩行的可見文字相同、跳頁目標不同；陣列行有一般文字、樣式與提示文字
-    chapter = pack / "config/ftbquests/quests/chapters/one.snbt"
-    array = (
-        '["",{"text":"Use a ","color":"red"},{"text":"Bender","hoverEvent":'
-        '{"action":"show_text","contents":{"text":"Open it"}}},{"translate":"a.b"}]'
-    )
-    lines = [
-        '{"clickEvent":{"action":"change_page","value":"1A"},"text":"Click here"}',
-        '{"clickEvent":{"action":"change_page","value":"2B"}, "text": "Click here"}',
-        array,
-        "Plain words",
-    ]
-    description = ",".join(json.dumps(line) for line in lines)
-    chapter.write_text(
-        f'{{id:"one",title:"Quest one",description:[{description}]}}', encoding="utf-8"
-    )
-    db.ingest(VERSION, scan_pack_sources(pack, VERSION).items)
-    values = {}
-    for entry_id, key, text in db._conn.execute(
-        "SELECT id, key, en_us FROM entry"
-    ).fetchall():
-        quote = '"\\' if "@json:" in key else ""
-        values[key] = f"譯{entry_id}{quote}"
-        db.save_manual(entry_id, values[key], propagate=False)
-
-    def value_of(place: str) -> str:
-        (key,) = [key for key in values if f"|root.{place}|" in key]
-        return json.dumps(values[key], ensure_ascii=False)
-
-    report = export_pack_overlay(db, pack, VERSION, tmp_path / "out")
-
-    assert report.status == "complete" and not report.untranslated_fields
-    assert report.entries_verified == len(values)
-    output = tmp_path / "out/config/ftbquests/quests/chapters/one.snbt"
-    slots = [
-        str(slot) for slot in snbt.load(output.open(encoding="utf-8"))["description"]
-    ]
-    hover = "description[2]@json:[2].hoverEvent.contents.text"
-    assert slots[:3] == [
-        lines[0].replace('"Click here"', value_of("description[0]@json:text")),
-        lines[1].replace('"Click here"', value_of("description[1]@json:text")),
-        array.replace('"Use a "', value_of("description[2]@json:[1].text"))
-        .replace('"Bender"', value_of("description[2]@json:[2].text"))
-        .replace('"Open it"', value_of(hover)),
-    ]
-    assert value_of("description[0]@json:text") != value_of("description[1]@json:text")
-
-
 def test_component_json_field_stays_untranslated_and_is_listed(pack, db, tmp_path):
     chapter = pack / "config/ftbquests/quests/chapters/one.snbt"
     chapter.write_text(
@@ -788,3 +739,52 @@ def test_output_without_any_translation_is_not_a_success(pack, db, tmp_path, dry
     with pytest.raises(PackOutputError, match="沒有可發布的內容.*沒有這個模組包"):
         export_pack_overlay(db, pack, VERSION, tmp_path / "out", dry_run=dry_run)
     assert not (tmp_path / "out").exists()
+
+
+def test_component_json_texts_are_translated_in_place(pack, db, tmp_path):
+    # 兩行的可見文字相同、跳頁目標不同；陣列行有一般文字、樣式與提示文字
+    chapter = pack / "config/ftbquests/quests/chapters/one.snbt"
+    array = (
+        '["",{"text":"Use a ","color":"red"},{"text":"Bender","hoverEvent":'
+        '{"action":"show_text","contents":{"text":"Open it"}}},{"translate":"a.b"}]'
+    )
+    lines = [
+        '{"clickEvent":{"action":"change_page","value":"1A"},"text":"Click here"}',
+        '{"clickEvent":{"action":"change_page","value":"2B"}, "text": "Click here"}',
+        array,
+        "Plain words",
+    ]
+    description = ",".join(json.dumps(line) for line in lines)
+    chapter.write_text(
+        f'{{id:"one",title:"Quest one",description:[{description}]}}', encoding="utf-8"
+    )
+    db.ingest(VERSION, scan_pack_sources(pack, VERSION).items)
+    values = {}
+    for entry_id, key, text in db._conn.execute(
+        "SELECT id, key, en_us FROM entry"
+    ).fetchall():
+        quote = '"\\' if "@json:" in key else ""
+        values[key] = f"譯{entry_id}{quote}"
+        db.save_manual(entry_id, values[key], propagate=False)
+
+    def value_of(place: str) -> str:
+        (key,) = [key for key in values if f"|root.{place}|" in key]
+        return json.dumps(values[key], ensure_ascii=False)
+
+    report = export_pack_overlay(db, pack, VERSION, tmp_path / "out")
+
+    assert report.status == "complete" and not report.untranslated_fields
+    assert report.entries_verified == len(values)
+    output = tmp_path / "out/config/ftbquests/quests/chapters/one.snbt"
+    slots = [
+        str(slot) for slot in snbt.load(output.open(encoding="utf-8"))["description"]
+    ]
+    hover = "description[2]@json:[2].hoverEvent.contents.text"
+    assert slots[:3] == [
+        lines[0].replace('"Click here"', value_of("description[0]@json:text")),
+        lines[1].replace('"Click here"', value_of("description[1]@json:text")),
+        array.replace('"Use a "', value_of("description[2]@json:[1].text"))
+        .replace('"Bender"', value_of("description[2]@json:[2].text"))
+        .replace('"Open it"', value_of(hover)),
+    ]
+    assert value_of("description[0]@json:text") != value_of("description[1]@json:text")
