@@ -954,34 +954,46 @@ def build_translation_prompt(
     )
     if directives:
         sections.append("\n".join(directives))
-    official_terms = (
-        index.glossary_for_items(items) if include_official and index.available else []
-    )
-    if official_terms:
-        lines = ["\n【官方 Minecraft 術語（本批相關）】"]
-        lines.extend(
-            (
-                f"- key「{key}」：{source} → {target}"
-                if key
-                else f"- {source} → {target}"
-            )
-            for key, source, target in official_terms
-        )
-        sections.append("\n".join(lines))
+    if include_official and (official_terms := official_terms_section(items)):
+        sections.append(f"\n{official_terms}")
 
     # Reviewed Mod DB lang entries are terminology references for every
     # Patchouli-compatible route as well.  They are never written directly;
     # the model still translates the current source item.
     # 所有翻譯類型都注入同模組已審核的 lang 譯文（以 profile 區分的 guide、advancement 也一樣）。
-    if include_moddb_reviewed:
-        reviewed = _reviewed_glossary_for_items(items, index)
-        if reviewed:
-            lines = ["\n【Mod DB 已審核 lang 翻譯參考（目前版本、本批相關）】"]
-            lines.extend(f"- {source} → {target}" for source, target in reviewed)
-            sections.append("\n".join(lines))
+    if include_moddb_reviewed and (reviewed := reviewed_terms_section(items)):
+        sections.append(f"\n{reviewed}")
 
-    prompt = "\n\n".join(sections)
+    return limit_prompt(base_prompt, "\n\n".join(sections))
+
+
+def limit_prompt(base_prompt: str, prompt: str) -> str:
+    """限制基礎提示詞之後附加內容的總長度，超過時從後段截掉。"""
     return prompt[: len(base_prompt) + _MAX_PROMPT_CHARS]
+
+
+def official_terms_section(items: list[dict[str, Any]]) -> str:
+    """本批相關的官方術語表；沒有命中時回傳空字串。"""
+    index = load_official_locale_index()
+    terms = index.glossary_for_items(items) if index.available else []
+    if not terms:
+        return ""
+    lines = ["【官方 Minecraft 術語（本批相關）】"]
+    lines.extend(
+        f"- key「{key}」：{source} → {target}" if key else f"- {source} → {target}"
+        for key, source, target in terms
+    )
+    return "\n".join(lines)
+
+
+def reviewed_terms_section(items: list[dict[str, Any]]) -> str:
+    """本批相關的同模組已審核譯名；沒有命中時回傳空字串。"""
+    reviewed = _reviewed_glossary_for_items(items, load_official_locale_index())
+    if not reviewed:
+        return ""
+    lines = ["【Mod DB 已審核 lang 翻譯參考（目前版本、本批相關）】"]
+    lines.extend(f"- {source} → {target}" for source, target in reviewed)
+    return "\n".join(lines)
 
 
 def _reviewed_glossary_for_items(
@@ -1104,6 +1116,34 @@ def _terminology_directives(
     item_ids: Sequence[str] | None = None,
 ) -> list[str]:
     """把術語對照放在模型必須翻譯的實際負載識別碼旁。"""
+    terms_by_item = [
+        _item_terminology_terms(
+            item,
+            index,
+            include_official=include_official,
+            include_moddb_reviewed=include_moddb_reviewed,
+        )
+        for item in items
+    ]
+    return _directive_lines(items, terms_by_item, item_ids)
+
+
+def item_directive_section(
+    items: list[dict[str, Any]],
+    terms_by_item: Sequence[Sequence[tuple[str, str]]],
+    *,
+    item_ids: Sequence[str] | None = None,
+) -> str:
+    """以呼叫端選好的術語產生逐筆必用術語段落；沒有術語時回傳空字串。"""
+    return "\n".join(_directive_lines(items, terms_by_item, item_ids)).strip()
+
+
+def _directive_lines(
+    items: list[dict[str, Any]],
+    terms_by_item: Sequence[Sequence[tuple[str, str]]],
+    item_ids: Sequence[str] | None,
+) -> list[str]:
+    """逐筆必用術語的各行文字；沒有任何術語時回傳空清單。"""
     lines = [
         "\n【逐筆必用術語（只適用於同一 payload id）】",
         "每一行的來源詞若出現在該 id 的 value，譯文必須採用同一行的目標詞。",
@@ -1116,13 +1156,7 @@ def _terminology_directives(
     )
     if len(stable_ids) != len(items):
         raise ValueError("術語提示的 item_ids 數量必須與 items 相同")
-    for item_id, item in zip(stable_ids, items, strict=True):
-        terms = _item_terminology_terms(
-            item,
-            index,
-            include_official=include_official,
-            include_moddb_reviewed=include_moddb_reviewed,
-        )
+    for item_id, item, terms in zip(stable_ids, items, terms_by_item, strict=True):
         key = item.get("path") or item.get("key") or ""
         for source, target in terms:
             lines.append(f"- id「{item_id}」 key「{key}」：{source} → {target}")
@@ -1197,11 +1231,15 @@ __all__ = [
     "OfficialLocaleRecord",
     "OfficialTerminologyMatch",
     "build_translation_prompt",
+    "item_directive_section",
+    "limit_prompt",
     "load_official_locale_index",
     "normalize_terminology_text",
     "official_exact_translation",
     "official_terminology_matches_for_item",
+    "official_terms_section",
     "official_translation_for_item",
+    "reviewed_terms_section",
     "reviewed_translation_for_item",
     "terminology_issues",
     "terminology_matches_for_item",

@@ -207,6 +207,7 @@ LAYOUT: dict[str, tuple[Card, ...]] = {
                     "lm_translator.rate_limit.sleep_seconds_between_batches",
                     "lm_translator.lm_translate_folder_name",
                 ),
+                R("lm_translator.gemini_thinking_level", pad=3),
             ),
         ),
         Card(
@@ -227,6 +228,10 @@ LAYOUT: dict[str, tuple[Card, ...]] = {
         Card(
             C_PROMPTS,
             (
+                R(
+                    "lm_translator.gemini_prompt_strategy",
+                    "lm_translator.chatgpt_prompt_strategy",
+                ),
                 Side(
                     "lm_translator.patchouli_system_prompt",
                     "lm_translator.lang_system_prompt",
@@ -249,7 +254,7 @@ LAYOUT: dict[str, tuple[Card, ...]] = {
                 R(
                     "lm_translator.initial_batch_size_kubejs",
                     "lm_translator.initial_batch_size_md",
-                    pad=1,
+                    "lm_translator.gemini_lite_batch_size",
                 ),
                 Gap(),
                 Head("失敗縮批與等待"),

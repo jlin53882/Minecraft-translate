@@ -262,6 +262,39 @@ def lang_fragment_edges(source: object) -> tuple[str, str] | None:
     return _fragment_edges({"_kind": KIND_LANG}, source)
 
 
+_AMPERSAND_CODE_RE = re.compile(r"&([0-9a-fk-or])")
+_SECTION_CODE_RE = re.compile(r"§([0-9a-fk-or])")
+
+
+def restore_marker_style(source: str, translated: str) -> str:
+    r"""把模型換了寫法、但可以確定原樣的格式記號改回來。
+
+    原文只有文字形式的 ``\n``、譯文全變成同樣數量的實際換行，而且沒有哪一行變成空的（漏譯）時
+    改回文字形式；原文只用 ``&`` 色碼、
+    譯文全改用 ``§`` 且順序完全相同時改回 ``&``。數量或順序對不上就不動，交給格式檢查處理。
+    """
+    literal = source.count("\\n")
+    lines = translated.replace("\r\n", "\n")
+    if (
+        literal
+        and "\n" not in source
+        and "\\n" not in lines
+        and "\r" not in lines
+        and [bool(line.strip()) for line in lines.split("\n")]
+        == [bool(line.strip()) for line in source.split("\\n")]
+    ):
+        translated = lines.replace("\n", "\\n")
+    codes = _AMPERSAND_CODE_RE.findall(source)
+    if (
+        codes
+        and "§" not in source
+        and "&" not in translated
+        and _SECTION_CODE_RE.findall(translated) == codes
+    ):
+        translated = _SECTION_CODE_RE.sub(r"&\1", translated)
+    return translated
+
+
 def with_fragment_edges(item: dict[str, Any], translated: object) -> object:
     """語言檔中帶前後空白的單字片段（見 ``_fragment_edges``）譯文改用原文的前後空白。
 
@@ -469,6 +502,7 @@ __all__ = [
     "lang_fragment_edges",
     "needs_key_context",
     "normalize_legacy_prompt",
+    "restore_marker_style",
     "structured_kind",
     "usage_key",
     "with_fragment_edges",

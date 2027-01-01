@@ -30,6 +30,27 @@ def estimate_conversation_history_tokens(
     )
 
 
+def request_history(
+    turns: list[dict[str, str]],
+    max_tokens: int | None,
+    *,
+    estimator: TokenEstimatorConfig | None = None,
+) -> list[dict[str, str]]:
+    """一次請求要附上的歷史：從最舊的一問一答開始捨去，直到不超過上限；可能一組都不附。
+
+    ``max_tokens`` 為 None 表示不限制。
+    """
+    if max_tokens is None:
+        return turns
+    while (
+        turns
+        and estimate_conversation_history_tokens(turns, estimator=estimator)
+        > max_tokens
+    ):
+        turns = turns[2:]
+    return turns
+
+
 @dataclass
 class TranslationSessionState:
     """Keep one logical conversation per translation operation and module.
@@ -74,4 +95,5 @@ __all__ = [
     "CONVERSATION_TURN_OVERHEAD_TOKENS",
     "TranslationSessionState",
     "estimate_conversation_history_tokens",
+    "request_history",
 ]
