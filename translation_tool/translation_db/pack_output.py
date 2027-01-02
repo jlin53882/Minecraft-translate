@@ -33,7 +33,10 @@ from translation_tool.plugins.ftbquests.ftbquests_json5 import (
     fill_missing_json5_lang,
     read_json5_lang,
 )
-from translation_tool.plugins.ftbquests.ftbquests_snbt_extractor import walk_snbt_file
+from translation_tool.plugins.ftbquests.ftbquests_snbt_extractor import (
+    extract_lang_file,
+    walk_snbt_file,
+)
 from translation_tool.plugins.ftbquests.ftbquests_snbt_inject import (
     patch_lang_snbt_file,
     patch_quest_snbt_file,
@@ -186,6 +189,10 @@ class PackOutputReport:
     conflicts: list[str] = field(default_factory=list)
     stale_sources: list[str] = field(default_factory=list)
     unapplied: list[str] = field(default_factory=list)
+    # 未審核的 AI 譯文數字或方向與原文衝突，維持原文的條目（``來源檔:鍵``）
+    held_back: list[str] = field(default_factory=list)
+    # 上面的條目中，發布後語系檔裡仍有相同舊譯文的（只提醒，不刪改）
+    held_back_left: list[str] = field(default_factory=list)
     # 以下只在部分輸出模式使用
     skipped_groups: list[SkippedOutputGroup] = field(default_factory=list)
     untranslated_fields: list[str] = field(default_factory=list)
@@ -232,6 +239,8 @@ class PackOutputReport:
             "managed_removed": self.managed_removed,
             "managed_untouched": list(self.managed_untouched),
             "managed_deleted": list(self.managed_deleted),
+            "held_back": list(self.held_back),
+            "held_back_left": list(self.held_back_left),
             "unsupported": list(self.unsupported),
             "conflicts": list(self.conflicts),
             "stale_sources": list(self.stale_sources),
@@ -410,18 +419,13 @@ def _export_from_view(
             if item.kind in selected_kinds or item.origin.source_kind in selected_kinds
         ]
     report.entries_considered = len(items)
+    candidates = items  # 擋下的條目不寫入，但部署紀錄仍要知道這次考慮過它們
+    items, held = _hold_back_conflicts(db, items, report, progress)
     report.has_deployment_records = bool(pack.managed)
     _note(progress, f"📋 overlay 規劃：候選 {len(items):,} 筆")
-    if allow_partial:
-        plans = _plan_publishable_groups(pack, items, report, source_issues)
-    else:
-        plans = _make_plan(pack, items, report)
-        _note(progress, f"🔍 驗證來源檔：計畫 {len(plans):,} 筆")
-        _validate_sources(pack, plans, report)
-        if not report.ok:
-            raise PackOutputError(_format_report_error(report))
-    _note(progress, f"✅ 來源檔驗證通過：{report.source_files_checked:,} 個檔案")
-    report.source_sha256 = _planned_source_hashes(pack, plans)
+    plans = _plan_from_valid_sources(
+        pack, items, held, report, source_issues if allow_partial else None, progress
+    )
     # 先驗證全部來源再排除：被排除的計畫所引用的來源過期時，同樣不可發布。
     plans = _drop_mod_provided(
         db,
@@ -464,7 +468,8 @@ def _export_from_view(
             progress,
             f"✅ 重掃描驗證通過：{report.entries_rescan_verified:,} 筆",
         )
-        _restage_managed_files(pack, stage, items, plans, report, progress)
+        _restage_managed_files(pack, stage, candidates, plans, report, progress)
+        _note_held_values_left(pack, stage, held, report, progress)
         report.files_written = sum(
             path.is_file() and MANAGED_DIR not in path.parts
             for path in stage.rglob("*")
@@ -494,6 +499,35 @@ def _export_from_view(
         shutil.rmtree(stage, ignore_errors=True)
 
 
+def _plan_from_valid_sources(
+    pack: _PackView,
+    items: list[EffectivePackTranslation],
+    held: list[EffectivePackTranslation],
+    report: PackOutputReport,
+    source_issues: Iterable[dict[str, str]] | None,
+    progress: Callable[[str], None] | None,
+) -> list[_PlannedTranslation]:
+    """規劃輸出並驗證來源檔，包含擋下條目的來源。
+
+    ``source_issues`` 為 ``None`` 表示不允許部分輸出：任何來源有問題就整批停止。
+    """
+    if source_issues is not None:
+        plans = _plan_publishable_groups(pack, items, held, report, source_issues)
+    else:
+        plans = _make_plan(pack, items, report)
+        _note(progress, f"🔍 驗證來源檔：計畫 {len(plans):,} 筆")
+        _validate_sources(pack, [*plans, *_source_checks(held)], report)
+        if not report.ok:
+            raise PackOutputError(_format_report_error(report))
+    _note(progress, f"✅ 來源檔驗證通過：{report.source_files_checked:,} 個檔案")
+    skipped = {group.target.casefold() for group in report.skipped_groups}
+    checked = [i for i in held if _output_group(i).casefold() not in skipped]
+    report.source_sha256 = _planned_source_hashes(
+        pack, [*plans, *_source_checks(checked)]
+    )
+    return plans
+
+
 def _note(progress: Callable[[str], None] | None, message: str) -> None:
     if progress is not None:
         progress(message)
@@ -513,10 +547,14 @@ def _output_group(item: EffectivePackTranslation) -> str:
 def _plan_publishable_groups(
     pack: _PackView,
     items: list[EffectivePackTranslation],
+    held: list[EffectivePackTranslation],
     report: PackOutputReport,
     source_issues: Iterable[dict[str, str]],
 ) -> list[_PlannedTranslation]:
-    """逐組規劃並驗證來源；不合格的整組記入 ``skipped_groups``，回傳其餘計畫。"""
+    """逐組規劃並驗證來源；不合格的整組記入 ``skipped_groups``，回傳其餘計畫。
+
+    ``held`` 是擋下的條目：不產生計畫，但它們的來源變動時同一組一樣不可發布。
+    """
     unreadable: dict[str, _UnreadableSource] = {}
     unreadable_files: dict[str, tuple[str, str]] = {}
     for issue in source_issues:
@@ -538,7 +576,8 @@ def _plan_publishable_groups(
                 )
     groups: dict[str, list[EffectivePackTranslation]] = defaultdict(list)
     names: dict[str, str] = {}
-    for item in items:
+    held_ids = {id(item) for item in held}
+    for item in [*items, *held]:
         target = _output_group(item)
         # 不分大小寫的檔案系統上，只差大小寫的目標是同一個檔案
         groups[names.setdefault(target.casefold(), target)].append(item)
@@ -551,8 +590,11 @@ def _plan_publishable_groups(
             _unreadable_reasons(target, group_items, unreadable)
         )
         try:
-            plans = _make_plan(pack, group_items, probe)
-            _validate_sources(pack, plans, probe)
+            plans = _make_plan(
+                pack, [i for i in group_items if id(i) not in held_ids], probe
+            )
+            checks = _source_checks([i for i in group_items if id(i) in held_ids])
+            _validate_sources(pack, [*plans, *checks], probe)
         except PackOutputError as exc:
             # 來源路徑不安全（symlink、junction、越界）：只略過這一組
             probe.stale_sources.append(str(exc))
@@ -880,6 +922,115 @@ def _format_all_skipped(report: PackOutputReport) -> str:
     )
 
 
+def _hold_back_conflicts(
+    db: TranslationDB,
+    items: list[EffectivePackTranslation],
+    report: PackOutputReport,
+    progress: Callable[[str], None] | None,
+) -> tuple[list[EffectivePackTranslation], list[EffectivePackTranslation]]:
+    """分出數字或方向與原文衝突的未審核 AI 譯文：不輸出，並列入報告。"""
+    kept, held = [], []
+    for item in items:
+        if item.source is not None and db.is_untrusted_conflict(
+            item.mod_id, item.source, item.review_status, item.en_us, item.zh_tw
+        ):
+            report.held_back.append(f"{item.origin.source_path}:{item.key}")
+            held.append(item)
+        else:
+            kept.append(item)
+    if report.held_back:
+        _note(
+            progress,
+            f"⚠️ {len(report.held_back):,} 筆未審核的 AI 譯文數字或方向與原文不符，"
+            "不寫入輸出；請到條目校對確認或重新翻譯",
+        )
+    return kept, held
+
+
+def _source_checks(
+    held: list[EffectivePackTranslation],
+) -> list[_PlannedTranslation]:
+    """擋下的條目不寫入，但來源變動時判斷已經過期，同一組要一起驗證。"""
+    return [_PlannedTranslation(item, "", "") for item in held]
+
+
+def _held_files(
+    held: list[EffectivePackTranslation],
+) -> dict[str, list[EffectivePackTranslation]]:
+    """擋下的語系檔譯文，依輸出檔分組；直接改寫的腳本與任務檔沒有舊值問題。"""
+    groups: dict[str, list[EffectivePackTranslation]] = defaultdict(list)
+    for item in held:
+        origin = item.origin
+        if _is_kubejs_json_origin(origin):
+            groups[f"kubejs/{_kubejs_lang_target(origin.source_path)}"].append(item)
+        elif origin.source_kind == KIND_FTB_QUEST_LANG:
+            target = _ftb_lang_target(origin.source_path)
+            groups[f"config/ftbquests/quests/{target}"].append(item)
+    return groups
+
+
+def _note_held_values_left(
+    pack: _PackView,
+    stage: Path,
+    held: list[EffectivePackTranslation],
+    report: PackOutputReport,
+    progress: Callable[[str], None] | None,
+) -> None:
+    """列出發布後語系檔裡仍與擋下的譯文相同的舊值。
+
+    只提醒、不刪改：同樣的文字可能是使用者自己寫的，也不一定有原文可以退回。重新翻譯
+    或人工校對後再輸出，就會換成新譯文。
+    """
+    for relative, items in _held_files(held).items():
+        final = stage / relative
+        if not final.is_file():
+            final = pack.root / relative
+        if not final.is_file():
+            continue
+        try:
+            same = (
+                _same_json_values(final, items)
+                if relative.startswith("kubejs/")
+                else _same_ftb_values(final, items)
+            )
+        except (PackOutputError, OSError, ValueError, RecursionError):
+            # 只是為了提醒而讀，讀不懂時不影響發布
+            report.held_back_left.append(f"{relative}（檔案無法讀取，未能確認）")
+            continue
+        report.held_back_left.extend(f"{relative}:{key}" for key in dict.fromkeys(same))
+    if report.held_back_left:
+        _note(
+            progress,
+            f"⚠️ 其中 {len(report.held_back_left):,} 筆的舊譯文可能還在語系檔裡，"
+            "遊戲仍會顯示；重新翻譯或到條目校對改好後再輸出："
+            + "、".join(report.held_back_left[:5]),
+        )
+
+
+def _same_json_values(path: Path, items: list[EffectivePackTranslation]) -> list[str]:
+    values = _read_json_object(path)
+    return [
+        key for item in items if values.get(key := _lang_key(item.key)) == item.zh_tw
+    ]
+
+
+def _same_ftb_values(path: Path, items: list[EffectivePackTranslation]) -> list[str]:
+    """任務語系檔裡與擋下的譯文相同的鍵；清單的取法與掃描一致。"""
+    if path.suffix.lower() == JSON5_SUFFIX:
+        root = read_json5_lang(path)
+    else:
+        root = walk_snbt_file(str(path))
+    if root is None:
+        raise ValueError(f"任務語系檔無法解析：{path}")
+    values = extract_lang_file("", root)
+    return [
+        key
+        for item in items
+        if (key := _ftb_lang_update_key(item.origin.selector)) is not None
+        and values.get(f"|{key}") == _plan_value(item)
+    ]
+
+
 def _make_plan(
     pack: _PackView,
     items: list[EffectivePackTranslation],
@@ -1000,7 +1151,16 @@ def _drop_mod_provided(
             kept.append(plan)
         elif target_key not in dropped:
             unconfirmed.add(target_key)
-            kept.append(_with_mod_translation(plan, translation))
+            if db.is_untrusted_conflict(
+                _kubejs_namespace(plan.target),
+                translation.source,
+                translation.review_status,
+                translation.en_us,
+                translation.zh_tw,
+            ):
+                kept.append(plan)  # 模組譯文與原文衝突，不拿它取代已通過檢查的計畫
+            else:
+                kept.append(_with_mod_translation(plan, translation))
     report.mod_provided_skipped = len(dropped)
     report.mod_provided_unconfirmed = len(unconfirmed)
     if unconfirmed:
@@ -1143,6 +1303,8 @@ def _restage_managed_files(
     progress: Callable[[str], None] | None,
 ) -> None:
     """補上「先前部署過、本次不再有譯文」的還原檔，並寫出新的部署紀錄。
+
+    ``items`` 是這次考慮過的全部條目，包含被擋下的。
 
     只處理本次確實考慮過、且沒有被略過的目標；其他檔案不寫進輸出，模組包維持現狀，
     紀錄原樣保留，才不會因為這次少讀到資料就把既有中文清掉。
@@ -2112,6 +2274,8 @@ def _write_output_ownership_marker(
                     "sha256": report.provided_sha256,
                 },
                 "manual_kept": report.manual_kept,
+                "held_back": report.held_back,
+                "held_back_left": report.held_back_left,
                 "managed_deleted": report.managed_deleted,
                 "skipped_groups": [group.as_dict() for group in report.skipped_groups],
                 "untranslated_fields": report.untranslated_fields,

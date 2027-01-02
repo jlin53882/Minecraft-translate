@@ -31,6 +31,7 @@ from translation_tool.core.guide_translation import (
     select_guideme_canonical_candidates,
 )
 from translation_tool.core.locale_path import carries_source_locale
+from translation_tool.core.md_output_guard import stale_files_message
 from translation_tool.core.pack_mcmeta import (
     DEFAULT_PACK_FORMAT,
     build_pack_mcmeta,
@@ -50,7 +51,7 @@ ZIP_COMPRESS_LEVEL = 6
 # 打包狀態 sidecar（#165 方向 2）：放在 ZIP 旁，記錄「上次成功打包」的輸入指紋與 ZIP 雜湊。
 # 絕不會進入資源包；格式版本不符一律視為無效並重建。
 BUNDLE_STATE_SUFFIX = ".bundle-state.json"
-BUNDLE_STATE_VERSION = 2
+BUNDLE_STATE_VERSION = 3
 _HASH_CHUNK = 1024 * 1024
 
 
@@ -604,8 +605,10 @@ def _collect_sources(
     folders, _ignored = _resource_pack_folders(input_root_dir, extra_folders)
     sources: list[tuple[str, str, str]] = []
     for label, folder, base in folders:
-        for _is_legacy, archive_name, full in _folder_candidates(folder, base, exclude):
-            sources.append((label, archive_name, full))
+        for is_legacy, archive_name, full in _folder_candidates(folder, base, exclude):
+            # 舊別名與標準路徑的 ZIP 路徑相同，但會不會收錄不同，指紋必須分得出來
+            kind = f"{label}（舊別名）" if is_legacy else label
+            sources.append((kind, archive_name, full))
 
     pack_mcmeta, pack_png = find_source_pack_files(input_root_dir, extra_folders)
     for path in (pack_mcmeta, pack_png):
@@ -1071,6 +1074,16 @@ def bundle_outputs_generator(
         sources = _collect_sources(
             input_root_dir, extra_sources, exclude, raw_plans=raw_plans
         )
+        source_locale_skipped: list[str] = []
+        write_plan = _plan_resource_pack_writes(
+            resource_folders, exclude, source_locale_skipped
+        )
+        packed = [item for items in write_plan.values() for item in items]
+        packed.extend(item for plan in raw_plans for item in plan.entries)
+        # 沿用上次的 ZIP 時也要提醒
+        if stale_message := stale_files_message(path for _name, path in packed):
+            yield {"progress": 0.0, "log": stale_message}
+            log_warning(stale_message)
         fingerprint = _compute_fingerprint(
             sources, description, pack_format, max_pack_format, pack_image_path
         )
@@ -1088,13 +1101,7 @@ def bundle_outputs_generator(
             return
         # 重建期間不得留下舊的有效狀態：任何中途失敗／取消，下次都必須重建。
         _remove_quietly(_state_path(output_zip_path))
-        source_locale_skipped: list[str] = []
-        write_plan = _plan_resource_pack_writes(
-            resource_folders, exclude, source_locale_skipped
-        )
-        planned_file_count = sum(len(items) for items in write_plan.values()) + sum(
-            len(plan.entries) for plan in raw_plans
-        )
+        planned_file_count = len(packed)
         tracker = _ProgressTracker(planned_file_count)
 
         for ignored in ignored_sources:

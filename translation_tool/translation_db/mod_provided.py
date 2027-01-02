@@ -28,6 +28,7 @@ from translation_tool.core.lang_merge_dict import contains_cjk
 from translation_tool.utils.safe_json_loader import loads_game_json
 
 from .schema import KIND_LANG
+from .sql_helpers import effective_review_sql
 
 if TYPE_CHECKING:
     from .repository import TranslationDB
@@ -49,6 +50,8 @@ class ModTranslation(NamedTuple):
 
     en_us: str
     zh_tw: str
+    source: int
+    review_status: str | None
 
 
 def mod_translations(
@@ -61,15 +64,14 @@ def mod_translations(
     out: dict[tuple[str, str], ModTranslation] = {}
     for namespace in sorted(set(namespaces)):
         rows = db._q(
-            "SELECT e.key, e.en_us, f.zh_tw "
+            "SELECT e.key, e.en_us, f.zh_tw, f.source, "
+            f"{effective_review_sql('f', db.has_review_state)} "
             "FROM entry e JOIN effective f ON f.entry_id = e.id "
             "WHERE e.mc_version = ? AND e.mod_id = ? AND e.kind = ? "
             "AND trim(f.zh_tw) <> '' AND f.zh_tw <> e.en_us",
             (version, namespace, KIND_LANG),
         )
-        out.update(
-            ((namespace, row[0]), ModTranslation(row[1], row[2])) for row in rows
-        )
+        out.update(((namespace, row[0]), ModTranslation(*row[1:])) for row in rows)
     return out
 
 

@@ -146,6 +146,7 @@ from translation_tool.translation_db.scan_ingest import (
     ingest_groups,
 )
 from translation_tool.translation_db.schema import (
+    AI_SOURCES,
     DB_EMPTY,
     DB_INCOMPLETE,
     DB_VALID,
@@ -4077,7 +4078,8 @@ class TranslationDB(
         rows = self._q(
             "SELECT e.id, e.kind, e.mod_id, e.key, e.en_us, f.zh_tw, "
             "eo.pack_scope, eo.source_kind, eo.source_path, eo.selector, "
-            "eo.source_hash, eo.format_profile, eo.source_locale "
+            "eo.source_hash, eo.format_profile, eo.source_locale, f.source, "
+            f"{effective_review_sql('f', self.has_review_state)} "
             "FROM entry e JOIN effective f ON f.entry_id=e.id "
             "JOIN entry_origin eo ON eo.entry_id=e.id "
             "WHERE e.mc_version=? AND eo.pack_scope=? "
@@ -4102,6 +4104,8 @@ class TranslationDB(
                     format_profile=row[11],
                     source_locale=row[12],
                 ),
+                source=row[13],
+                review_status=row[14],
             )
             for row in rows
         ]
@@ -5203,7 +5207,7 @@ class TranslationDB(
         fill_other_versions: bool = True,
         source: int = SRC_AI,
     ) -> WriteBackStats:
-        """把翻譯結果寫回資料庫（只新增、不覆蓋）。
+        """把翻譯結果寫回資料庫（只新增、不覆蓋；唯一例外見 ``_replace_conflicting_ai``）。
 
         目標版本沒有該條目時直接建立；其他版本中「原文相同、完全沒有譯文」的條目
         也補上同一筆譯文（只填空白）。鍵值相同但原文與主原文不同時，記錄原文變動，
@@ -5211,6 +5215,7 @@ class TranslationDB(
         """
         stats = WriteBackStats()
         touched: list[int] = []
+        repaired: set[int] = set()  # 同一批已換過錯譯的條目；後面的重複項目一律略過
         with self._tx() as conn:
             effective_priority = self._stored_priority(conn)
             content_table = content_table_sql(conn)
@@ -5252,17 +5257,29 @@ class TranslationDB(
                         conn.execute(
                             "UPDATE entry SET en_us=? WHERE id=?", (item.en_us, eid)
                         )
-                cur = conn.execute(
-                    "INSERT OR IGNORE INTO translation (entry_id, source, zh_tw) "
-                    "VALUES (?,?,?)",
-                    (eid, source, text),
-                )
-                if cur.rowcount:
+                if eid in repaired:
+                    stats.skipped += 1
+                    continue
+                written = None
+                if source == SRC_AI:
+                    written = self._replace_conflicting_ai(conn, eid, item, text)
+                    if written:
+                        repaired.add(eid)
+                if written is None:
+                    written = conn.execute(
+                        "INSERT OR IGNORE INTO translation (entry_id, source, zh_tw) "
+                        "VALUES (?,?,?)",
+                        (eid, source, text),
+                    ).rowcount
+                if written:
                     stats.written += 1
                     touched.append(eid)
                 else:
                     stats.skipped += 1
-                if fill_other_versions:
+                if fill_other_versions and not (
+                    source in AI_SOURCES
+                    and self._is_unconfirmed_conflict(item.mod_id, item.en_us, text)
+                ):
                     blanks = conn.execute(
                         f"SELECT e.id FROM {content_table} LEFT JOIN effective f ON f.entry_id = e.id "
                         f"WHERE e.kind=? AND {content_mod_sql('e')}=? AND {content_key_sql('e')}=? "
@@ -5292,6 +5309,106 @@ class TranslationDB(
     def _stored_priority(self, conn: sqlite3.Connection) -> tuple[int, ...]:
         """在目前交易中讀取共用的生效來源優先序。"""
         return source_priority.read(conn).codes or self.priority
+
+    def _replace_conflicting_ai(
+        self,
+        conn: sqlite3.Connection,
+        entry_id: int,
+        item: WriteBackItem,
+        text: str,
+    ) -> bool | None:
+        """生效的是與原文衝突的未審核 AI 譯文時，把重翻結果寫成「AI 補譯修正」。
+
+        這種譯文查詢時一律不沿用，重翻結果若因「已有 AI 譯文」而略過，錯譯會一直留在資料庫，
+        下次又要重送。新譯文同樣有衝突、已經寫過，或條目在禁止改寫清單時不寫。舊譯文留在歷史。
+
+        回傳是否寫入；``None`` 表示不是這種條目，由呼叫端照一般規則新增。
+        """
+        current = conn.execute(
+            "SELECT source, zh_tw, review_status FROM effective WHERE entry_id=?",
+            (entry_id,),
+        ).fetchone()
+        if current is None or not self.is_untrusted_conflict(
+            item.mod_id, current[0], current[2], item.en_us, current[1]
+        ):
+            return None
+        repair = self._ai_repair_row(conn, entry_id)
+        if (
+            (repair is not None and repair[0] == text)
+            or self._is_unconfirmed_conflict(item.mod_id, item.en_us, text)
+            or (self._protected and self._protected.contains(conn, entry_id))
+        ):
+            return False
+        return self._store_ai_repair(
+            conn, entry_id, current[1], text, repair, "AI 重翻（數字或方向衝突）"
+        )
+
+    @staticmethod
+    def _ai_repair_row(conn: sqlite3.Connection, entry_id: int) -> tuple | None:
+        return conn.execute(
+            "SELECT zh_tw, checker, review_status, revision FROM translation "
+            "WHERE entry_id=? AND source=?",
+            (entry_id, SRC_AI_REPAIR),
+        ).fetchone()
+
+    @staticmethod
+    def _store_ai_repair(
+        conn: sqlite3.Connection,
+        entry_id: int,
+        old_zh_tw: str,
+        new_zh_tw: str,
+        repair_row: tuple | None,
+        actor: str,
+    ) -> bool:
+        """寫入或更新「AI 補譯修正」列並留下歷史；該列已被別人改過時回傳 False。"""
+        if repair_row is None:
+            conn.execute(
+                "INSERT INTO translation (entry_id, source, zh_tw) VALUES (?,?,?)",
+                (entry_id, SRC_AI_REPAIR, new_zh_tw),
+            )
+        else:
+            result = conn.execute(
+                "UPDATE translation SET zh_tw=?, checker='', review_status=NULL, "
+                "updated_at=CURRENT_TIMESTAMP WHERE entry_id=? AND source=? "
+                "AND zh_tw=? AND revision=?",
+                (
+                    new_zh_tw,
+                    entry_id,
+                    SRC_AI_REPAIR,
+                    repair_row[0],
+                    repair_row[3],
+                ),
+            )
+            if result.rowcount != 1:
+                return False
+        new_revision = conn.execute(
+            "SELECT revision FROM translation WHERE entry_id=? AND source=?",
+            (entry_id, SRC_AI_REPAIR),
+        ).fetchone()[0]
+
+        conn.execute(
+            "INSERT INTO history (entry_id, batch, actor, action, old_zh_tw, "
+            "new_zh_tw, prev_checker, prev_review_status, new_checker, "
+            "new_review_status, prev_revision, new_revision, source_id, "
+            "repair_prev_zh_tw) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                entry_id,
+                uuid.uuid4().hex,
+                actor,
+                "ai_retranslate",
+                old_zh_tw,
+                new_zh_tw,
+                repair_row[1] if repair_row else "",
+                repair_row[2] if repair_row else None,
+                "",
+                None,
+                repair_row[3] if repair_row else None,
+                new_revision,
+                SRC_AI_REPAIR,
+                repair_row[0] if repair_row else None,
+            ),
+        )
+        return True
 
     def replace_ai_translation(
         self,
@@ -5344,11 +5461,7 @@ class TranslationDB(
             if new_zh_tw == current[0]:
                 return AITranslationReplaceResult("unchanged")
 
-            repair_row = conn.execute(
-                "SELECT zh_tw, checker, review_status, revision FROM translation "
-                "WHERE entry_id=? AND source=?",
-                (entry_id, SRC_AI_REPAIR),
-            ).fetchone()
+            repair_row = self._ai_repair_row(conn, entry_id)
             if repair_row is not None and repair_row[0] == new_zh_tw:
                 effective = conn.execute(
                     "SELECT zh_tw FROM effective WHERE entry_id=?", (entry_id,)
@@ -5357,53 +5470,10 @@ class TranslationDB(
                     "unchanged",
                     shadowed=effective is None or effective[0] != new_zh_tw,
                 )
-            if repair_row is None:
-                conn.execute(
-                    "INSERT INTO translation (entry_id, source, zh_tw) VALUES (?,?,?)",
-                    (entry_id, SRC_AI_REPAIR, new_zh_tw),
-                )
-            else:
-                result = conn.execute(
-                    "UPDATE translation SET zh_tw=?, checker='', review_status=NULL, "
-                    "updated_at=CURRENT_TIMESTAMP WHERE entry_id=? AND source=? "
-                    "AND zh_tw=? AND revision=?",
-                    (
-                        new_zh_tw,
-                        entry_id,
-                        SRC_AI_REPAIR,
-                        repair_row[0],
-                        repair_row[3],
-                    ),
-                )
-                if result.rowcount != 1:
-                    return AITranslationReplaceResult("skipped_changed")
-            new_revision = conn.execute(
-                "SELECT revision FROM translation WHERE entry_id=? AND source=?",
-                (entry_id, SRC_AI_REPAIR),
-            ).fetchone()[0]
-
-            conn.execute(
-                "INSERT INTO history (entry_id, batch, actor, action, old_zh_tw, "
-                "new_zh_tw, prev_checker, prev_review_status, new_checker, "
-                "new_review_status, prev_revision, new_revision, source_id, "
-                "repair_prev_zh_tw) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (
-                    entry_id,
-                    uuid.uuid4().hex,
-                    actor,
-                    "ai_retranslate",
-                    current[0],
-                    new_zh_tw,
-                    repair_row[1] if repair_row else "",
-                    repair_row[2] if repair_row else None,
-                    "",
-                    None,
-                    repair_row[3] if repair_row else None,
-                    new_revision,
-                    SRC_AI_REPAIR,
-                    repair_row[0] if repair_row else None,
-                ),
-            )
+            if not self._store_ai_repair(
+                conn, entry_id, current[0], new_zh_tw, repair_row, actor
+            ):
+                return AITranslationReplaceResult("skipped_changed")
             self._refresh(conn, [entry_id])
             effective = conn.execute(
                 "SELECT zh_tw FROM effective WHERE entry_id=?", (entry_id,)
@@ -5744,7 +5814,10 @@ class TranslationDB(
             version, mod_ids, ordered=False, kind=kind
         )
         review = effective_review_sql("f2", self.has_review_state)
-        trusted = f"f2.source<>{SRC_AI} OR {review} IS 'reviewed'"
+        trusted = (
+            f"f2.source NOT IN {AI_SOURCES} "
+            f"OR COALESCE({review}, 'unreviewed')<>'unreviewed'"
+        )
         others = self._reusable_peers_sql(f"SUM({trusted})")
         sql = (
             f"{cte}SELECT id, mod_id, en_us, {self._reusable_peers_sql('MIN(f2.zh_tw)')} "
@@ -5765,6 +5838,24 @@ class TranslationDB(
         """AI 譯文與原文衝突，而且同模組沒有相同原文、相同譯文的已審核條目。"""
         return bool(meaning_conflicts(original, zh_tw)) and not self.has_reviewed_twin(
             mod_id, original, zh_tw
+        )
+
+    def is_untrusted_conflict(
+        self,
+        mod_id: str,
+        source: int,
+        review_status: str | None,
+        original: str,
+        zh_tw: str,
+    ) -> bool:
+        """未審核的 AI 譯文（來源 AI 機翻或 AI 補譯修正），而且數字或方向與原文衝突。
+
+        人工、模組自帶、匯入與已審核的譯文一律可信。沿用、輸出與寫回都用這一個判斷。
+        """
+        return (
+            source in AI_SOURCES
+            and not is_effectively_reviewed(source, review_status)
+            and self._is_unconfirmed_conflict(mod_id, original, zh_tw)
         )
 
     def has_reviewed_twin(self, mod_id: str, original: str, zh_tw: str) -> bool:
@@ -6145,7 +6236,7 @@ class TranslationDB(
                 "ELSE '' END, "
                 f"CASE WHEN f2.checker='{SAME_TEXT_CHECKER}' "
                 "THEN f2.review_status END, e.mod_id, "
-                "f2.review_status IS 'reviewed' FROM entry e "
+                "f2.review_status FROM entry e "
                 "LEFT JOIN effective f ON f.entry_id = e.id "
                 f"JOIN entry e2 ON {same_content_sql('e', 'e2')} "
                 "AND e2.mc_version <> e.mc_version "
@@ -6160,15 +6251,11 @@ class TranslationDB(
             best: dict[int, tuple[int, int, str, str, str | None]] = {}
             for (
                 *(eid, source, zh_tw, en_us, entry_kind, copied, review, mod_id),
-                reviewed,
+                state,
             ) in rows:
                 if en_us and translation_issues(en_us, zh_tw, kind=entry_kind):
                     continue  # 來源版本的譯文格式已壞：不沿用，讓這筆留給 AI 重翻
-                if (
-                    source == SRC_AI
-                    and not reviewed
-                    and self._is_unconfirmed_conflict(mod_id, en_us, zh_tw)
-                ):
+                if self.is_untrusted_conflict(mod_id, source, state, en_us, zh_tw):
                     continue
                 rank = order.get(source, 99)
                 if eid not in best or rank < best[eid][0]:
@@ -6199,13 +6286,25 @@ class TranslationDB(
         ) + self._load_variant_rows(mod_id, None)
 
     def ai_translation_reviewed(
-        self, kind: str, mod_id: str, key: str, mc_version: str, original: str
+        self,
+        kind: str,
+        mod_id: str,
+        key: str,
+        mc_version: str,
+        original: str,
+        source: int = SRC_AI,
+        *,
+        zh_tw: str,
     ) -> bool:
-        """這個原文（主原文或其他原文）的 AI 譯文是否已審核；找不到對應的列時視為已審核。
+        """這個原文（主原文或其他原文）的這一份 AI 譯文是否已審核；找不到對應的列時視為未審核。
+
+        ``zh_tw`` 是呼叫端手上的譯文：查詢後若已換成別的譯文，新譯文的審核不算在舊譯文上
+        （前後空白可能因配合原文而不同，不比對）。
 
         只看 ``original`` 自己的譯文列：主原文與其他原文可能有相同的中文，審核狀態各自獨立。
 
-        只給 ``TranslationResolver`` 判斷能不能退回譯文，不確定時保留既有譯文。
+        只給 ``TranslationResolver`` 判斷有衝突的譯文能不能沿用：譯文可能在查詢之後被還原移除，
+        沒有審核依據就不沿用。
         """
         tables = [("translation t ON t.entry_id = e.id", "e.en_us")]
         if variants.tables_available(self._conn):
@@ -6218,18 +6317,19 @@ class TranslationDB(
                     "v.en_us",
                 )
             )
-        states = [
-            row[0]
+        rows = [
+            row
             for joined, original_column in tables
             for row in self._q(
-                f"SELECT {translation_review_sql('t', self.has_review_state)} "
+                f"SELECT {translation_review_sql('t', self.has_review_state)}, t.zh_tw "
                 f"FROM entry e JOIN {joined} WHERE e.kind=? AND e.mod_id=? "
                 f"AND e.key=? AND e.mc_version=? AND t.source=? AND {original_column}=?",
-                (kind, mod_id, key, mc_version, SRC_AI, original),
+                (kind, mod_id, key, mc_version, source, original),
             )
         ]
-        return not states or any(
-            is_effectively_reviewed(SRC_AI, state) for state in states
+        return any(
+            stored.strip() == zh_tw.strip() and is_effectively_reviewed(source, state)
+            for state, stored in rows
         )
 
     def _reviewed_lang_candidate_rows(

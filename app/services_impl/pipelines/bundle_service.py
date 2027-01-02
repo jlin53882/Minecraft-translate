@@ -35,6 +35,7 @@ from translation_tool.core.guide_translation import (
     select_guideme_canonical_candidates,
 )
 from translation_tool.core.locale_path import carries_source_locale
+from translation_tool.core.md_output_guard import stale_files_message
 from translation_tool.core.neutral_book_json import load_neutral_book_json
 from translation_tool.core.output_bundler import (
     DEFAULT_OUTPUT_ZIP_NAME,  # noqa: F401 - View 由此取用
@@ -636,8 +637,9 @@ def _prune_staging(staging_dir: str, expected: set[str]) -> int:
 
 def _materialize_bundle_plan(
     plan: dict[str, tuple[str, list[_BundleSourceCandidate]]], staging_dir: str
-) -> tuple[int, int, int, int, set[str]]:
-    """將已解析的輸出 plan 寫入 staging，回傳計數與預期檔案集合。"""
+) -> tuple[int, int, int, int, set[str], dict[str, list[str]]]:
+    """將已解析的輸出 plan 寫入 staging，回傳計數、預期檔案集合與各檔仍留有內容的來源檔。"""
+    adopted: dict[str, list[str]] = {}
     copied = merged = written = unchanged = 0
     expected: set[str] = set()
     for key, (rel_path, candidates) in plan.items():
@@ -650,6 +652,8 @@ def _materialize_bundle_plan(
         # 逐一疊加來源，語意與舊版「依序寫入 staging」相同：JSON 物件與前一份合併，
         # 否則整個覆蓋。state 要嘛是來源檔路徑（原樣複製），要嘛是合併後的 dict。
         state: str | dict = srcs[0].path
+        state_path = srcs[0].path
+        owners: dict[str, str] = {}  # 合併後每個 JSON 鍵的內容來自哪一份
         copied += 1
         for candidate in srcs[1:]:
             src = candidate.path
@@ -657,12 +661,23 @@ def _materialize_bundle_plan(
                 base = state if isinstance(state, dict) else _read_json_dict(state)
                 extra = _read_json_dict(src)
                 if base is not None and extra is not None:
+                    owners = {
+                        **(owners or dict.fromkeys(base, state_path)),
+                        **dict.fromkeys(extra, src),
+                    }
                     base.update(extra)
                     state = base
                     merged += 1
                     continue
-            state = src
+            state = state_path = src
+            owners = {}
             copied += 1
+        # 合併結果沒有任何鍵時，沒有來源留有內容
+        adopted[key] = (
+            list(dict.fromkeys(owners.values()))
+            if isinstance(state, dict)
+            else [state_path]
+        )
 
         if isinstance(state, dict):
             # 與完整重建時的文字模式寫入保持相同換行格式，避免 Windows 增量結果與參考結果不同。
@@ -685,7 +700,7 @@ def _materialize_bundle_plan(
             unchanged += 1
         else:
             written += 1
-    return copied, merged, written, unchanged, expected
+    return copied, merged, written, unchanged, expected, adopted
 
 
 _SOURCE_LOCALE_REASON = "source_locale_not_bundled"
@@ -931,7 +946,7 @@ def build_bundle_staging(
     excluded, warnings = _collect_excluded_outputs(sources)
     _normalize_staging_case(staging_dir, canon)
 
-    copied, merged, written, unchanged, expected = _materialize_bundle_plan(
+    copied, merged, written, unchanged, expected, adopted = _materialize_bundle_plan(
         plan, staging_dir
     )
     # 先刪掉上一輪不再屬於本輪 plan 的檔案，再解析指南引用。否則舊的
@@ -948,6 +963,10 @@ def build_bundle_staging(
     # 原文語系檔要留到鏡像完成後才移除：繁中指南找不到中性來源時會改用 _zh_cn 支援檔。
     source_locale_keys = _source_locale_plan_keys(plan)
     expected -= source_locale_keys
+    # 暫存資料夾沒有指南的輸出紀錄，要在這裡依留下來的來源檔提醒
+    kept = [path for key in adopted.keys() & expected for path in adopted[key]]
+    if stale_message := stale_files_message(sorted(kept)):
+        warnings.append(stale_message.removeprefix("警告："))
     manifest_path = _write_output_manifest(
         sources,
         plan,

@@ -688,6 +688,8 @@ class EffectivePackTranslation:
     en_us: str
     zh_tw: str
     origin: EntryOrigin
+    source: int | None = None
+    review_status: str | None = None
 
 
 @dataclass(frozen=True)

@@ -603,6 +603,12 @@ class MarkdownPipelineView(ft.Column):
             f"尚無譯文 {summary.get('blocks_missing', 0):,} 段"
             f"（其中特殊字元與原文不一致 {summary.get('blocks_rejected', 0):,} 段，輸出保留原文）、"
             f"人工修改略過 {summary.get('skipped_manual_edit', 0):,} 檔"
+            + (
+                f"\n⚠️ 舊檔 {summary['stale_files']:,} 個：這次沒有可用的譯文，"
+                "輸出資料夾裡留著之前的內容，不是這次的成品"
+                if summary.get("stale_files")
+                else ""
+            )
         )
         self.result_text.value = (
             f"{self.run_summary.value}\n{self.output_summary.value}"

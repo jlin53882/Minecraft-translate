@@ -21,7 +21,7 @@ from translation_tool.translation_db.pack_pipeline import (
     run_pack_pipeline,
 )
 from translation_tool.translation_db.pack_sources import scan_pack_sources
-from translation_tool.translation_db.repository import TranslationDB
+from translation_tool.translation_db.repository import TranslationDB, WriteBackItem
 from translation_tool.utils.cancellation import TaskCancelled, cancel_scope
 
 VERSION = "1.21.1"
@@ -170,6 +170,203 @@ def test_text_already_written_by_another_file_is_counted_as_superseded(
     group = _only_group(report)
     assert group["category"] == "source_missing"
     assert (group["entries"], group["superseded"]) == (1, 1)
+
+
+@pytest.mark.parametrize("trusted", [False, True])
+def test_conflicting_ai_translation_is_held_back(pack, db, tmp_path, trusted):
+    chapter = pack / "config/ftbquests/quests/chapters/one.snbt"
+    chapter.write_text(
+        '{id:"one",title:"Restores 8 hunger",subtitle:"Eat it"}', encoding="utf-8"
+    )
+    items = scan_pack_sources(pack, VERSION).items
+    db.ingest(VERSION, items)
+    texts = {"Restores 8 hunger": "恢復 4 點飢餓值", "Eat it": "吃掉它"}
+    db.write_back(
+        VERSION,
+        [
+            WriteBackItem(i.kind, i.mod_id, i.key, i.en_us, texts[i.en_us])
+            for i in items
+            if i.en_us in texts
+        ],
+    )
+    if trusted:
+        ((entry_id, zh_tw),) = db._conn.execute(
+            "SELECT entry_id, zh_tw FROM effective WHERE zh_tw LIKE '%4%'"
+        ).fetchall()
+        db.review_manual(entry_id, expected_zh_tw=zh_tw, actor="測試")
+
+    report = export_pack_overlay(db, pack, VERSION, tmp_path / "out")
+
+    text = (tmp_path / "out/config/ftbquests/quests/chapters/one.snbt").read_text(
+        encoding="utf-8"
+    )
+    assert report.status == "complete" and "吃掉它" in text
+    assert ("恢復 4 點飢餓值" in text) is trusted
+    assert ("Restores 8 hunger" in text) is not trusted
+    assert len(report.held_back) == (0 if trusted else 1)
+    assert report.as_dict()["held_back"] == report.held_back
+
+
+@pytest.mark.parametrize("other_text", ["其他", None])
+@pytest.mark.parametrize(
+    ("folder", "source", "target"),
+    [
+        ("kubejs/assets/fresh/lang", "en_us.json", "zh_tw.json"),
+        ("config/ftbquests/quests/lang", "en_us.snbt", "zh_tw.snbt"),
+    ],
+)
+def test_held_back_text_already_in_the_pack(
+    db, tmp_path, folder, source, target, other_text
+):
+    """模組包既有檔案裡相同的舊值不刪改（可能是使用者自己寫的），但要列出來。"""
+    root = tmp_path / "pack"
+    lang = root / folder
+    lang.mkdir(parents=True)
+    texts = {"quest.1.title": "Slows nearby mobs", "quest.2.title": "Other"}
+    (lang / source).write_text(json.dumps(texts), encoding="utf-8")
+    items = scan_pack_sources(root, VERSION).items
+    db.ingest(VERSION, items)
+    zh = {"Slows nearby mobs": "加速附近的生物", "Other": other_text}
+    db.write_back(
+        VERSION,
+        [
+            WriteBackItem(i.kind, i.mod_id, i.key, i.en_us, zh[i.en_us])
+            for i in items
+            if zh.get(i.en_us)
+        ],
+    )
+    old = json.dumps(
+        {"quest.1.title": "加速附近的生物", "quest.2.title": "舊的"}, ensure_ascii=False
+    )
+    (lang / target).write_text(old, encoding="utf-8")
+
+    report = export_pack_overlay(db, root, VERSION, tmp_path / "out")
+
+    assert len(report.held_back) == 1
+    output = tmp_path / "out" / folder / target
+    assert report.held_back_left == [f"{folder}/{target}:quest.1.title"]
+    if other_text is None:
+        assert not output.exists()
+        return
+    text = output.read_text(encoding="utf-8")
+    assert "加速附近的生物" in text and "其他" in text
+    assert (lang / target).read_text(encoding="utf-8") == old
+
+
+def _write_ai(db, items, texts):
+    db.ingest(VERSION, items)
+    db.write_back(
+        VERSION,
+        [
+            WriteBackItem(i.kind, i.mod_id, i.key, i.en_us, texts[i.en_us])
+            for i in items
+            if i.en_us in texts
+        ],
+    )
+
+
+@pytest.mark.parametrize("allow_partial", [True, False])
+def test_held_back_source_must_still_match_the_scan(db, tmp_path, allow_partial):
+    """擋下的條目原文已改時，不能拿資料庫裡過期的英文蓋掉既有的繁中。"""
+    root = tmp_path / "pack"
+    lang = root / "config/ftbquests/quests/lang"
+    for locale, key, text in (
+        ("en_us", "quest.1.title", "Slows nearby mobs"),
+        ("nb_no", "quest.2.title", "Annet"),
+    ):
+        (lang / locale).mkdir(parents=True)
+        (lang / locale / "one.snbt").write_text(
+            json.dumps({key: text}), encoding="utf-8"
+        )
+    texts = {"Slows nearby mobs": "加速附近的生物", "Annet": "其他"}
+    _write_ai(db, scan_pack_sources(root, VERSION).items, texts)
+    (lang / "en_us/one.snbt").write_text(
+        '{"quest.1.title": "Speeds up nearby mobs"}', encoding="utf-8"
+    )
+    (lang / "zh_tw").mkdir()
+    (lang / "zh_tw/one.snbt").write_text(
+        '{"quest.1.title": "加速附近的生物"}', encoding="utf-8"
+    )
+
+    with pytest.raises(PackOutputError) as caught:
+        export_pack_overlay(
+            db, root, VERSION, tmp_path / "out", allow_partial=allow_partial
+        )
+    if allow_partial:
+        (group,) = caught.value.report.skipped_groups
+        assert group.category == "source_changed"
+
+
+@pytest.mark.parametrize("removed", ["key", "file"])
+def test_old_value_is_listed_when_its_quest_source_is_gone(db, tmp_path, removed):
+    root = tmp_path / "pack"
+    lang = root / "config/ftbquests/quests/lang"
+    lang.mkdir(parents=True)
+    (lang / "en_us.snbt").write_text(
+        '{"quest.1.title": "Slows nearby mobs"}', encoding="utf-8"
+    )
+    (root / "kubejs/assets/b/lang").mkdir(parents=True)
+    (root / "kubejs/assets/b/lang/en_us.json").write_text('{"k": "Other"}')
+    texts = {"Slows nearby mobs": "加速附近的生物", "Other": "其他"}
+    _write_ai(db, scan_pack_sources(root, VERSION).items, texts)
+    (lang / "zh_tw.snbt").write_text(
+        '{"quest.1.title": "加速附近的生物"}', encoding="utf-8"
+    )
+    if removed == "file":
+        (lang / "en_us.snbt").unlink()
+    else:
+        (lang / "en_us.snbt").write_text("{}", encoding="utf-8")
+
+    report = export_pack_overlay(
+        db, root, VERSION, tmp_path / "out", allow_partial=True
+    )
+
+    assert len(report.skipped_groups) == 1
+    assert report.held_back_left == [
+        "config/ftbquests/quests/lang/zh_tw.snbt:quest.1.title"
+    ]
+
+
+def test_quest_list_with_other_lines_is_not_reported_as_the_old_value(db, tmp_path):
+    root = tmp_path / "pack"
+    lang = root / "config/ftbquests/quests/lang"
+    lang.mkdir(parents=True)
+    texts = {"quest.1.quest_desc": ["Slows nearby mobs"], "quest.2.title": "Other"}
+    (lang / "en_us.snbt").write_text(json.dumps(texts), encoding="utf-8")
+    zh = {"Slows nearby mobs": "加速附近的生物", "Other": "其他"}
+    _write_ai(db, scan_pack_sources(root, VERSION).items, zh)
+    old = {"quest.1.quest_desc": ["減慢附近的生物", "另外一行"]}
+    (lang / "zh_tw.snbt").write_text(json.dumps(old), encoding="utf-8")
+
+    report = export_pack_overlay(db, root, VERSION, tmp_path / "out")
+
+    assert len(report.held_back) == 1
+    assert report.held_back_left == []
+
+
+@pytest.mark.parametrize(
+    "damaged", ["{", '{"k":' + "[" * 100_000], ids=["broken", "too-deep"]
+)
+@pytest.mark.parametrize("allow_partial", [True, False])
+def test_unreadable_file_that_is_not_written_does_not_stop_the_rest(
+    db, tmp_path, allow_partial, damaged
+):
+    root = tmp_path / "pack"
+    for name, text in (("a", "Slows nearby mobs"), ("b", "Other")):
+        folder = root / f"kubejs/assets/{name}/lang"
+        folder.mkdir(parents=True)
+        (folder / "en_us.json").write_text(json.dumps({"k": text}), encoding="utf-8")
+    texts = {"Slows nearby mobs": "加速附近的生物", "Other": "其他"}
+    _write_ai(db, scan_pack_sources(root, VERSION).items, texts)
+    (root / "kubejs/assets/a/lang/zh_tw.json").write_text(damaged, encoding="utf-8")
+
+    report = export_pack_overlay(
+        db, root, VERSION, tmp_path / "out", allow_partial=allow_partial
+    )
+
+    written = Path(report.output_root) / "kubejs/assets/b/lang/zh_tw.json"
+    assert "其他" in written.read_text(encoding="utf-8")
+    assert "無法讀取" in report.held_back_left[0]
 
 
 def test_component_json_field_stays_untranslated_and_is_listed(pack, db, tmp_path):

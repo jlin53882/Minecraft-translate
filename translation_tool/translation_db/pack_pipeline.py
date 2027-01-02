@@ -820,6 +820,8 @@ def _format_issue_report(
             if output
             else [],
             "untranslated_fields": list(output.untranslated_fields) if output else [],
+            "held_back": list(output.held_back) if output else [],
+            "held_back_left": list(output.held_back_left) if output else [],
         },
     }
 
