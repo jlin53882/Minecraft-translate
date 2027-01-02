@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import io
 import json
 
 import pytest
+import requests
+from requests.adapters import HTTPAdapter
 
 from tools import prompt_eval as pe
 
@@ -149,7 +152,9 @@ def test_missing_answers_are_not_counted_as_passed(tmp_path):
 @pytest.mark.parametrize(
     ("reply", "problem"),
     [
-        ("not json", "不是有效"),
+        ("not json", "not JSON"),
+        (None, "不是文字"),
+        ('{"items": [{"id": "0", "value": " "}]}', "全部空白"),
         ('{"items": [{"id": "9", "value": "x"}]}', "題號"),
         ('{"items": [{"id": "0"}]}', "exactly id and value"),
     ],
@@ -159,10 +164,22 @@ def test_unusable_replies_are_kept_as_problems(reply, problem):
     assert values == {} and problem in message
 
 
+def test_a_fenced_reply_is_read_like_the_product_does():
+    reply = '```json\n{"items": [{"id": "0", "value": "甲"}]}\n```'
+    assert pe._parse_reply(reply, {"items": [{"id": "0"}]}) == ({"0": "甲"}, "")
+
+
 def test_reversal_is_untested_when_nothing_can_be_checked():
     assert pe.reversal_check("Copper Sieve", "銅篩") == "未測"
     assert pe.reversal_check("Heals 8 hearts", "恢復 8 顆心") == []
     assert pe.reversal_check("Heals 8 hearts", "恢復 4 顆心")
+    # 格式碼與佔位符裡的數字不是內容，譯文沒寫數字時也沒有比對
+    for source, text in (
+        ("§6Gold", "§6黃金"),
+        ("%1$s {0}", "%1$s {0}"),
+        ("Heals 8 hearts", "恢復生命"),
+    ):
+        assert pe.reversal_check(source, text) == "未測"
 
 
 @pytest.mark.parametrize(
@@ -240,30 +257,69 @@ def test_changes_made_while_running_stop_the_next_request(tmp_path):
     assert len(calls) == 1
 
 
-class _Unauthorized:
-    status_code = 401
-    ok = False
-
-    def close(self):
-        pass
-
-
-def test_chatgpt_login_refresh_does_not_send_a_second_request(tmp_path, monkeypatch):
-    """登入過期時產品會換新登入再送一次；評測要停下來，次數才不會超過上限。"""
-    from translation_tool.core import openai_codex_client as client
-
+@pytest.mark.parametrize("provider", ["chatgpt", "gemini"])
+@pytest.mark.parametrize("status", [401, 307, 308])
+def test_one_attempt_is_one_http_request(tmp_path, monkeypatch, provider, status):
+    """登入過期、重新導向都會讓產品再送一次；評測要停下來，次數才不會超過上限。"""
     sent = []
-    monkeypatch.setattr(
-        client, "_stream_request", lambda **kw: sent.append(kw) or _Unauthorized()
-    )
-    monkeypatch.setattr(client, "get_chatgpt_access_token", lambda **_: "token")
-    folder = _frozen(tmp_path)
-    config = {"lm_translator": {"chatgpt_model": "gpt-demo"}}
 
-    pe.run(folder, pe.live_sender(config, "chatgpt"), max_requests=9)
+    def http(self, request, **kwargs):
+        sent.append(request.url)
+        response = requests.Response()
+        response.status_code, response.request = status, request
+        response.url, response.raw = request.url, io.BytesIO(b"{}")
+        response.headers["Location"] = request.url
+        return response
+
+    monkeypatch.setattr(HTTPAdapter, "send", http)
+
+    def token(*, force_refresh=False, **_):
+        if force_refresh:
+            requests.post("https://example.test/refresh", timeout=1)
+        return "token"
+
+    client = pe.openai_codex_client
+    monkeypatch.setattr(client, "get_chatgpt_access_token", token)
+    folder = _frozen(tmp_path, provider)
+    config = {
+        "lm_translator": {
+            "keys": ["demo"],
+            "models": {"gemini-3.1-flash-lite": {"enabled": True}},
+            "chatgpt_model": "gpt-demo",
+        }
+    }
+
+    pe.run(folder, pe.live_sender(config, provider), max_requests=9)
 
     assert len(sent) == len(pe._lines(folder / "ledger.jsonl")) == 1
-    assert "重送" in pe._lines(folder / "results.jsonl")[0]["problem"]
+    assert pe._lines(folder / "results.jsonl")[0]["problem"]
+    assert HTTPAdapter.send is http  # 送完還原
+
+
+@pytest.mark.parametrize("content", [None, "{", "[]"])
+def test_an_unusable_config_is_refused_before_sending(tmp_path, content):
+    folder, config = _frozen(tmp_path), tmp_path / "config.json"
+    if content is not None:
+        config.write_text(content, encoding="utf-8")
+    with pytest.raises(SystemExit, match="設定檔無法使用"):
+        args = ["run", str(folder), "--config", str(config)]
+        pe.main([*args, "--max-requests", "1", "--live"])
+    assert not (folder / "ledger.jsonl").exists()
+
+
+def test_a_missing_key_or_login_is_refused_before_sending(monkeypatch):
+    models = {"gemini-3.1-flash-lite": {"enabled": True}}
+    config = {"lm_translator": {"models": models, "chatgpt_model": "gpt-demo"}}
+    with pytest.raises(SystemExit, match="金鑰"):
+        pe.live_sender(config, "gemini")
+
+    def signed_out(**_):
+        raise RuntimeError("尚未登入")
+
+    client = pe.openai_codex_client
+    monkeypatch.setattr(client, "get_chatgpt_access_token", signed_out)
+    with pytest.raises(SystemExit, match="尚未登入"):
+        pe.live_sender(config, "chatgpt")
 
 
 def test_keys_never_reach_the_screen_or_the_files(tmp_path, monkeypatch, capsys):
@@ -411,3 +467,72 @@ def test_quest_samples_carry_the_format_spec_of_the_product(tmp_path):
     pe.freeze(folder, [sample], "chatgpt", 5, seed=1)
     for request in json.loads((folder / "requests.json").read_text(encoding="utf-8")):
         assert "format_spec" in request["payload"]["items"][0]
+
+
+def test_a_folder_with_old_results_cannot_be_frozen_again(tmp_path):
+    folder = _frozen(tmp_path)
+    pe.run(folder, _sender()[0], max_requests=9)
+    (folder / "frozen.json").unlink()
+    with pytest.raises(SystemExit, match="新的資料夾"):
+        pe.freeze(folder, SAMPLES, "gemini", 2, seed=2)
+
+
+@pytest.mark.parametrize("change", ["ledger", "seal"])
+def test_results_must_match_the_ledger_and_the_frozen_samples(tmp_path, change):
+    folder = _frozen(tmp_path)
+    pe.run(folder, _sender()[0], max_requests=2)
+    if change == "ledger":
+        (folder / "ledger.jsonl").unlink()
+    else:
+        path = folder / "results.jsonl"
+        rows = [{**row, "seal": "x"} for row in pe._lines(path)]
+        path.write_text("\n".join(map(json.dumps, rows)), encoding="utf-8")
+    with pytest.raises(SystemExit, match="新的資料夾"):
+        pe.run(folder, lambda *_: pytest.fail("不該送出"), max_requests=9)
+    with pytest.raises(SystemExit, match="新的資料夾"):
+        pe.blind(folder)
+
+
+def test_an_edited_blind_sheet_is_refused(tmp_path):
+    folder = _frozen(tmp_path)
+    pe.run(folder, _sender()[0], max_requests=9)
+    pe.blind(folder)
+    ratings = _ratings(folder, {})
+    sheet = pe._read(folder / "blind.json")
+    sheet[0]["translations"][0]["text"] = "改過"
+    pe._write(folder / "blind.json", sheet)
+    with pytest.raises(SystemExit, match="盲評表有變動"):
+        pe.report(folder, [ratings])
+
+
+def test_only_known_text_fields_are_frozen(tmp_path):
+    folder = tmp_path / "eval"
+    pe.freeze(folder, [{**SAMPLES[0], "api_key": "y"}], "chatgpt", 2, seed=1)
+    assert "api_key" not in (folder / "samples.json").read_text(encoding="utf-8")
+    with pytest.raises(SystemExit, match="reference 必須是文字"):
+        pe.freeze(tmp_path / "x", [{**SAMPLES[0], "reference": 1}], "chatgpt", 2, 1)
+
+
+def test_thinking_tokens_are_part_of_the_output(tmp_path):
+    folder = _frozen(tmp_path, size=3)
+    send, _ = _sender()
+
+    def thinking(request, meta):
+        reply = send(request, meta)
+        meta.update(thoughts_tokens=7, prompt_tokens=True)  # 布林不是用量
+        return reply
+
+    pe.run(folder, thinking, max_requests=9)
+    pe.blind(folder)
+    variants = pe.report(folder, [_ratings(folder, {})])["variants"]
+    usage = variants["current"]["usage"]
+    assert (usage["output_tokens"], usage["thinking_tokens_reported"]) == (17, 7)
+    assert usage["input_tokens"] is None
+
+
+def test_line_separators_inside_a_translation_stay_in_one_row(tmp_path):
+    path = tmp_path / "rows.jsonl"
+    rows = [{"text": "甲\u2028乙\u2029丙\x85丁"}, {"text": "戊"}]
+    for row in rows:
+        pe._append(path, row)
+    assert pe._lines(path) == rows
