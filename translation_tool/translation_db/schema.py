@@ -75,6 +75,8 @@ SRC_CUSTOM = 5
 SRC_MANUAL = 6
 SRC_AI_REPAIR = 7
 SRC_CROSS_VERSION = 8  # 沿用其他版本已審核的譯文（獨立一列，不覆寫目標原本的來源）
+# 由模型產生的譯文；未審核時不能當成可信譯文（見 ``TranslationDB.is_untrusted_conflict``）
+AI_SOURCES = (SRC_AI, SRC_AI_REPAIR)
 
 SOURCE_NAMES: dict[int, str] = {
     SRC_AI: "AI 機翻",

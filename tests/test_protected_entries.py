@@ -16,7 +16,12 @@ from translation_tool.translation_db.protected_entries import (
     ProtectedEntryError,
 )
 from translation_tool.translation_db.same_text_review import SameTextApplyItem
-from translation_tool.translation_db.schema import SRC_AI, SRC_JAR_TW, SRC_MANUAL
+from translation_tool.translation_db.schema import (
+    SRC_AI,
+    SRC_AI_REPAIR,
+    SRC_JAR_TW,
+    SRC_MANUAL,
+)
 
 VERSION = "1.21.1"
 
@@ -260,6 +265,33 @@ def test_priority_change_cannot_swap_the_protected_translation(
     assert guarded._q("SELECT value FROM meta WHERE key='priority'") == [
         (",".join(map(str, (*first, SRC_MANUAL))),)
     ]
+
+
+@pytest.mark.parametrize("stored", [SRC_AI, SRC_AI_REPAIR])
+def test_write_back_skips_a_conflicting_protected_translation(tmp_path, mode, stored):
+    """重翻結果不換掉清單條目，也不讓同一批的其他條目寫不進去。"""
+    path = tmp_path / "conflict.db"
+    wrong, source = "加速附近的生物", "Slows nearby mobs"
+    db = TranslationDB(path)
+    db.ingest(VERSION, [ScanItem(KIND_LANG, "m", "k", source, wrong, source=stored)])
+    entry_id = db._conn.execute("SELECT id FROM entry").fetchone()[0]
+    db.close()
+    _list_entries(path, mode, entry_id)
+    db = TranslationDB(path)
+
+    db.write_back(
+        VERSION,
+        [
+            WriteBackItem(KIND_LANG, "m", "k", source, "減慢附近的生物"),
+            WriteBackItem(KIND_LANG, "m", "other", "Iron Gear", "鐵齒輪"),
+        ],
+    )
+
+    assert {row[1]: row[4] for row in db.load_mod("m")} == {
+        "k": wrong,
+        "other": "鐵齒輪",
+    }
+    db.close()
 
 
 def test_other_entries_and_identical_rescans_still_work(db):

@@ -17,7 +17,12 @@ from translation_tool.translation_db.pack_output import (
 )
 from translation_tool.translation_db.pack_sources import scan_pack_sources
 from translation_tool.translation_db.repository import TranslationDB
-from translation_tool.translation_db.schema import KIND_LANG
+from translation_tool.translation_db.schema import (
+    KIND_LANG,
+    SRC_AI,
+    SRC_AI_REPAIR,
+    SRC_JAR_TW,
+)
 
 _VERSION = "1.21.1"
 
@@ -290,6 +295,22 @@ def test_mod_translation_with_broken_format_keeps_the_original_plan(tmp_path: Pa
     )
 
     assert written == {"demo.west": "譯 demo.west"}
+
+
+@pytest.mark.parametrize("source", [SRC_AI, SRC_AI_REPAIR, SRC_JAR_TW])
+def test_conflicting_ai_mod_translation_does_not_replace_the_plan(
+    tmp_path: Path, source: int
+):
+    wrong = "恢復 4 點飢餓值"
+    item = ScanItem(
+        KIND_LANG, "demo", "demo.food", "Restores 8 hunger", wrong, source=source
+    )
+    _report, written, _messages = _export(
+        tmp_path, "pt_br", {"demo.food": "Recupera fome"}, [item], jar_values={}
+    )
+
+    expected = wrong if source == SRC_JAR_TW else "譯 demo.food"
+    assert written == {"demo.food": expected}
 
 
 def test_resource_pack_to_deploy_confirms_the_translation(tmp_path: Path):

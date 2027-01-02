@@ -85,6 +85,20 @@ class ProtectedEntries:
             )
         conn.commit()
 
+    def contains(self, conn: sqlite3.Connection, entry_id: int) -> bool:
+        """條目是否在清單內；非必要的改寫先用它略過，避免整批因為一筆而回復。"""
+        if not self.count:
+            return False
+        table, column = (
+            ("main.protected_entry", "entry_id")
+            if self.in_database
+            else ("temp.protected_entry", "id")
+        )
+        row = conn.execute(
+            f"SELECT 1 FROM {table} WHERE {column}=?", (entry_id,)
+        ).fetchone()
+        return row is not None
+
     def _note(self, entry_id: int) -> None:
         self._blocked = entry_id
 

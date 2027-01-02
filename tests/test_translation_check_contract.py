@@ -12,11 +12,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 FORMAT_CHECK = "translation_issues"
-#: 會檢查數字與方向的函式；後兩個另外排除已審核與非 AI 的譯文
+#: 會檢查數字與方向的函式；後三個另外排除已審核與非 AI 的譯文
 MEANING_CHECKS = {
     "meaning_conflicts",
     "untrusted_conflicts",
     "_is_unconfirmed_conflict",
+    "is_untrusted_conflict",
 }
 _DB = "translation_tool/translation_db/"
 #: 只檢查格式的入口（路徑::函式 -> 理由）
