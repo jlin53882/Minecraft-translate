@@ -42,6 +42,8 @@ _QUEST_KIND = "ftb_quests"  # 只有任務本體的欄位會拆成片段
 _KEY_ID = re.compile(r"\|id:[^|]*$")  # 條目鍵在路徑後面接的任務 ID
 _PATH_TOKEN = re.compile(r"\d+|[^\d.\[\]]+")
 _QUOTED_KEY = re.compile(r'("(?:[^"\\]|\\.)*")\s*:')
+# 寬鬆寫法的鍵（沒有引號或用單引號）：緊接在 { 或 , 之後
+_LOOSE_KEY = re.compile(r"[{,]\s*('?)(\w+)\1\s*:", re.ASCII)
 # 語系鍵：以點分隔的英數片段。沒有點的單字（``Next``）分不出是文字還是鍵，當成文字保守處理
 _TRANSLATION_KEY = re.compile(r"[\w:/-]+(?:\.[\w:/-]+)+", re.ASCII)
 _HOVER_FIELDS = ("hoverEvent", "hover_event")
@@ -92,7 +94,9 @@ def _mentions_component_field(raw: str) -> bool:
                 return True
         except ValueError:
             continue
-    return False
+    return "{" in raw and any(
+        match[2] in _COMPONENT_FIELDS for match in _LOOSE_KEY.finditer(raw)
+    )
 
 
 def looks_like_component(raw: str) -> bool:
@@ -244,7 +248,7 @@ def component_lines(text: str) -> list[tuple[int, str]]:
     FTB Quests 語系檔的說明會混用兩種行，行的位置決定它在換頁標記的哪一邊。
     讀不懂結構的元件以整行原文代表，只有逐字保留才算相同。
     """
-    if '"' not in text or "{" not in text:
+    if "{" not in text:
         return []
     return [
         (index, component_structure(line) or line)

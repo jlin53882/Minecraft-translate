@@ -557,7 +557,7 @@ def _sync_database(
             f"{stats.new_entries:,} 新條目，{len(items):,} 筆待同步",
         )
         return stats
-    stats = db.ingest(options.version, items)
+    stats = db.ingest(options.version, items, stale_origins=result.stale_origins)
     if not result.kubejs_unscanned:
         db.record_source_references(
             options.version, result.references, pack_scope=result.pack_scope

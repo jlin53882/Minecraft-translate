@@ -790,36 +790,42 @@ def test_component_json_texts_are_translated_in_place(pack, db, tmp_path):
     assert value_of("description[0]@json:text") != value_of("description[1]@json:text")
 
 
-@pytest.mark.parametrize("before", ['{"text":"Open"}', "Open"])
-def test_text_that_became_unsupported_does_not_block_the_file(db, tmp_path, before):
-    """更新後讀不懂的元件維持原文；它的舊來源不能讓同檔的其他譯文無法輸出。"""
+@pytest.mark.parametrize("scan_mode", ["full", "incremental"])
+@pytest.mark.parametrize(
+    ("before", "after", "applied"),
+    [
+        ('{"text":"Open"}', '{"text":"Open","extra":[{"translate":"Next"}]}', 1),
+        ("Open", '{"text":"Open","extra":[{"translate":"Next"}]}', 1),
+        ('{"text":"Open","extra":[{"text":" it"}]}', '{"text":"Open"}', 2),
+    ],
+    ids=["component-unsupported", "text-unsupported", "fragment-removed"],
+)
+def test_old_fragments_do_not_block_the_updated_file(
+    db, tmp_path, scan_mode, before, after, applied
+):
+    """更新後讀不懂的元件維持原文；舊片段的來源不能讓同檔的其他譯文無法輸出。"""
     root = tmp_path / "pack"
     chapter = root / "config/ftbquests/quests/chapters/one.snbt"
     chapter.parent.mkdir(parents=True)
-    after = '{"text":"Open","extra":[{"translate":"Next"}]}'
 
-    def update(description: str) -> None:
+    def write(description: str) -> None:
         text = json.dumps(description)
         chapter.write_text(
             f'{{id:"one",title:"Quest one",description:[{text}]}}', encoding="utf-8"
         )
-        result = scan_pack_sources(root, VERSION)
-        db.ingest(VERSION, result.items, stale_origins=result.stale_origins)
 
-    update(before)
-    for (entry_id,) in db._conn.execute("SELECT id FROM entry").fetchall():
-        db.save_manual(entry_id, f"譯文{entry_id}", propagate=False)
-    update(after)
+    write(before)
+    _translate_all(db, root)
+    write(after)
 
-    report = export_pack_overlay(
-        db, root, VERSION, tmp_path / "out", allow_partial=True
-    )
+    options = _options(tmp_path, scan_mode=scan_mode)
+    output = run_pack_pipeline(db, root, options, pack_root=root).output
 
-    assert report.entries_applied == 1 and not report.skipped_groups
-    (output,) = Path(report.output_root).rglob("one.snbt")
-    data = snbt.load(output.open(encoding="utf-8"))
+    assert output.entries_applied == applied and not output.skipped_groups
+    (path,) = Path(output.output_root).rglob("one.snbt")
+    data = snbt.load(path.open(encoding="utf-8"))
     assert str(data["title"]).startswith("譯文")
-    assert str(data["description"][0]) == after
+    assert (str(data["description"][0]) == after) is (applied == 1)
 
 
 def test_only_one_translated_fragment_is_written(db, tmp_path):

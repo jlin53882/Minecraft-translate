@@ -106,11 +106,30 @@ def test_unsafe_input_is_refused(raw):
         '{"color":"gold","bold":true',
         '{"\\u0074ext":"Hi"',
         '{"text":"a","extra":[' * 1500 + '"z"' + "]}" * 1500,
+        '{text:"Open",clickEvent:{action:"change_page",value:"1A"}}',
+        "{'insertion':'x', 'text':'Open'}",
     ],
-    ids=["broken", "score", "style", "escaped-key", "too-deep"],
+    ids=["broken", "score", "style", "escaped-key", "too-deep", "bare", "single"],
 )
 def test_a_component_that_cannot_be_read_is_not_plain_text(raw):
     assert looks_like_component(raw)
+    # 語系檔裡的這種行只有逐字保留才算相同
+    source = f"Intro\n{raw}"
+    assert format_flag_statuses(source, "說明\n開啟", kind="ftb_quest_lang") == {
+        "mismatch"
+    }
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "[Tip] Red, bold: both work",
+        "{@pagebreak}",
+        "{image:demo:a.png width:9 fit:true}",
+    ],
+)
+def test_ordinary_lines_are_not_components(raw):
+    assert not looks_like_component(raw)
 
 
 @pytest.mark.parametrize(
