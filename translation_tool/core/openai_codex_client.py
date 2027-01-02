@@ -265,6 +265,34 @@ def _output_guard_limit(output_guard_tokens: int | None) -> float | None:
     return output_guard_tokens * OUTPUT_GUARD_MARGIN
 
 
+_FINAL_EVENTS = ("response.completed", "response.incomplete", "response.failed")
+
+
+def _record_usage(final_response: Any, meta_out: dict | None) -> None:
+    """記下最終事件回報的用量與實際模型；拒答或輸出不完整時同樣計費，也要記。"""
+    if meta_out is None or not isinstance(final_response, dict):
+        return
+    usage = final_response.get("usage") or {}
+    if not isinstance(usage, dict):
+        usage = {}
+    output_details = usage.get("output_tokens_details") or {}
+    if not isinstance(output_details, dict):
+        output_details = {}
+    output_tokens = usage.get("output_tokens")
+    reasoning_tokens = output_details.get("reasoning_tokens")
+    candidate_tokens = output_tokens
+    if isinstance(output_tokens, int) and isinstance(reasoning_tokens, int):
+        candidate_tokens = max(0, output_tokens - reasoning_tokens)
+    reported = {
+        "prompt_tokens": usage.get("input_tokens"),
+        "candidates_tokens": candidate_tokens,
+        "thoughts_tokens": reasoning_tokens,
+        "total_tokens": usage.get("total_tokens"),
+        "model_reported": final_response.get("model"),
+    }
+    meta_out.update({k: v for k, v in reported.items() if v is not None})
+
+
 def _consume_stream(
     response: requests.Response,
     meta_out: dict | None,
@@ -290,6 +318,8 @@ def _consume_stream(
         if payload is None:
             return
         event_type = str(payload.get("type") or "")
+        if event_type in _FINAL_EVENTS:
+            _record_usage(payload.get("response"), meta_out)
         if event_type == "response.output_text.delta":
             delta = payload.get("delta")
             if isinstance(delta, str):
@@ -393,26 +423,7 @@ def _consume_stream(
     if not completed:
         raise ChatGPTAPIError("stream_incomplete")
     if meta_out is not None:
-        usage = completed_response.get("usage") or {}
-        if not isinstance(usage, dict):
-            usage = {}
-        output_details = usage.get("output_tokens_details") or {}
-        if not isinstance(output_details, dict):
-            output_details = {}
-        output_tokens = usage.get("output_tokens")
-        reasoning_tokens = output_details.get("reasoning_tokens")
-        candidate_tokens = output_tokens
-        if isinstance(output_tokens, int) and isinstance(reasoning_tokens, int):
-            candidate_tokens = max(0, output_tokens - reasoning_tokens)
-        meta_out.update(
-            {
-                "finish_reason": "STOP",
-                "prompt_tokens": usage.get("input_tokens"),
-                "candidates_tokens": candidate_tokens,
-                "thoughts_tokens": reasoning_tokens,
-                "total_tokens": usage.get("total_tokens"),
-            }
-        )
+        meta_out["finish_reason"] = "STOP"
         response_tier = completed_response.get("service_tier")
         if isinstance(response_tier, str) and response_tier:
             meta_out["service_tier"] = response_tier

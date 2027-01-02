@@ -292,6 +292,7 @@ def extract_response_meta(result: dict) -> dict:
     - prompt_tokens / candidates_tokens / thoughts_tokens / total_tokens：
       ``usageMetadata`` 對應欄位。思考 token（thoughtsTokenCount）也會計入輸出額度，
       但不一定包含在 candidatesTokenCount 內，所以分開保留。
+    - model_reported：供應商回報的實際模型版本（``modelVersion``）。
     缺少的欄位為 None（呼叫端不可假設一定存在）。
     """
     candidates = result.get("candidates") or [{}]
@@ -303,6 +304,7 @@ def extract_response_meta(result: dict) -> dict:
         "candidates_tokens": usage.get("candidatesTokenCount"),
         "thoughts_tokens": usage.get("thoughtsTokenCount"),
         "total_tokens": usage.get("totalTokenCount"),
+        "model_reported": result.get("modelVersion"),
     }
 
 

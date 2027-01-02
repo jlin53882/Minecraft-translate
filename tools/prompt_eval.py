@@ -44,7 +44,10 @@ from translation_tool.core.lm_format_policy import (
     with_fragment_edges,
 )
 from translation_tool.core.lm_format_retry import quality_issues
-from translation_tool.core.lm_translator_main import _parse_batch_reply
+from translation_tool.core.lm_translator_main import (
+    _is_truncated_response,
+    _parse_batch_reply,
+)
 from translation_tool.core.meaning_conflicts import can_compare, meaning_conflicts
 from translation_tool.core.official_locale import terminology_issues
 from translation_tool.core.provider_prompts import (
@@ -59,7 +62,11 @@ from translation_tool.utils.config_manager import (
     get_models_config,
     load_config,
 )
-from translation_tool.utils.config_schema import SETTINGS_BY_PATH, get_default
+from translation_tool.utils.config_schema import (
+    LEGACY_API_KEY_PLACEHOLDERS,
+    SETTINGS_BY_PATH,
+    get_default,
+)
 from translation_tool.utils.redaction import redact_secrets, redact_text
 
 VARIANTS = ("current", "dedicated")
@@ -123,7 +130,7 @@ def _append(path: Path, value: dict[str, Any]) -> None:
 
 @contextmanager
 def _only_runner(folder: Path) -> Iterator[None]:
-    """同一個工作夾一次只能有一個 ``run``，否則兩邊都會以為額度還沒用。"""
+    """同一個工作夾一次只能有一個指令：避免重複計次，或統計到一半資料又變了。"""
     with (folder / "run.lock").open("a+b") as handle:
         try:
             if os.name == "nt":
@@ -136,7 +143,7 @@ def _only_runner(folder: Path) -> Iterator[None]:
 
                 fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
-            raise SystemExit("這個工作夾已經有另一個 run 在執行") from None
+            raise SystemExit("這個工作夾正由另一個指令使用") from None
         try:
             yield
         finally:
@@ -187,6 +194,9 @@ def _check_samples(samples: list[dict[str, Any]]) -> None:
         for name in _OPTIONAL:
             if not isinstance(sample.get(name, ""), str):
                 raise SystemExit(f"第 {number} 題的 {name} 必須是文字")
+        for name in (*_REQUIRED, *_OPTIONAL):
+            if redact_secrets(sample.get(name, "")) != sample.get(name, ""):
+                raise SystemExit(f"第 {number} 題的 {name} 含有金鑰，請先移除")
         if sample["kind"] not in _KINDS:
             raise SystemExit(f"第 {number} 題的 kind 必須是 {'、'.join(_KINDS)}")
     if len({sample["id"] for sample in samples}) != len(samples):
@@ -285,6 +295,8 @@ def _parse_reply(
     """用產品的解析方式取出各 id 的譯文；題號對不上或全部空白時整批不採用。"""
     if not isinstance(raw, str):
         return {}, "回覆不是文字"
+    if _is_truncated_response(raw):
+        return {}, "回覆不是完整的 JSON"
     parsed, problem = _parse_batch_reply(raw, False)
     if problem:
         return {}, problem
@@ -323,7 +335,8 @@ def _run(folder: Path, send: Sender, max_requests: int) -> None:
         try:
             raw, failed = send(request, meta), False
         except (RuntimeError, OSError, ValueError, TypeError) as exc:
-            values, problem, failed = {}, redact_text(str(exc))[:300], True
+            values, failed = {}, True
+            problem = f"{type(exc).__name__}：{redact_text(str(exc))[:300]}"
         else:
             values, problem = _parse_reply(raw, request["payload"])
             problem = redact_text(problem)[:300]
@@ -338,7 +351,8 @@ def _run(folder: Path, send: Sender, max_requests: int) -> None:
                 "problem": problem,
                 "seconds": round(time.monotonic() - started, 2),
                 "usage": {name: _count(meta.get(name)) for name in _USAGE_FIELDS},
-                "model": redact_secrets(meta.get("model_requested") or ""),
+                "model_requested": redact_secrets(meta.get("model_requested") or ""),
+                "model_reported": redact_secrets(meta.get("model_reported") or ""),
             },
         )
         print(request["id"], problem or "完成")
@@ -417,10 +431,18 @@ def live_sender(config: dict[str, Any], provider: str) -> Sender:
         model = next((name for name, item in models.items() if item["enabled"]), "")
     if not model:
         raise SystemExit("設定檔沒有選擇模型")
-    keys = lm_cfg.get("keys")
-    keys = [k for k in keys if str(k).strip()] if isinstance(keys, list) else []
+    keys = lm_cfg.get("keys") if isinstance(lm_cfg.get("keys"), list) else []
+    keys = [k.strip() for k in keys or [] if isinstance(k, str)]
+    keys = [k for k in keys if k and k not in LEGACY_API_KEY_PLACEHOLDERS]
     if provider == "gemini" and not keys:
         raise SystemExit("設定檔沒有 Gemini 金鑰")
+    try:
+        temperature = float(lm_cfg.get("temperature", 0.3))
+        lm_api_client._request_timeout(lm_cfg)
+    except (TypeError, ValueError, AttributeError):
+        raise SystemExit(
+            "設定檔的 temperature 或 rate_limit.timeout 不是數字"
+        ) from None
     profile_id = lm_cfg.get("chatgpt_model_profile_id")
     if provider == "chatgpt":
         try:  # 開始記帳之前先確認登入；快過期的登入在這裡更新，不占請求次數
@@ -440,8 +462,8 @@ def live_sender(config: dict[str, Any], provider: str) -> Sender:
                 model_name=model,
                 system_prompt=request["system"],
                 payload=request["payload"],
-                api_key=str(keys[0]) if provider == "gemini" else "",
-                temperature=float(lm_cfg.get("temperature", 0.3)),
+                api_key=keys[0] if provider == "gemini" else "",
+                temperature=temperature,
                 max_output_tokens=lm_cfg.get("max_output_tokens"),
                 meta_out=meta,
                 reasoning_effort=effort,
@@ -514,6 +536,11 @@ def _blind_sheet(folder: Path, key: dict[str, dict[str, Any]]) -> list[dict[str,
 
 def blind(folder: Path) -> int:
     """產生盲評表與對照表。"""
+    with _only_runner(folder):
+        return _blind(folder)
+
+
+def _blind(folder: Path) -> int:
     frozen = _check_frozen(folder)
     key = _blind_key(frozen, _outputs(folder, frozen))
     _write(folder / "blind.json", _blind_sheet(folder, key))
@@ -572,7 +599,12 @@ def _usage(folder: Path, frozen: dict[str, Any], variant: str) -> dict[str, Any]
     sent = [row["id"] for row in ledger if row.get("id") in requests]
     rows = [row for row in results if row["id"] in requests]
     usage: dict[str, Any] = {
-        "models": sorted({row["model"] for row in rows if row["model"]}),
+        **{
+            f"models_{kind}": sorted(
+                {row[f"model_{kind}"] for row in rows if row[f"model_{kind}"]}
+            )
+            for kind in ("requested", "reported")
+        },
         "attempts": len(sent),
         "failed_attempts": len(sent) - sum(not row["problem"] for row in rows),
         "system_tokens_estimated_sent": sum(requests[name] for name in sent),
@@ -589,17 +621,13 @@ def _usage(folder: Path, frozen: dict[str, Any], variant: str) -> dict[str, Any]
         ("candidates_tokens", "output_tokens"),
     ):
         values = [row["usage"][name] for row in rows]
-        if label == "output_tokens":
-            values = [
-                None
-                if value is None
-                else value + (row["usage"]["thoughts_tokens"] or 0)
-                for value, row in zip(values, rows, strict=True)
-            ]
         known = [value for value in values if value is not None]
         missing = len(sent) - len(known)
-        usage[label] = sum(known) if sent and not missing else None
-        usage[f"{label}_reported"] = sum(known)
+        total = sum(known)
+        if label == "output_tokens":
+            total += usage["thinking_tokens_reported"]
+        usage[label] = total if sent and not missing else None
+        usage[f"{label}_reported"] = total
         usage[f"{label}_missing_attempts"] = missing
     seconds = sorted(row["seconds"] for row in rows if not row["problem"])
     usage["seconds_p50"] = statistics.median(seconds) if seconds else None
@@ -648,6 +676,11 @@ def _summarize(
 
 def report(folder: Path, ratings: list[dict[str, dict[str, Any]]]) -> dict[str, Any]:
     """合併各評審的評分；兩種提示詞都有有效譯文的題目才列入成對比較。"""
+    with _only_runner(folder):
+        return _report(folder, ratings)
+
+
+def _report(folder: Path, ratings: list[dict[str, dict[str, Any]]]) -> dict[str, Any]:
     frozen = _check_frozen(folder)
     samples = {sample["id"]: sample for sample in _read(folder / "samples.json")}
     outputs = _outputs(folder, frozen)

@@ -263,6 +263,7 @@ def test_meta_out_receives_finish_reason_and_usage(post):
         "prompt_tokens": 1200,
         "candidates_tokens": 32000,
         "thoughts_tokens": 700,
+        "model_reported": None,
         "total_tokens": 33900,
     }
 

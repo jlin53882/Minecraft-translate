@@ -614,9 +614,8 @@ def can_compare(source: str, translated: str) -> bool:
         for said, unless, _correct, _opposite in _OPPOSITES
     ):
         return True
-    return (
-        bool(_numbers(clean_source) and _numbers(clean_target))
-        and _NOT_COMPARABLE.search(clean_source) is None
+    return _NOT_COMPARABLE.search(clean_source) is None and all(
+        _numbers(text) or _RANGE.search(text) for text in (clean_source, clean_target)
     )
 
 

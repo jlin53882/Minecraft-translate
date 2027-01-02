@@ -154,6 +154,7 @@ def test_missing_answers_are_not_counted_as_passed(tmp_path):
     [
         ("not json", "not JSON"),
         (None, "不是文字"),
+        ('{"items": [{"id": "0", "value": "x"}]} {', "完整的 JSON"),
         ('{"items": [{"id": "0", "value": " "}]}', "全部空白"),
         ('{"items": [{"id": "9", "value": "x"}]}', "題號"),
         ('{"items": [{"id": "0"}]}', "exactly id and value"),
@@ -173,6 +174,8 @@ def test_reversal_is_untested_when_nothing_can_be_checked():
     assert pe.reversal_check("Copper Sieve", "銅篩") == "未測"
     assert pe.reversal_check("Heals 8 hearts", "恢復 8 顆心") == []
     assert pe.reversal_check("Heals 8 hearts", "恢復 4 顆心")
+    assert pe.reversal_check("Drops 3-5 gems", "掉落 3～5 顆寶石") == []
+    assert pe.reversal_check("Drops 3-5 gems", "掉落 3～8 顆寶石")
     # 格式碼與佔位符裡的數字不是內容，譯文沒寫數字時也沒有比對
     for source, text in (
         ("§6Gold", "§6黃金"),
@@ -194,6 +197,8 @@ def test_live_request_uses_the_configured_model(
     monkeypatch, provider, variant, model, effort
 ):
     sent = {}
+    client = pe.openai_codex_client
+    monkeypatch.setattr(client, "get_chatgpt_access_token", lambda **_: "token")
     monkeypatch.setattr(pe.lm_api_client, "NETWORK_RETRY_ATTEMPTS", 3)
     monkeypatch.setattr(
         pe.lm_api_client,
@@ -204,7 +209,7 @@ def test_live_request_uses_the_configured_model(
     )
     config = {
         "lm_translator": {
-            "keys": ["demo"],
+            "keys": [None, " demo "],
             "models": {"gemini-3.1-flash-lite": {"enabled": True}},
             "chatgpt_model": "gpt-demo",
             "chatgpt_model_settings": {"gpt-demo": {"reasoning_effort": "medium"}},
@@ -215,6 +220,7 @@ def test_live_request_uses_the_configured_model(
     send({"variant": variant, "system": "s", "payload": {"items": []}}, {})
 
     assert (sent["model_name"], sent["reasoning_effort"]) == (model, effort)
+    assert sent["api_key"] == ("demo" if provider == "gemini" else "")
     # 送出時關閉自動重送，送完還原，不影響同程序的其他請求
     assert (sent["tries"], pe.lm_api_client.NETWORK_RETRY_ATTEMPTS) == (1, 3)
 
@@ -224,7 +230,7 @@ def test_a_second_run_in_the_same_folder_is_refused(tmp_path):
     inner = []
 
     def send(request, meta):
-        with pytest.raises(SystemExit, match="另一個 run"):
+        with pytest.raises(SystemExit, match="另一個指令"):
             pe.run(folder, lambda *_: inner.append(1), max_requests=9)
         return "{}"
 
@@ -310,8 +316,13 @@ def test_an_unusable_config_is_refused_before_sending(tmp_path, content):
 def test_a_missing_key_or_login_is_refused_before_sending(monkeypatch):
     models = {"gemini-3.1-flash-lite": {"enabled": True}}
     config = {"lm_translator": {"models": models, "chatgpt_model": "gpt-demo"}}
-    with pytest.raises(SystemExit, match="金鑰"):
-        pe.live_sender(config, "gemini")
+    for keys in ([], [None, " "], [next(iter(pe.LEGACY_API_KEY_PLACEHOLDERS))]):
+        config["lm_translator"]["keys"] = keys
+        with pytest.raises(SystemExit, match="金鑰"):
+            pe.live_sender(config, "gemini")
+    bad = {"lm_translator": {**config["lm_translator"], "temperature": None}}
+    with pytest.raises(SystemExit, match="temperature"):
+        pe.live_sender(bad, "chatgpt")
 
     def signed_out(**_):
         raise RuntimeError("尚未登入")
@@ -511,6 +522,10 @@ def test_only_known_text_fields_are_frozen(tmp_path):
     assert "api_key" not in (folder / "samples.json").read_text(encoding="utf-8")
     with pytest.raises(SystemExit, match="reference 必須是文字"):
         pe.freeze(tmp_path / "x", [{**SAMPLES[0], "reference": 1}], "chatgpt", 2, 1)
+    leaked = {**SAMPLES[0], "answer": "AIza" + "x" * 30}
+    with pytest.raises(SystemExit, match="answer 含有金鑰") as caught:
+        pe.freeze(tmp_path / "x", [leaked], "chatgpt", 2, 1)
+    assert "AIza" not in str(caught.value) and not (tmp_path / "x").exists()
 
 
 def test_thinking_tokens_are_part_of_the_output(tmp_path):
@@ -536,3 +551,39 @@ def test_line_separators_inside_a_translation_stay_in_one_row(tmp_path):
     for row in rows:
         pe._append(path, row)
     assert pe._lines(path) == rows
+
+
+def test_a_failure_without_a_message_is_still_a_failure(tmp_path, capsys):
+    folder = _frozen(tmp_path)
+
+    def timeout(request, meta):
+        raise requests.exceptions.ReadTimeout
+
+    pe.run(folder, timeout, max_requests=1)
+    assert "ReadTimeout" in capsys.readouterr().out
+    send, calls = _sender()
+    pe.run(folder, send, max_requests=2)
+    assert calls == [pe._lines(folder / "ledger.jsonl")[0]["id"]]
+
+
+def test_usage_reported_with_a_failed_reply_is_kept(tmp_path):
+    folder = _frozen(tmp_path, size=3)
+
+    def refused(request, meta):
+        meta.update(prompt_tokens=100, thoughts_tokens=7, model_reported="demo-001")
+        raise RuntimeError("refusal")
+
+    pe.run(folder, refused, max_requests=1)
+    pe.blind(folder)
+    variants = pe.report(folder, [_ratings(folder, {})])["variants"]
+    usage = next(v["usage"] for v in variants.values() if v["usage"]["attempts"])
+    assert (usage["input_tokens_reported"], usage["output_tokens_reported"]) == (100, 7)
+    assert usage["output_tokens"] is None and usage["models_reported"] == ["demo-001"]
+
+
+def test_report_waits_for_a_running_command(tmp_path):
+    folder = _frozen(tmp_path)
+    with pe._only_runner(folder):
+        for command in (lambda: pe.blind(folder), lambda: pe.report(folder, [])):
+            with pytest.raises(SystemExit, match="另一個指令"):
+                command()
