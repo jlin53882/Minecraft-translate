@@ -336,6 +336,25 @@ def test_old_output_is_reported_when_every_translation_is_rejected(tmp_path, db)
     assert "assets/demo/guide/_zh_tw/a.md" in names
 
 
+@pytest.mark.parametrize("backwards", [False, True])
+def test_results_do_not_depend_on_the_order_files_are_listed(
+    tmp_path, db, monkeypatch, backwards
+):
+    """Linux 列出檔案的順序不固定；同一份來源每次的清單順序都要一樣。"""
+    _guides, _options, run = _stale_setup(tmp_path, db)
+    src = tmp_path / "in"
+    run()
+    _reject(db)
+    listed = sorted(md_pipeline._guide_files(src), reverse=backwards)
+    monkeypatch.setattr(md_pipeline, "_guide_files", lambda _root: iter(listed))
+
+    scan = scan_md_sources(src)
+    paths = [source.out_rel for source in scan.files]
+    assert paths == sorted(paths, key=str.casefold)
+    stale = run().as_dict()["stale_paths"]
+    assert [Path(path).name for path in stale] == ["a.md", "b.md"]
+
+
 def test_old_output_list_follows_each_publish(tmp_path, db):
     guides, options, run = _stale_setup(tmp_path, db)
     out = Path(options.output_root)

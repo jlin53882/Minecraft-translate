@@ -303,7 +303,10 @@ def scan_md_sources(
         if result.files_seen % 200 == 0:
             _raise_if_cancelled(session)
 
-    for members in by_key.values():
+    # 檔案系統列出檔案的順序不固定（Linux 尤其如此）；照路徑排，清單與訊息每次才會一樣
+    for _key, members in sorted(by_key.items()):
+        for files in members.values():
+            files.sort()
         _scan_group(root, members, paths, read_zh_cn, convert, result)
     return result
 
