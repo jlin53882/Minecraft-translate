@@ -34,6 +34,7 @@
 - [`developer-guide/smart-review-history-storage.md`](developer-guide/smart-review-history-storage.md)：智慧校對歷史 JSON 的檔案格式、sidecar、schema 版本與 migration、檢查／修復／備份／清理工具與保留策略。
 - [`developer-guide/smart-review-long-term-maintainability.md`](developer-guide/smart-review-long-term-maintainability.md)：Smart Review 的長期維護 backlog、風險邊界與分階段演進建議。
 - [`developer-guide/lm-token-budget.md`](developer-guide/lm-token-budget.md)：翻譯批次的 token 預算、估算器、切批演算法與校正限制。
+- [`developer-guide/prompt-eval.md`](developer-guide/prompt-eval.md)：比較現行與專用提示詞的翻譯品質（凍結、限次送出、盲評、統計）。
 - [`developer-guide/operation-lifecycle.md`](developer-guide/operation-lifecycle.md)、[`developer-guide/worker-thread-audit.md`](developer-guide/worker-thread-audit.md)：長任務、取消、關閉與 worker/UI 邊界。
 - [`developer-guide/replace-rules.md`](developer-guide/replace-rules.md)：預設 `replace_rules.json` 的套用語意、維護規則與審查工具。
 - [`developer-guide/minecraft-format.md`](developer-guide/minecraft-format.md)：`§`／`&` 格式碼解析、reset 政策、阻擋問題與需人工確認的分界。

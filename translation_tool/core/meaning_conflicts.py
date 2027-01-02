@@ -606,6 +606,19 @@ def _opposite_direction(source: str, target: str) -> str | None:
     return None
 
 
+def can_compare(source: str, translated: str) -> bool:
+    """這一對原文與譯文有沒有內容可以檢查；沒有時 ``meaning_conflicts`` 的空清單不代表通過。"""
+    clean_source, clean_target = _strip_noise(source), _strip_noise(translated)
+    if any(
+        said.search(clean_source) and not unless.search(clean_source)
+        for said, unless, _correct, _opposite in _OPPOSITES
+    ):
+        return True
+    return _NOT_COMPARABLE.search(clean_source) is None and all(
+        _numbers(text) or _RANGE.search(text) for text in (clean_source, clean_target)
+    )
+
+
 def meaning_conflicts(source: str, translated: str) -> list[str]:
     """譯文與英文原文有把握的數字、單位或方向衝突；沒有則回傳空清單。"""
     if not source or not translated or source == translated:
