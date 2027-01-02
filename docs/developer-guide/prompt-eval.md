@@ -9,7 +9,7 @@
   "source": "Lead", "answer": "拴繩", "reference": "鉛"}]
 ```
 
-`id`、`group`、`type`、`kind`、`key`、`source` 必須是有內容的文字；`answer` 與 `reference` 可省略。有寫就必須是文字。盲評表只會出現 `reference` 以外的這些欄位；題目檔另外附的欄位不保存，也不會交給評審。任何欄位含有可辨識的金鑰時拒絕凍結。
+`id`、`group`、`type`、`kind`、`key`、`source` 必須是有內容的文字；`answer` 與 `reference` 可省略。有寫就必須是文字。盲評表只會出現 `reference` 以外的這些欄位；題目檔另外附的欄位不保存，也不會交給評審。任何欄位含有可辨識的金鑰時拒絕凍結；只認得固定格式的金鑰，不能取代自己檢查題目。
 
 ## 流程
 
@@ -35,6 +35,7 @@ python -m tools.prompt_eval report D:/eval/r1 甲.json 乙.json
 - 沒有送出的題目列在 `untested`；有送出但中斷、格式錯誤或譯文空白的列在 `unanswered`，不算通過。兩種提示詞都有譯文的題目才列入 `paired`。
 - `after_product_retry` 固定是「未測」：評的是第一次回覆，不含產品的品質重送。
 - `requests_attempted` 是帳本的次數，也就是扣掉的額度；連線前就失敗的那一次也算在內，所以可能比供應商實際收到的多。
+- 評測使用產品的預設提示詞與全域輸出上限，不套用你自訂的提示詞或個別模型的輸出上限。
 - 用量包含失敗與重跑的每一次送出。`output_tokens` 含思考用量，`thinking_tokens_reported` 是其中的思考部分；`models_requested` 是設定要求的模型，`models_reported` 是供應商回報的實際版本，沒有回報時是空的。任何一次沒有回報，`input_tokens`、`output_tokens` 就是空值，`*_reported` 是有回報的部分，`*_missing_attempts` 是沒有回報的次數。`system_tokens_estimated_sent`、`system_tokens_estimated_unsent` 是系統提示詞的估計值，分開列出已送出與未送出。
 
 工作夾含有模組原文與模型回覆，請放在專案資料夾外，不要提交到 Git。看過結果的題目只能當回歸題，調整提示詞之後要換新的題目驗收。

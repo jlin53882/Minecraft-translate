@@ -352,13 +352,14 @@ def test_keys_never_reach_the_screen_or_the_files(tmp_path, monkeypatch, capsys)
     twice = [{"id": secret, "value": "a"}] * 2
     leaks = [
         json.dumps({"items": twice}),
-        json.dumps({"items": [{"id": "0", "value": secret}]}),
+        json.dumps({"items": [{"id": "0", "value": secret + " &6AIza" + "x" * 35}]}),
     ]
     pe.run(folder, lambda *_: leaks[0], max_requests=1)
     pe.run(folder, lambda *_: leaks[1], max_requests=4)
     written = "".join(p.read_text(encoding="utf-8") for p in folder.glob("*.jsonl"))
     shown = capsys.readouterr()
     assert secret not in written + shown.out + shown.err
+    assert "AIza" not in written
 
 
 def test_the_blind_sheet_only_has_public_fields(tmp_path):
@@ -527,7 +528,7 @@ def test_only_known_text_fields_are_frozen(tmp_path):
     assert "api_key" not in (folder / "samples.json").read_text(encoding="utf-8")
     with pytest.raises(SystemExit, match="reference 必須是文字"):
         pe.freeze(tmp_path / "x", [{**SAMPLES[0], "reference": 1}], "chatgpt", 2, 1)
-    for text in ("AIza" + "x" * 30, f"金鑰AIza{'x' * 30}已設定"):
+    for text in ("AIza" + "x" * 30, f"§a金鑰§aAIza{'x' * 30}已設定"):
         with pytest.raises(SystemExit, match="answer 含有金鑰") as caught:
             pe.freeze(tmp_path / "x", [{**SAMPLES[0], "answer": text}], "chatgpt", 2, 1)
         assert "AIza" not in str(caught.value) and not (tmp_path / "x").exists()

@@ -270,6 +270,7 @@ _USAGE_FIELDS = (
     "candidates_tokens",
     "thoughts_tokens",
     "total_tokens",
+    "model_reported",
 )
 _FINAL_EVENTS = ("response.completed", "response.incomplete", "response.failed")
 

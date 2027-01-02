@@ -423,7 +423,7 @@ def _load_live_config(path: Path) -> dict[str, Any]:
 
 
 def live_sender(config: dict[str, Any], provider: str) -> Sender:
-    """用設定檔裡的登入或金鑰送出請求；每次只連線一次，讓帳本次數等於實際次數。"""
+    """用設定檔裡的登入或金鑰送出請求；每次最多一個 HTTP 請求，不會超過帳本次數。"""
     lm_cfg = {
         **config.get("lm_translator", {}),
         "provider": provider,

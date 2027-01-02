@@ -89,7 +89,53 @@ def test_direct_save_failure_redacts_a_configured_custom_key(
 
 
 @pytest.mark.parametrize(
-    "secret", ["AIza" + "Q" * 33, "Bearer abc.def", "access_token=" + "q" * 20]
+    "before",
+    [
+        "金鑰",
+        "§a",
+        "&6",
+        r"\n",
+        "%s",
+        "%1$s",
+        "%.2f",
+        r"\u00a7a",
+        "#FF5555",
+        "{0}",
+        " ",
+    ],
 )
-def test_keys_next_to_chinese_text_are_redacted(secret):
-    assert secret not in redact_secrets(f"金鑰{secret} 已設定")
+@pytest.mark.parametrize(
+    "secret",
+    [
+        "AIza" + "x" * 35,
+        "AQ." + "b" * 40,
+        "sk-" + "a1" * 12,
+        "eyJhbGciOi.eyJzdWIiOi.c2lnbmF0dXJl",
+        "Bearer abc.def",
+        "access_token=" + "q" * 20,
+        '"Authorization": "Basic dXNlcjpwYXNz"',
+        r"\"Authorization\": \"Basic dXNlcjpwYXNz\"",
+        r"\"refresh_token\": \"" + "q" * 20,
+    ],
+    ids=[
+        "google",
+        "google-aq",
+        "sk",
+        "jwt",
+        "bearer",
+        "oauth",
+        "basic-json",
+        "basic-text",
+        "oauth-text",
+    ],
+)
+def test_keys_next_to_game_text_are_redacted(before, secret):
+    redacted = redact_secrets(f"{before}{secret}，已設定")
+    assert secret not in redacted and "[REDACTED]" in redacted
+
+
+@pytest.mark.parametrize(
+    "text", ["FAQ.html", "&aRisk-assessment", "§6Basic setup", "task-sk-x"]
+)
+def test_game_text_is_not_mistaken_for_a_key(text):
+    assert redact_secrets(text) == text
