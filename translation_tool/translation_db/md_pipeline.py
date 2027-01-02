@@ -122,12 +122,15 @@ class MdScanResult:
     files_seen: int = 0
     zh_cn_used_files: int = 0
     zh_tw_used_files: int = 0
+    blocking_issues: int = 0  # 另外計數：issues 有筆數上限，衝突可能沒被列出來
 
     @property
     def mod_ids(self) -> tuple[str, ...]:
         return tuple(sorted({item.mod_id for item in self.items if item.mod_id}))
 
     def issue(self, rel: str, reason: str, detail: str = "") -> None:
+        if reason in _BLOCKING_ISSUES:
+            self.blocking_issues += 1
         if len(self.issues) < _MAX_ISSUES:
             self.issues.append({"path": rel, "reason": reason, "detail": detail})
 
@@ -149,6 +152,10 @@ class MdOutputReport:
     # 這次沒有產生、但輸出資料夾裡還留著的舊檔（鍵是 ``output_key``）
     stale: dict[str, dict[str, str]] = field(default_factory=dict)
 
+    def stale_issues(self) -> list[dict[str, str]]:
+        """照路徑排序：處理順序跟著檔案系統走，Linux 上每次可能不同。"""
+        return [self.stale[key] for key in sorted(self.stale)]
+
 
 @dataclass
 class MdPipelineReport:
@@ -168,7 +175,7 @@ class MdPipelineReport:
         return [
             *self.scan.issues,
             *self.output.issues,
-            *self.output.stale.values(),
+            *self.output.stale_issues(),
         ]
 
     @property
@@ -199,7 +206,7 @@ class MdPipelineReport:
             "blocks_rejected": out.blocks_rejected if out else 0,
             "skipped_manual_edit": out.skipped_manual_edit if out else 0,
             "stale_files": len(out.stale) if out else 0,
-            "stale_paths": [i["path"] for i in out.stale.values()][:_MAX_ISSUES]
+            "stale_paths": [i["path"] for i in out.stale_issues()][:_MAX_ISSUES]
             if out
             else [],
             "issues": self.issues[:_MAX_ISSUES],
@@ -717,11 +724,10 @@ def run_md_pipeline(
     _set_progress(session, 0.65)
 
     if options.translate_missing and db is not None:
-        blocking = [i for i in scan.issues if i["reason"] in _BLOCKING_ISSUES]
         phase = time.perf_counter()
-        if blocking:
+        if scan.blocking_issues:
             log_warning(
-                f"[Markdown 流水線] 來源有 {len(blocking)} 項阻擋性問題，跳過 LM 翻譯"
+                f"[Markdown 流水線] 來源有 {scan.blocking_issues} 項阻擋性問題，跳過 LM 翻譯"
             )
             report.translation = {
                 "status": "SKIPPED",

@@ -336,6 +336,50 @@ def test_old_output_is_reported_when_every_translation_is_rejected(tmp_path, db)
     assert "assets/demo/guide/_zh_tw/a.md" in names
 
 
+@pytest.mark.parametrize("backwards", [False, True])
+def test_old_file_list_does_not_depend_on_the_order_files_are_listed(
+    tmp_path, db, monkeypatch, backwards
+):
+    """Linux 列出檔案的順序不固定；舊檔清單每次的順序都要一樣。"""
+    _guides, _options, run = _stale_setup(tmp_path, db)
+    run()
+    _reject(db)
+    listed = sorted(md_pipeline._guide_files(tmp_path / "in"), reverse=backwards)
+    monkeypatch.setattr(md_pipeline, "_guide_files", lambda _root: iter(listed))
+
+    summary = run().as_dict()
+
+    stale = [i["path"] for i in summary["issues"] if i["reason"] == "stale_output"]
+    assert stale == summary["stale_paths"]
+    assert [Path(path).name for path in stale] == ["a.md", "b.md"]
+
+
+def test_conflict_blocks_translation_even_when_the_issue_list_is_full(
+    tmp_path, db, monkeypatch
+):
+    """問題清單最多 200 筆；排在後面的輸出衝突沒被列出來，仍然不能送 LM。"""
+    src = tmp_path / "in"
+    for number in range(200):
+        _write(src / f"assets/demo/guide/en_us/p{number:03}.md", EN)
+        _write(src / f"assets/demo/guide/zh_tw/p{number:03}.md", "只有一段。\n")
+    _write(src / "assets/demo/guide/z.md", EN)
+    _write(src / "assets/demo/guide/_en_us/z.md", EN)
+    listed = sorted(md_pipeline._guide_files(src), key=lambda path: path.stem)
+    monkeypatch.setattr(md_pipeline, "_guide_files", lambda _root: iter(listed))
+    calls = []
+
+    report = run_md_pipeline(
+        db,
+        src,
+        MdPipelineOptions(version="1.21.1", dry_run=False, translate_missing=True),
+        translation_runner=lambda *args: calls.append(args) or {"status": "DONE"},
+    )
+
+    assert {issue["reason"] for issue in report.scan.issues} == {"misaligned"}
+    assert calls == []
+    assert report.as_dict()["translation"]["status"] == "SKIPPED"
+
+
 def test_old_output_list_follows_each_publish(tmp_path, db):
     guides, options, run = _stale_setup(tmp_path, db)
     out = Path(options.output_root)
