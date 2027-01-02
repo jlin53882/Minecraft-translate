@@ -33,6 +33,7 @@ from translation_tool.core.printf_contract import (
     compare_printf_contract,
     printf_arguments,
 )
+from translation_tool.core.text_component import component_lines
 
 DiagnosticDirection = Literal["missing", "extra"]
 LocationConfidence = Literal["unknown", "exact"]
@@ -507,6 +508,7 @@ def has_format_structure_marks(text: str) -> bool:
         format_token_spans(text)
         or _MARKUP_TAG_RE.search(text)
         or _COLOR_CODE_RE.search(text)
+        or component_lines(text)
     )
 
 
@@ -795,6 +797,37 @@ def _tag_nesting_diagnostics(
             target_occurrences=(_span(tag.group(0), tag.start(), tag.end(), newlines),),
             display_label=f"開闔順序錯誤的 {tag.group(0)}",
             note=f"標記開闔順序錯誤：{reason}",
+        ),
+    )
+
+
+_COMPONENT_KINDS = frozenset({"ftb_quests", "ftb_quest_lang"})
+
+
+def _component_diagnostics(
+    source: str, translated: str, kind: str
+) -> tuple[FormatDiagnostic, ...]:
+    """任務文字裡的文字元件行：JSON 必須完整，且只能翻譯可見文字。"""
+    if kind not in _COMPONENT_KINDS:
+        return ()
+    # 原文沒有元件時也要比對：譯文不能自己加上跳頁等動作
+    expected, found = component_lines(source), component_lines(translated)
+    if expected == found:
+        return ()
+    lost = (Counter(expected) - Counter(found)).total()
+    added = (Counter(found) - Counter(expected)).total()
+    delta = -lost if lost else added
+    return (
+        FormatDiagnostic(
+            identifier="component-json",
+            category="markup",
+            direction="missing" if lost else "extra",
+            source_count=len(expected),
+            target_count=len(expected) + delta,
+            delta=delta,
+            display_label="文字元件 JSON",
+            note="文字元件 JSON 的結構被改動（只能翻譯 text 等可見文字，"
+            "跳頁目標、動作、樣式與括號引號要照原文，也要留在原本那一行）",
         ),
     )
 
@@ -1783,6 +1816,7 @@ def analyze_format_diagnostics(
         (item.identifier for item in diagnostics),
         dialect=dialect,
     )
+    diagnostics += _component_diagnostics(source, translated, policy.kind)
     source_counts = Counter(item.token for item in analysis.source_occurrences)
     target_counts = Counter(item.token for item in analysis.target_occurrences)
     soft_newline_counts = None

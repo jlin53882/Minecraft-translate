@@ -26,6 +26,7 @@ from translation_tool.core.source_locale import (
     batch_source_locale,
     source_locale_supplement,
 )
+from translation_tool.core.text_component import split_sentence_section
 from translation_tool.utils.config_manager import get_models_config
 from translation_tool.utils.config_schema import SETTINGS_BY_PATH, get_default
 
@@ -263,6 +264,8 @@ def build_batch_prompt(
     locale = batch_source_locale(items)
     if locale is not None:
         sections.append(source_locale_supplement(locale))
+    split_sentences = split_sentence_section(items, item_ids)
+    sections.append(split_sentences)
     gemini = provider == "gemini"
     sections.append(
         item_directive_section(
@@ -286,7 +289,9 @@ def build_batch_prompt(
         sections.append(f"{terms}\n{_TERMS_NOTE}" if terms and gemini else terms)
     if include_moddb_reviewed:
         sections.append(reviewed_terms_section(items))
-    return limit_prompt(base, "\n\n".join(part for part in sections if part))
+    return limit_prompt(
+        base + split_sentences, "\n\n".join(part for part in sections if part)
+    )
 
 
 def required_terms(

@@ -582,3 +582,15 @@ def test_uncapped_batches_keep_their_shrink_limits():
 )
 def test_restore_marker_style(source, translated, expected):
     assert restore_marker_style(source, translated) == expected
+
+
+@pytest.mark.parametrize("provider", ["gemini", "chatgpt"])
+def test_dedicated_prompts_show_the_whole_sentence_of_a_component(provider):
+    item = {"cache_type": "ftbquests", "_kind": "ftb_quests"}
+    path = "root.quests[0].description[0]@json:"
+    items = [
+        {**item, "path": f"{path}text", "text": "Click "},
+        {**item, "path": f"{path}extra[0].text", "text": "here"},
+    ]
+    assert "Click ｜here" in _prompt(provider, PATCHOULI_DEFAULT, items, "ftb")
+    assert "Click ｜here" not in _prompt(provider, PATCHOULI_DEFAULT, items[:1], "ftb")

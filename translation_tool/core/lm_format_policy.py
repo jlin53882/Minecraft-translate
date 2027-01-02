@@ -15,6 +15,7 @@ from translation_tool.core.format_diagnostics import (
 from translation_tool.core.format_tokens import FormatDialect
 from translation_tool.core.guide_format import format_spec
 from translation_tool.core.printf_contract import parse_printf
+from translation_tool.core.text_component import COMPONENT_PATH_MARK
 
 # These are stable DB wire values.  Keep this low-level policy module free of
 # ``translation_db`` imports: that package eagerly imports its repository and
@@ -215,10 +216,13 @@ def usage_key(kind: str | None, text: object, key: object) -> str | None:
     - 鍵的類別是遊戲內容名稱（``NAME_USAGES``）時以類別為用途，同一個模組的方塊與物品
       同名時仍共用（``Tin`` 錫）；
     - 其他單詞與縮寫（介面、提示、設定…的 ``min``、``N``）的用途就是鍵本身；
+    - 任務文字元件拆成的片段（鍵裡有 ``@json:``）要接在同一句話裡才有意思，用途就是鍵本身；
     - 需要鍵卻沒有鍵時回傳 None：無法判斷用途，不可共用。
 
     SQL 版本是 ``translation_db.sql_helpers.usage_key_sql``，兩邊必須一致。
     """
+    if kind == KIND_FTB_QUESTS and COMPONENT_PATH_MARK in str(key):
+        return str(key)
     if not needs_key_context(kind, text):
         return ""
     if not isinstance(key, str) or not key:
