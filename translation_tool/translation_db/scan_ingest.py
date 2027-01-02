@@ -21,6 +21,7 @@ from translation_tool.core.source_locale import (
     locale_from_source_selector,
     normalize_source_locale,
 )
+from translation_tool.core.text_component import COMPONENT_PATH_MARK
 from translation_tool.translation_db.content_identity import same_original
 from translation_tool.translation_db.identity import canonical_entry_key
 from translation_tool.translation_db.models import EntryOrigin, IngestStats, ScanItem
@@ -532,7 +533,14 @@ class DbIngestTarget:
         掃描可能因此把數千個 stale origin 放大成數十億次索引探查。把
         origin key 放入連線專屬的暫存表後一次刪除，仍保留來源範圍與版本
         隔離，但只掃描持久化資料表一次。
+
+        selector 只有 ``COMPONENT_PATH_MARK`` 的來源代表整個檔案：這個檔案裡不是
+        ``source_hash`` 這一版的文字元件片段都已失效（片段路徑隨元件改變，無法逐一列出）。
         """
+        origins = tuple(origins)
+        self._remove_old_component_origins(
+            [origin for origin in origins if origin.selector == COMPONENT_PATH_MARK]
+        )
         origin_keys = {
             (
                 origin.pack_scope,
@@ -576,6 +584,25 @@ class DbIngestTarget:
             (self.version,),
         )
         self.conn.execute("DELETE FROM temp._moddb_stale_origins")
+
+    def _remove_old_component_origins(self, files: Sequence[EntryOrigin]) -> None:
+        self.conn.executemany(
+            "DELETE FROM entry_origin WHERE pack_scope=? AND source_kind=? "
+            "AND source_path=? AND source_hash<>? AND instr(selector, ?)>0 "
+            "AND EXISTS (SELECT 1 FROM entry AS e "
+            "WHERE e.id=entry_origin.entry_id AND e.mc_version=?)",
+            [
+                (
+                    origin.pack_scope,
+                    origin.source_kind,
+                    origin.source_path,
+                    origin.source_hash,
+                    COMPONENT_PATH_MARK,
+                    self.version,
+                )
+                for origin in files
+            ],
+        )
 
 
 def _kubejs_lang_selector_parts(selector: str) -> tuple[str | None, str]:

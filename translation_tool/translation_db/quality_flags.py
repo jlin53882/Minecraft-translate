@@ -36,6 +36,8 @@ from translation_tool.translation_db.schema import KIND_KUBEJS_LANG, KIND_LANG
 
 # 旗標定義版本；``quality.py``／``guide_format.py`` 的判斷結果改變時遞增
 # （``tests/test_translation_db_quality_flags.py`` 的規則快照會在規則改變時失敗提醒）。
+# 23：FTB 任務文字裡的文字元件（Component JSON）會比對結構，譯文弄壞 JSON 或改到跳頁目標時算不一致；
+#     22 版旗標把它們判為一致，必須重算。
 # 22：雙原文比對時，兩份原文色碼不同、譯文連色碼都少了算共同問題；兩邊結果不同時
 #     不再同時標成「一致」，只標「來源間有差異」（批次審核與「特殊字元相符」不納入）。
 # 21：雙原文比對依數量與解析後的參數編號對照同一個問題，只有 Unicode 空白的英文對照不算；
@@ -80,7 +82,7 @@ from translation_tool.translation_db.schema import KIND_KUBEJS_LANG, KIND_LANG
 # 4：<link;分類;顯示文字> 的顯示文字可翻譯
 # 3：獨立成行元件不含文字、段落空行不計文字首尾的空行
 # 2：指南條目的結構標記計入「格式不一致／一致」
-SCHEMA_VERSION = "22"
+SCHEMA_VERSION = "23"
 BITS = {
     "missing_translation": 1,
     "whitespace": 2,

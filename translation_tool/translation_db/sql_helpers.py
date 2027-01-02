@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from translation_tool.core.lm_format_policy import (
     KEY_CONTEXT_SPACES,
+    KIND_FTB_QUESTS,
     LANG_KINDS,
     NAME_USAGES,
 )
+from translation_tool.core.text_component import COMPONENT_PATH_MARK
 from translation_tool.translation_db.schema import SAME_TEXT_CHECKER, SRC_MANUAL
 
 
@@ -31,7 +33,9 @@ def usage_key_sql(kind: str, en_us: str, key: str) -> str:
         f"WHEN '{category}' THEN '{usage}'" for category, usage in NAME_USAGES.items()
     )
     return (
-        f"CASE WHEN {kind} NOT IN ({kinds}) OR {core} = '' OR NOT (1{single}) THEN '' "
+        f"CASE WHEN {kind} = '{KIND_FTB_QUESTS}' "
+        f"AND instr({key}, '{COMPONENT_PATH_MARK}') > 0 THEN {key} "
+        f"WHEN {kind} NOT IN ({kinds}) OR {core} = '' OR NOT (1{single}) THEN '' "
         f"WHEN instr({key}, '.') = 0 "
         f"THEN NULLIF({key}, '') "
         f"ELSE CASE substr({key}, 1, instr({key}, '.') - 1) {names} ELSE {key} END END"
