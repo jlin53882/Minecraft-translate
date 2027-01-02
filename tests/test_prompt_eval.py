@@ -320,9 +320,14 @@ def test_a_missing_key_or_login_is_refused_before_sending(monkeypatch):
         config["lm_translator"]["keys"] = keys
         with pytest.raises(SystemExit, match="金鑰"):
             pe.live_sender(config, "gemini")
-    bad = {"lm_translator": {**config["lm_translator"], "temperature": None}}
-    with pytest.raises(SystemExit, match="temperature"):
-        pe.live_sender(bad, "chatgpt")
+    for bad in (
+        {"temperature": None},
+        *({"rate_limit": {"timeout": t}} for t in (0, -1)),
+    ):
+        with pytest.raises(SystemExit, match="timeout"):
+            pe.live_sender(
+                {"lm_translator": {**config["lm_translator"], **bad}}, "chatgpt"
+            )
 
     def signed_out(**_):
         raise RuntimeError("尚未登入")
@@ -522,10 +527,20 @@ def test_only_known_text_fields_are_frozen(tmp_path):
     assert "api_key" not in (folder / "samples.json").read_text(encoding="utf-8")
     with pytest.raises(SystemExit, match="reference 必須是文字"):
         pe.freeze(tmp_path / "x", [{**SAMPLES[0], "reference": 1}], "chatgpt", 2, 1)
-    leaked = {**SAMPLES[0], "answer": "AIza" + "x" * 30}
-    with pytest.raises(SystemExit, match="answer 含有金鑰") as caught:
-        pe.freeze(tmp_path / "x", [leaked], "chatgpt", 2, 1)
-    assert "AIza" not in str(caught.value) and not (tmp_path / "x").exists()
+    for text in ("AIza" + "x" * 30, f"金鑰AIza{'x' * 30}已設定"):
+        with pytest.raises(SystemExit, match="answer 含有金鑰") as caught:
+            pe.freeze(tmp_path / "x", [{**SAMPLES[0], "answer": text}], "chatgpt", 2, 1)
+        assert "AIza" not in str(caught.value) and not (tmp_path / "x").exists()
+
+
+def test_an_unknown_grade_is_refused_without_showing_it(tmp_path):
+    folder = _frozen(tmp_path)
+    pe.run(folder, _sender()[0], max_requests=9)
+    pe.blind(folder)
+    ratings = _ratings(folder, {"鉛": "貼錯的內容"})
+    with pytest.raises(SystemExit, match="有 1 筆評等") as caught:
+        pe.report(folder, [ratings])
+    assert "貼錯的內容" not in str(caught.value)
 
 
 def test_thinking_tokens_are_part_of_the_output(tmp_path):

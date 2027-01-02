@@ -8,8 +8,11 @@ import threading
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-_GOOGLE_KEY_RE = re.compile(r"\b(?:AIza[0-9A-Za-z_-]{20,}|AQ\.[0-9A-Za-z_-]+)\b")
-_BEARER_RE = re.compile(r"(?i)\bBearer\s+[^\s,;]+")
+# ``(?a:\b)``：只以英數字判斷詞界，金鑰緊貼中文字時也要認得
+_GOOGLE_KEY_RE = re.compile(
+    r"(?a:\b)(?:AIza[0-9A-Za-z_-]{20,}|AQ\.[0-9A-Za-z_-]+)(?a:\b)"
+)
+_BEARER_RE = re.compile(r"(?i)(?a:\b)Bearer\s+[^\s,;]+")
 # 第三方金鑰／token 的固定格式。長度與前綴都要求夠嚴格，避免把 ``sk-learn``、
 # ``risk-assessment``、「Basic configuration」這類一般文字遮蔽掉。
 _PROVIDER_KEY_RE = re.compile(r"(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_-]{20,}")
@@ -17,11 +20,11 @@ _JWT_RE = re.compile(
     r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]*"
 )
 _BASIC_AUTH_RE = re.compile(
-    r"(?i)(\bauthorization\s*[:=]\s*[\"']?)basic\s+[A-Za-z0-9+/_-]{8,}={0,2}"
+    r"(?i)((?a:\b)authorization\s*[:=]\s*[\"']?)basic\s+[A-Za-z0-9+/_-]{8,}={0,2}"
 )
 # OAuth 參數／JSON 欄位：只認明確的 token 欄位名且值夠長（>=16 個 token 字元）
 _OAUTH_FIELD_RE = re.compile(
-    r"(?i)([\"']?\b(?:refresh_token|access_token|id_token|client_secret|code_verifier)"
+    r"(?i)([\"']?(?a:\b)(?:refresh_token|access_token|id_token|client_secret|code_verifier)"
     r"[\"']?\s*[:=]\s*[\"']?)[A-Za-z0-9._~+/-]{16,}"
 )
 

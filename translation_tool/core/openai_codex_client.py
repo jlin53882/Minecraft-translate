@@ -265,6 +265,12 @@ def _output_guard_limit(output_guard_tokens: int | None) -> float | None:
     return output_guard_tokens * OUTPUT_GUARD_MARGIN
 
 
+_USAGE_FIELDS = (
+    "prompt_tokens",
+    "candidates_tokens",
+    "thoughts_tokens",
+    "total_tokens",
+)
 _FINAL_EVENTS = ("response.completed", "response.incomplete", "response.failed")
 
 
@@ -305,6 +311,9 @@ def _consume_stream(
     """
     guard_limit = _output_guard_limit(output_guard_tokens)
     estimated_output = 0.0
+    for name in _USAGE_FIELDS:  # 換登入重送時，不留下前一次失敗回覆的用量
+        if meta_out is not None:
+            meta_out.pop(name, None)
     chunks: list[str] = []
     refusal_chunks: list[str] = []
     completed_response: dict[str, Any] | None = None

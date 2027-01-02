@@ -1713,3 +1713,13 @@ def test_certificate_errors_and_first_send_failures_still_stop_the_job(
         run()
 
     assert sizes == [20] * count
+
+
+def test_usage_of_a_failed_reply_does_not_leak_into_the_next_one():
+    meta = {"thoughts_tokens": 5}
+    final = {"usage": {"input_tokens": 8, "output_tokens": 9}}
+    response = _FakeStreamResponse([{"type": "response.completed", "response": final}])
+
+    client._consume_stream(response, meta)
+
+    assert meta["candidates_tokens"] == 9 and "thoughts_tokens" not in meta

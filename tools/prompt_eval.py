@@ -208,11 +208,18 @@ def freeze(
 ) -> list[dict[str, Any]]:
     """用產品的組裝程式產生兩種提示詞的請求，並記下 SHA-256；已凍結的資料夾不覆寫。"""
     _check_samples(samples)
+    folder.mkdir(parents=True, exist_ok=True)
+    with _only_runner(folder):
+        return _freeze(folder, samples, provider, size, seed)
+
+
+def _freeze(
+    folder: Path, samples: list[dict[str, Any]], provider: str, size: int, seed: int
+) -> list[dict[str, Any]]:
     if any((folder / name).exists() for name in _ARTIFACTS):
         raise SystemExit("這個工作夾已經凍結過或留有評測檔案；請換新的資料夾")
     fields = (*_REQUIRED, *_OPTIONAL)
     samples = [{f: sample[f] for f in fields if f in sample} for sample in samples]
-    folder.mkdir(parents=True, exist_ok=True)
     requests = []
     for number, batch in enumerate(_batches(samples, size, seed), 1):
         items = [_item(sample) for sample in batch]
@@ -438,11 +445,13 @@ def live_sender(config: dict[str, Any], provider: str) -> Sender:
         raise SystemExit("設定檔沒有 Gemini 金鑰")
     try:
         temperature = float(lm_cfg.get("temperature", 0.3))
-        lm_api_client._request_timeout(lm_cfg)
+        timeout = lm_api_client._request_timeout(lm_cfg)
     except (TypeError, ValueError, AttributeError):
         raise SystemExit(
             "設定檔的 temperature 或 rate_limit.timeout 不是數字"
         ) from None
+    if timeout <= 0 or not math.isfinite(temperature):
+        raise SystemExit("設定檔的 temperature 或 rate_limit.timeout 超出可用範圍")
     profile_id = lm_cfg.get("chatgpt_model_profile_id")
     if provider == "chatgpt":
         try:  # 開始記帳之前先確認登入；快過期的登入在這裡更新，不占請求次數
@@ -645,9 +654,9 @@ def _check_ratings(
             raise SystemExit(
                 "評分檔的代碼和目前的盲評表不同：可能漏評，或是別一輪的評分"
             )
-        grades = {row.get("grade") for row in rating.values()}
-        if unknown := {str(grade) for grade in grades if grade not in GRADES}:
-            raise SystemExit(f"不認得的評等：{'、'.join(sorted(unknown))}")
+        unknown = sum(row.get("grade") not in GRADES for row in rating.values())
+        if unknown:  # 不印出內容：填錯位置的可能是金鑰
+            raise SystemExit(f"有 {unknown} 筆評等不是：{'、'.join(GRADES)}")
         if any(type(row.get("unusable", False)) is not bool for row in rating.values()):
             raise SystemExit("unusable 必須是 true 或 false")
 
@@ -720,7 +729,7 @@ def _report(folder: Path, ratings: list[dict[str, dict[str, Any]]]) -> dict[str,
             "improved": [s for s in both if new[s]["passed"] > old[s]["passed"]],
             "regressed": [s for s in both if new[s]["passed"] < old[s]["passed"]],
         },
-        "requests_sent": len(_history(folder, frozen)[0]),
+        "requests_attempted": len(_history(folder, frozen)[0]),
         "after_product_retry": NOT_TESTED,  # 這裡只評第一次回覆
         "details": scores,
     }

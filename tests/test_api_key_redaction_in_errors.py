@@ -8,6 +8,7 @@ from translation_tool.core import lm_config_rules
 from translation_tool.core.lm_config_rules import (
     validate_api_keys_from_ui,
 )
+from translation_tool.utils.redaction import redact_secrets
 
 # 刻意構造「格式不對但長得像真金鑰」的字串：使用者可能貼錯欄位或貼到殘缺金鑰。
 BAD_PREFIX = "XYZ_SECRET_TOKEN_1234567890_ABCDEFGHIJKLMNOP"
@@ -85,3 +86,10 @@ def test_direct_save_failure_redacts_a_configured_custom_key(
         )
 
     assert secret not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "secret", ["AIza" + "Q" * 33, "Bearer abc.def", "access_token=" + "q" * 20]
+)
+def test_keys_next_to_chinese_text_are_redacted(secret):
+    assert secret not in redact_secrets(f"金鑰{secret} 已設定")
